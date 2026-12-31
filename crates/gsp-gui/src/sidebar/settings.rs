@@ -84,6 +84,7 @@ impl Desktop {
                 .close_button(false)
                 .title("Quit Graspace?")
                 .child(format!("{count} running {noun} will stop."))
+                .ok_variant(component::button::ButtonVariant::Secondary)
                 .ok_text("Quit All")
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| match this.preferences.quit_all() {
