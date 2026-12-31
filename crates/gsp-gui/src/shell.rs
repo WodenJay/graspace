@@ -97,8 +97,32 @@ impl Shell {
         responses: Sender<Response>,
     ) -> Result<()> {
         let saved = || -> Result<Screen> {
-            let bytes = gsp_daemon::saved_output(&Self::home()?, self.session.id)?;
-            Screen::from_snapshot(&bytes).map_err(anyhow::Error::from_boxed)
+            let home = Self::home()?;
+            let id = self.session.id;
+            let mut previous: Option<Screen> = None;
+            if self.session.agent.is_none() {
+                for bytes in gsp_daemon::previous_shells(&home, id).flatten() {
+                    if let Some(screen) = &mut previous {
+                        let _ = screen.append_snapshot(&bytes);
+                    } else {
+                        previous = Screen::from_snapshot(&bytes).ok();
+                    }
+                }
+            }
+            if self.live
+                && let Some(screen) = previous
+            {
+                return Ok(screen);
+            }
+            let bytes = gsp_daemon::saved_output(&home, id)?;
+            if let Some(mut screen) = previous {
+                screen
+                    .append_snapshot(&bytes)
+                    .map_err(anyhow::Error::from_boxed)?;
+                Ok(screen)
+            } else {
+                Screen::from_snapshot(&bytes).map_err(anyhow::Error::from_boxed)
+            }
         };
         let mut screen = if !self.live {
             saved()?

@@ -10,14 +10,33 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) fn path(home: &Path, id: u64) -> PathBuf {
+fn path(home: &Path, id: u64) -> PathBuf {
     home.join("output").join(format!("{id}.gz"))
 }
 
 /// Read directly on the pane worker, outside the daemon's RPC and frame limits.
 pub fn saved_output(home: &Path, id: u64) -> io::Result<Vec<u8>> {
+    decode(path(home, id))
+}
+
+pub(crate) fn remove(home: &Path, id: u64) {
+    let current = path(home, id);
+    let _ = fs::remove_file(&current);
+    let _ = fs::remove_dir_all(current.with_extension("shells"));
+}
+
+/// Stream earlier shells in launch order without loading all snapshots at once.
+pub fn previous_shells(home: &Path, id: u64) -> impl Iterator<Item = io::Result<Vec<u8>>> {
+    let dir = path(home, id).with_extension("shells");
+    (0u64..)
+        .map(move |n| dir.join(n.to_string()))
+        .take_while(|p| p.is_file())
+        .map(decode)
+}
+
+fn decode(file: PathBuf) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
-    GzDecoder::new(fs::File::open(path(home, id))?).read_to_end(&mut data)?;
+    GzDecoder::new(fs::File::open(file)?).read_to_end(&mut data)?;
     Ok(data)
 }
 
@@ -36,6 +55,22 @@ impl Output {
             copied: HashSet::new(),
             next: Instant::now(),
         }
+    }
+
+    // A new shell's PTY cannot see the history we put above its prompt.
+    // Preserve it separately before the next exit replaces the latest snapshot.
+    pub fn continue_shell(&self, id: u64) -> io::Result<()> {
+        let current = path(&self.home, id);
+        if current.is_file() {
+            let dir = current.with_extension("shells");
+            fs::create_dir_all(&dir)?;
+            let mut n = 0u64;
+            while dir.join(n.to_string()).try_exists()? {
+                n += 1;
+            }
+            fs::rename(current, dir.join(n.to_string()))?;
+        }
+        Ok(())
     }
 
     // A viewer may disconnect before the final snapshot is published. Keep

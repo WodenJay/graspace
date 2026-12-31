@@ -160,8 +160,30 @@ impl Screen {
         screen.set_theme(gsp_core::Theme::Dark)?;
         Ok(screen)
     }
+    /// Each new shell has its own PTY, so its final snapshot starts at row zero.
+    pub fn append_snapshot(&mut self, bytes: &[u8]) -> Result<()> {
+        use libghostty_vt::fmt::{Extras, Format, Formatter};
+        let next = libghostty_vt::snapshot::Decoder::new_buf(bytes)?.decode()?;
+        let mut formatter = Formatter::new(&next)?;
+        let vt = formatter
+            .set_format(Format::Vt)?
+            .set_unwrap(true)?
+            .set_trim(true)?
+            .set_extras(Extras::NONE)?
+            .format_alloc(None)?;
+        self.after_output(1)?;
+        self.write(&vt);
+        Ok(())
+    }
+
     /// Leave a whole clean viewport for the new PTY, which may home its cursor.
     pub fn begin_shell(&mut self) -> Result<()> {
+        self.after_output(self.terminal.rows()? as usize)?;
+        self.write(b"\x1b[H");
+        Ok(())
+    }
+
+    fn after_output(&mut self, lines: usize) -> Result<()> {
         self.terminal.scroll_viewport(ScrollViewport::Bottom)?;
         self.write(b"\x18\x1b[?1049l\x1b[!p\x1b[r\x1b[0m");
         let frame = self.renderer.borrow_mut().capture(&self.terminal)?;
@@ -171,9 +193,8 @@ impl Screen {
             .rposition(|row| row.iter().any(|cell| !cell.text.trim().is_empty()))
         {
             self.write(format!("\x1b[{};1H", last + 1).as_bytes());
-            self.write(&vec![b'\n'; frame.rows.len()]);
+            self.write(&vec![b'\n'; lines]);
         }
-        self.write(b"\x1b[H");
         Ok(())
     }
 

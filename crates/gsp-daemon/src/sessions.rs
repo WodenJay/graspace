@@ -134,7 +134,11 @@ impl Sessions {
         self.output.keep(&session);
         // Keep the restored row available for retry even if its workspace is missing.
         self.records.change(|r| r.unarchive(id))?;
-        self.launch(session, shell).map(Some)
+        let session = self.launch(session, shell)?;
+        if session.agent.is_none() {
+            let _ = self.output.continue_shell(id);
+        }
+        Ok(Some(session))
     }
 
     fn launch(&mut self, mut session: Session, shell: Option<&Path>) -> io::Result<Session> {

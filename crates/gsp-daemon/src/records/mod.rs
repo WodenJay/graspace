@@ -48,8 +48,7 @@ impl Store {
                 next.rows().iter().map(|row| row.id).collect();
             for old in self.records.rows() {
                 if !retained.contains(&old.id) {
-                    let _ =
-                        fs::remove_file(crate::output::path(self.path.parent().unwrap(), old.id));
+                    crate::output::remove(self.path.parent().unwrap(), old.id);
                 }
             }
             self.records = next;

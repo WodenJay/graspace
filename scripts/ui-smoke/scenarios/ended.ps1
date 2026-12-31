@@ -17,5 +17,6 @@ Invoke-Window @(
     'wait No saved output', 'capture missing', 'key enter', 'wait PS >',
     'key ctrl-tab', 'wait PS >', 'type 6200+31; exit', 'key enter',
     'wait Session ended', 'wait 6231', 'capture shell', 'key enter', 'wait PS >',
-    'key ctrl-shift-f', 'type 6231', 'wait 6231', 'capture continued'
+    'key ctrl-shift-f', 'type 6231', 'wait 6231', 'capture continued', 'key escape',
+    'type 7300+89; exit', 'key enter', 'wait Session ended', 'wait 7389', 'wait 6231', 'capture both'
 )

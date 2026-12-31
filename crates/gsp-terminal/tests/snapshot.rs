@@ -27,6 +27,18 @@ fn new_shell_starts_below_output_even_if_the_saved_cursor_was_homed() {
 }
 
 #[test]
+fn successive_shells_keep_colors_and_order_after_both_exit() {
+    let mut screen = Screen::from_snapshot(&snapshot(b"old\x1b[H")).unwrap();
+    screen
+        .append_snapshot(&snapshot(b"\x1b[38;2;10;20;30mnew"))
+        .unwrap();
+    let frame = screen.frame().unwrap().unwrap();
+    assert_eq!(frame.rows[0][0].text, "o");
+    assert_eq!(frame.rows[1][0].text, "n");
+    assert_eq!(frame.rows[1][0].foreground, 0x0a141e);
+}
+
+#[test]
 fn saved_output_reflows_in_color_without_losing_scrollback() {
     let bytes = snapshot(
         format!(

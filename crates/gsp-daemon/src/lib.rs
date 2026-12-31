@@ -1,6 +1,6 @@
 mod backend;
 mod output;
-pub use output::saved_output;
+pub use output::{previous_shells, saved_output};
 mod cleanup;
 mod conversations;
 mod records;
