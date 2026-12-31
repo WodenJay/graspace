@@ -33,25 +33,36 @@ fn directory(workspace: &Path) -> Option<PathBuf> {
 fn open(workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
     let suffix = format!("_{id}.jsonl");
     let entries = fs::read_dir(directory(workspace)?).ok()?;
+    // pi also accepts an explicit filename. Try its generated names first.
+    let mut other = Vec::new();
     for entry in entries.flatten() {
-        if !entry.file_name().to_string_lossy().ends_with(&suffix)
-            || !entry.file_type().ok()?.is_file()
-        {
+        let path = entry.path();
+        if !history_file(&path) || !entry.file_type().is_ok_and(|ty| ty.is_file()) {
             continue;
         }
-        let file = fs::File::open(entry.path()).ok()?;
-        let mut reader = BufReader::new(file);
-        let header = reader.by_ref().take(65536).lines().next()?.ok()?;
-        let header: Value = serde_json::from_str(&header).ok()?;
-        if header["type"] != "session"
-            || header["id"] != id
-            || Path::new(header["cwd"].as_str()?) != workspace
-        {
-            continue;
+        if entry.file_name().to_string_lossy().ends_with(&suffix) {
+            if let Some(reader) = matching(&path, workspace, id) {
+                return Some(reader);
+            }
+        } else {
+            other.push(path);
         }
-        return Some(reader);
     }
-    None
+    other.iter().find_map(|path| matching(path, workspace, id))
+}
+
+fn history_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "jsonl")
+}
+
+fn matching(path: &Path, workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
+    let mut reader = BufReader::new(fs::File::open(path).ok()?);
+    let header = reader.by_ref().take(65536).lines().next()?.ok()?;
+    let header: Value = serde_json::from_str(&header).ok()?;
+    (header["type"] == "session"
+        && header["id"] == id
+        && Path::new(header["cwd"].as_str()?) == workspace)
+        .then_some(reader)
 }
 
 pub fn lookup(workspace: &Path, id: &str) -> Option<Option<String>> {

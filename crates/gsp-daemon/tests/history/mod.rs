@@ -110,7 +110,27 @@ fn usage(flat: bool) -> io::Result<()> {
     client.quit_all()
 }
 
+pub fn named_file() -> io::Result<()> {
+    let home = Home::new()?;
+    let cwd = home.path();
+    super::stub_pi(cwd)?;
+    super::saved(cwd, "one", "Hello")?;
+    let file = super::history(cwd, cwd, "one");
+    fs::rename(&file, file.with_file_name("one.jsonl"))?;
+    let _daemon = start(cwd, &env::current_exe()?)?;
+    let client = connect(cwd)?;
+    let ws = client.add_workspace(cwd)?;
+    folders(&client, 1)?;
+    let rows = client.conversations(ws.id)?.unwrap();
+    assert_eq!(rows[0].id, "one");
+    client
+        .open_conversation(ws.id, &rows[0].id)
+        .expect("listed history must open");
+    client.quit_all()
+}
+
 pub fn check() -> io::Result<()> {
+    named_file()?;
     usage(true)?;
     usage(false)?;
     let home = Home::new()?;
