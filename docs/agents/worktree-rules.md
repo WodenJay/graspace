@@ -18,7 +18,7 @@ If sccache reports `os error 206`, check `sccache --version`. Version 0.23.0 use
 
 ## Linux and macOS checks
 
-Push every worktree's branch to GitHub under its own name. CI tests it on Linux and macOS. Fix any failure and push again until CI passes, then merge the branch.
+Push a worktree's branch only when its work is finished and passes locally, not partway through. CI then tests it on Linux and macOS. Fix all failures together before pushing again, and merge once CI passes.
 
 After merging, remove the worktree and delete its branch locally and on GitHub. On Windows, follow the cleanup below first.
 
