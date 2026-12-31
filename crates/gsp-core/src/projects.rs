@@ -172,11 +172,16 @@ fn name(text: &str) -> Result<String, &'static str> {
 
 impl Organization {
     // A new conversation inherits only its project. A discarded provisional
-    // row must not leave labels behind for a future reuse of its numeric id.
+    // row must not leave anything behind for a future reuse of its numeric id.
     pub fn follow_conversation(&mut self, source: u64, rows: &[Session]) {
         if !rows.iter().any(|s| s.id == source) {
             self.labels.remove(&source);
             self.updated.remove(&source);
+            self.archived.remove(&source);
+            self.completed.remove(&source);
+            if self.selected == Some(source) {
+                self.selected = rows.last().map(|s| s.id);
+            }
         } else if let Some(project) = self.label(source).project
             && let Some(new) = rows.last()
         {

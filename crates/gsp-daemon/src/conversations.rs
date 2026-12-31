@@ -141,6 +141,12 @@ impl Observers {
                 let mut activity = false;
                 if let Some(report) = report {
                     observer.apply(&mut next, index, report, live);
+                    if let Some(active) = next.iter().find(|row| row.terminal == *terminal)
+                        && active.id != sessions[index].id
+                    {
+                        // Another terminal's turn numbers say nothing about this one.
+                        organization.completed.remove(&active.id);
+                    }
                 } else {
                     let terminal = live.get(terminal);
                     observer.foreground(&mut next, index, terminal);
