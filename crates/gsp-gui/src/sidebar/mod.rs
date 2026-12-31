@@ -38,7 +38,7 @@ pub struct Desktop {
     preferences: Client,
     save_error: bool,
     rows: Vec<SessionRow>,
-    selected: usize,
+    selected: Option<usize>,
     socket: PathBuf,
     commands: mpsc::Sender<Command>,
     pub pane: Option<Entity<Pane>>,
@@ -69,7 +69,7 @@ impl Desktop {
             socket: client.socket.clone(),
             commands,
             rows,
-            selected: 0,
+            selected: None,
             pane: None,
             pending: false,
             error: None,
@@ -77,7 +77,15 @@ impl Desktop {
             hidden: false,
             scroll: Default::default(),
         };
-        desktop.select(0, window, cx);
+        if let Some(index) = desktop
+            .rows
+            .iter()
+            .position(|row| !row.session.terminal.is_empty())
+        {
+            desktop.select(index, window, cx);
+        } else {
+            desktop.focus.focus(window, cx);
+        }
         // Serialize writes with snapshots so an older poll can't undo a new selection.
         cx.spawn_in(window, async move |desktop, cx| {
             let mut worker = (client, rx);
@@ -129,7 +137,15 @@ impl Desktop {
         if select.is_none() && rows == self.rows {
             return;
         }
-        let old = &self.rows[self.selected];
+        let Some(selected) = self.selected else {
+            self.rows = rows;
+            if let Some(index) = self.rows.iter().position(|r| Some(r.session.id) == select) {
+                self.select(index, window, cx);
+            }
+            cx.notify();
+            return;
+        };
+        let old = &self.rows[selected];
         // Follow the terminal across conversation switches, even if its provisional row vanished.
         let index = select
             .and_then(|id| rows.iter().position(|r| r.session.id == id))
@@ -141,11 +157,11 @@ impl Desktop {
             .unwrap_or(0);
         let next = &rows[index];
         let switch = old.session.terminal != next.session.terminal || old.live != next.live;
-        if self.selected != index {
+        if selected != index {
             self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
         }
         self.rows = rows;
-        self.selected = index;
+        self.selected = Some(index);
         if switch {
             self.select(index, window, cx);
         }
@@ -153,7 +169,7 @@ impl Desktop {
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.selected = index;
+        self.selected = Some(index);
         self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
         self.error = None;
         let row = &self.rows[index];
@@ -164,8 +180,11 @@ impl Desktop {
             };
             let pane = cx.new(|cx| Pane::new(shell, self.width(), &self.settings, window, cx));
             cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
-                let id = this.rows[this.selected].session.id;
-                let _ = this.commands.send(Command::Activity(id));
+                if let Some(index) = this.selected {
+                    let _ = this
+                        .commands
+                        .send(Command::Activity(this.rows[index].session.id));
+                }
             })
             .detach();
             Some(pane)
@@ -213,7 +232,10 @@ impl Desktop {
     }
 
     pub fn ended(&self) -> &'static str {
-        if self.rows[self.selected].session.agent.is_some() {
+        let Some(index) = self.selected else {
+            return "No session open";
+        };
+        if self.rows[index].session.agent.is_some() {
             "Session ended. Press Enter to resume."
         } else {
             "Shell closed. Press Enter to open a new one."
@@ -250,8 +272,13 @@ impl Desktop {
                 "tab" => {
                     let count = self.rows.len();
                     let step = if mods.shift { count - 1 } else { 1 };
-                    if count > 1 {
-                        self.select((self.selected + step) % count, window, cx);
+                    if count > 1 || self.selected.is_none() {
+                        let index = self
+                            .selected
+                            .map_or(if mods.shift { count - 1 } else { 0 }, |i| {
+                                (i + step) % count
+                            });
+                        self.select(index, window, cx);
                     }
                 }
                 _ => return,
@@ -260,8 +287,9 @@ impl Desktop {
             && mods == Modifiers::default()
             && self.focus.is_focused(window)
             && self.pane.is_none()
+            && let Some(index) = self.selected
         {
-            self.start(Command::Reopen(self.rows[self.selected].session.id), cx);
+            self.start(Command::Reopen(self.rows[index].session.id), cx);
         } else {
             return;
         }

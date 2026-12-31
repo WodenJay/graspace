@@ -157,7 +157,19 @@ pub fn run(home: &Path) -> io::Result<()> {
         save(&records, [b"GSP1".as_slice(), &bytes].concat())
     };
     let mut settings = settings::load(home)?;
-    let mut backend = Backend::start(home)?;
+    let mut backend = Backend::start(home, || {
+        if sessions.iter().any(|s| !s.terminal.is_empty()) {
+            for session in &mut sessions {
+                session.terminal.clear();
+                if let Some(agent) = &mut session.agent {
+                    agent.reporter = None;
+                    agent.duplicate = None;
+                }
+            }
+            persist(&sessions)?;
+        }
+        Ok(())
+    })?;
     save(
         &home.join("daemon.addr"),
         postcard::to_stdvec(&(&address, &backend.socket)).map_err(io::Error::other)?,
@@ -176,7 +188,7 @@ pub fn run(home: &Path) -> io::Result<()> {
         }
     });
     let mut observers = conversations::Observers::default();
-    if !sessions.is_empty() {
+    if sessions.iter().any(|s| !s.terminal.is_empty()) {
         let live = Connection::connect(&backend.socket)?.live_terminals()?;
         for session in &sessions {
             if live.contains_key(&session.terminal) {

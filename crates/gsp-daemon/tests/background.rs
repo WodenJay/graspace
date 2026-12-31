@@ -100,6 +100,7 @@ fn main() -> io::Result<()> {
     if let Some(file) = env::var_os("GSP_TEST_HERDR") {
         real(Path::new(&file))?;
     }
+    recovery()?;
     conversations()?;
     let home = Home::new()?;
     let binary = env::current_exe()?;
@@ -238,6 +239,53 @@ fn saved(home: &Path, id: &str, message: &str) -> io::Result<()> {
         format!("{header}\n{first}\n"),
     )
 }
+fn recovery() -> io::Result<()> {
+    let dir = Home::new()?;
+    let home = dir.path();
+    let binary = env::current_exe()?;
+    let mut daemon = start(home, &binary)?;
+    let client = connect(home)?;
+    let shell = client.create(home)?;
+    let workspace = home.join("project");
+    std::fs::create_dir(&workspace)?;
+    let other = client.create(&workspace)?;
+    std::fs::remove_dir(&workspace)?;
+    client.quit_all()?;
+    assert!(daemon.0.wait()?.success());
+    std::fs::remove_file(home.join("argv"))?;
+
+    let _daemon = start(home, &binary)?;
+    let client = connect(home)?;
+    let rows = client.sidebar()?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].session.id, other.id);
+    assert_eq!(rows[1].session.id, shell.id);
+    assert!(
+        rows.iter()
+            .all(|row| !row.live && row.session.terminal.is_empty())
+    );
+    assert_eq!(rows[1].title(), home.file_name().unwrap().to_str().unwrap());
+    assert!(!home.join("argv").exists());
+    let error = client.reopen(other.id).unwrap_err().to_string();
+    assert!(
+        error.contains("workspace") && error.contains("project") && error.contains("Restore"),
+        "{error}"
+    );
+    assert!(!home.join("argv").exists());
+    std::fs::create_dir(&workspace)?;
+    let reopened = client.reopen(other.id)?;
+    assert_eq!(reopened.workspace, workspace);
+    assert_eq!(
+        std::fs::read(home.join("cwd"))?,
+        serde_json::to_vec(&workspace)?
+    );
+    assert_eq!(reopened.terminal, shell.terminal);
+    let rows = client.sidebar()?;
+    assert!(rows[0].live);
+    assert!(!rows[1].live);
+    client.quit_all()
+}
+
 fn conversations() -> io::Result<()> {
     use std::io::Write;
     let dir = Home::new()?;
@@ -249,7 +297,7 @@ fn conversations() -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))?;
     }
-    let _daemon = start(home, &env::current_exe()?)?;
+    let mut daemon = start(home, &env::current_exe()?)?;
     let client = connect(home)?;
     let session = client.create_agent(home)?;
     let rows = client.sidebar()?;
@@ -375,6 +423,54 @@ fn conversations() -> io::Result<()> {
         std::fs::read(home.join("argv"))?,
         serde_json::to_vec(&serde_json::json!([program, "--session", "abc"]))?
     );
+    let provisional = client.create_agent(home)?;
+    let titles = |client: &Client| -> io::Result<Vec<_>> {
+        Ok(client
+            .sidebar()?
+            .iter()
+            .map(|row| (row.session.id, row.title().into_owned()))
+            .collect())
+    };
+    let before = titles(&client)?;
+    client.quit_all()?;
+    assert!(daemon.0.wait()?.success());
+    std::fs::remove_file(home.join("argv"))?;
+    std::fs::remove_file(home.join("exit"))?;
+    let _daemon = start(home, &env::current_exe()?)?;
+    let client = connect(home)?;
+    assert_eq!(titles(&client)?, before);
+    assert!(!home.join("argv").exists());
+    std::fs::remove_file(directory.join("2026-12-30_abc.jsonl"))?;
+    let error = client.reopen(session.id).unwrap_err().to_string();
+    assert!(
+        error.contains("conversation") && error.contains("Restore"),
+        "{error}"
+    );
+    assert!(!home.join("argv").exists());
+    saved(home, "abc", "Check build")?;
+    let recovered = client.reopen(session.id)?;
+    assert_eq!(
+        std::fs::read(home.join("argv"))?,
+        serde_json::to_vec(&serde_json::json!([program, "--session", "abc"]))?
+    );
+    emit(home, &recovered.terminal, &resume)?;
+    emit(
+        home,
+        &recovered.terminal,
+        &format!(
+            "\x1b]0;π - Recovered - {}\x07",
+            home.file_name().unwrap().to_string_lossy()
+        ),
+    )?;
+    wait_for(&client, |rows| {
+        rows.iter().any(|r| r.title() == "Recovered")
+    })?;
+    assert_eq!(client.sidebar()?[0].session.id, provisional.id);
+    client.reopen(provisional.id)?;
+    assert_eq!(
+        std::fs::read(home.join("argv"))?,
+        serde_json::to_vec(&[program])?
+    );
     client.quit_all()
 }
 
@@ -499,7 +595,15 @@ fn stub() -> io::Result<()> {
                     let params = &request["params"];
                     assert!(params.get("keep").is_none());
                     assert!(Path::new(params["argv"][0].as_str().unwrap()).is_absolute());
-                    assert_eq!(params["cwd"], env::var("GSP_DATA_DIR").unwrap());
+                    let home = env::var("GSP_DATA_DIR").unwrap();
+                    assert!(
+                        params["cwd"] == home
+                            || params["cwd"] == json!(Path::new(&home).join("project"))
+                    );
+                    std::fs::write(
+                        old.with_file_name("cwd"),
+                        serde_json::to_vec(&params["cwd"])?,
+                    )?;
                     std::fs::write(
                         old.with_file_name("argv"),
                         serde_json::to_vec(&params["argv"])?,
