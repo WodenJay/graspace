@@ -15,9 +15,9 @@ pub(super) struct Colors {
     pub(super) ink: u32,
     pub(super) secondary: u32,
     pub(super) muted: u32,
-    side: u32,
+    pub(super) side: u32,
     pane: u32,
-    hover: u32,
+    pub(super) hover: u32,
     pub(super) selected: u32,
     edge: u32,
     pub(super) blocked: u32,
@@ -87,7 +87,7 @@ pub(super) fn section(label: &'static str, colors: Colors) -> Div {
 }
 
 impl Desktop {
-    fn toggle_button(colors: Colors, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn toggle_button(colors: Colors, cx: &Context<Self>) -> impl IntoElement {
         div()
             .id("toggle-sidebar")
             .size(px(28.))
@@ -134,7 +134,8 @@ impl Desktop {
                             };
                             let mut seen = HashSet::new();
                             let last = view.read(cx).last_workspace();
-                            for row in &view.read(cx).sidebar.rows {
+                            let sidebar = &view.read(cx).sidebar;
+                            for row in sidebar.rows.iter().chain(&sidebar.archived) {
                                 let path = &row.session.workspace;
                                 if !seen.insert(path) {
                                     continue;
@@ -241,6 +242,12 @@ impl Desktop {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .id("quick-search")
+                            .test_support()
+                            .cursor_pointer()
+                            .rounded(px(7.))
+                            .hover(move |el| el.bg(rgba(colors.hover)))
+                            .on_click(cx.listener(|this, _, w, cx| this.open_quick(w, cx)))
                             .child(icon("search", colors.muted)),
                     )
                     .child(Self::toggle_button(colors, cx)),
@@ -270,7 +277,16 @@ impl Desktop {
                             .child(self.workspace_menu(cx)),
                     ),
             )
-            .child(line("layout-list", "Sessions", colors.secondary).mt(px(2.)))
+            .child(
+                line("layout-list", "Sessions", colors.secondary)
+                    .mt(px(2.))
+                    .id("browse")
+                    .test_support()
+                    .cursor_pointer()
+                    .when(self.page.is_some(), |el| el.bg(rgb(colors.selected)))
+                    .hover(move |el| el.bg(rgba(colors.hover)))
+                    .on_click(cx.listener(|this, _, w, cx| this.open_page(w, cx))),
+            )
             .child(rows.mt(px(10.)))
             .child(
                 line("settings", "Settings", colors.muted)
@@ -328,81 +344,89 @@ impl Render for Desktop {
             .capture_key_down(cx.listener(Self::key))
             .when(!self.hidden, |el| el.child(self.sidebar(cx)))
             .when_some(self.menu.as_ref(), |el, menu| el.child(menu.layer()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(header)
-                    .when_some(
-                        row.and_then(|r| r.jump_to()).and_then(|id| {
-                            self.sidebar
-                                .rows
-                                .iter()
-                                .position(|r| r.live && r.session.id == id)
-                        }),
-                        |el, index| {
-                            el.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .px(px(24.))
-                                    .gap(px(10.))
-                                    .child("This conversation is already open.")
-                                    .child(Button::new("jump").label("Jump there").on_click(
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.select(index, window, cx)
-                                        }),
-                                    )),
-                            )
-                        },
-                    )
-                    .when_some(self.error.clone(), |el, message| {
-                        el.child(div().px(px(24.)).child(message))
-                    })
-                    .when_some(self.pane.clone(), |el, pane| {
-                        el.child(div().flex_1().min_h_0().child(pane))
-                    })
-                    .when(row.is_none(), |el| {
-                        el.child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .pb(px(52.))
-                                .gap(px(14.))
-                                .text_color(rgb(colors.muted))
-                                .child(self.ended())
-                                .child(
-                                    Button::new("start-session")
-                                        .label(match self.new_button() {
-                                            Kind::Agent => "New session",
-                                            Kind::Terminal => "New terminal",
-                                        })
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.new_session(cx)),
-                                        ),
-                                ),
+            .when_some(self.page.as_ref(), |el, page| {
+                el.child(self.sessions_page(page, cx))
+            })
+            .when(self.page.is_none(), |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(header)
+                        .when_some(
+                            row.and_then(|r| r.jump_to()).and_then(|id| {
+                                self.sidebar
+                                    .rows
+                                    .iter()
+                                    .position(|r| r.live && r.session.id == id)
+                            }),
+                            |el, index| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .px(px(24.))
+                                        .gap(px(10.))
+                                        .child("This conversation is already open.")
+                                        .child(Button::new("jump").label("Jump there").on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.select(index, window, cx)
+                                            }),
+                                        )),
+                                )
+                            },
                         )
-                    })
-                    .when(
-                        row.is_some()
-                            && self.pane.is_none()
-                            && !self.pending
-                            && self.error.is_none(),
-                        |el| {
+                        .when_some(self.error.clone(), |el, message| {
+                            el.child(div().px(px(24.)).child(message))
+                        })
+                        .when_some(self.pane.clone(), |el, pane| {
+                            el.child(div().flex_1().min_h_0().child(pane))
+                        })
+                        .when(row.is_none(), |el| {
                             el.child(
                                 div()
-                                    .px(px(24.))
-                                    .pt(px(8.))
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .pb(px(52.))
+                                    .gap(px(14.))
                                     .text_color(rgb(colors.muted))
-                                    .child(self.ended()),
+                                    .child(self.ended())
+                                    .child(
+                                        Button::new("start-session")
+                                            .label(match self.new_button() {
+                                                Kind::Agent => "New session",
+                                                Kind::Terminal => "New terminal",
+                                            })
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.new_session(cx)),
+                                            ),
+                                    ),
                             )
-                        },
-                    ),
-            )
+                        })
+                        .when(
+                            row.is_some()
+                                && self.pane.is_none()
+                                && !self.pending
+                                && self.error.is_none(),
+                            |el| {
+                                el.child(
+                                    div()
+                                        .px(px(24.))
+                                        .pt(px(8.))
+                                        .text_color(rgb(colors.muted))
+                                        .child(self.ended()),
+                                )
+                            },
+                        ),
+                )
+            })
+            .when_some(self.quick.as_ref(), |el, quick| {
+                el.child(self.quick_layer(quick, cx))
+            })
     }
 }

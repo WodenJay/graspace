@@ -107,6 +107,7 @@ impl Observers {
                     .iter()
                     .position(|row| row.terminal == *terminal)
                     .unwrap();
+                let mut finished = false;
                 if let Some(report) = report {
                     observer.apply(&mut next, index, report, live);
                 } else {
@@ -120,7 +121,7 @@ impl Observers {
                     };
                     let row = &next[index];
                     let previous = observer.status;
-                    let finished = observer.update(row, terminal);
+                    finished = observer.update(row, terminal);
                     if observer.viewed.strong_count() == 0
                         && (finished
                             || (observer.status == Status::Blocked && previous != Status::Blocked))
@@ -140,9 +141,15 @@ impl Observers {
                         next[index..].rotate_left(1);
                     }
                 }
-                if next != *sessions {
+                if finished || next != *sessions {
                     if sessions.len() != next.len() {
                         organization.follow_conversation(sessions[index].id, &next);
+                    }
+                    if let Some(active) = next.iter().find(|row| row.terminal == *terminal) {
+                        if finished || active.id != sessions[index].id {
+                            organization.touch(active.id);
+                        }
+                        organization.set_archived(active.id, false);
                     }
                     persist(&next, organization)?;
                     *sessions = next;

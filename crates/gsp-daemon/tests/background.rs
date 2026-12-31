@@ -101,6 +101,7 @@ fn main() -> io::Result<()> {
     if let Some(file) = env::var_os("GSP_TEST_HERDR") {
         real(Path::new(&file))?;
     }
+    archive()?;
     recovery()?;
     conversations()?;
     let home = Home::new()?;
@@ -292,6 +293,63 @@ fn saved(home: &Path, id: &str, message: &str) -> io::Result<()> {
         format!("{header}\n{first}\n"),
     )
 }
+fn archive() -> io::Result<()> {
+    let home = Home::new()?;
+    let _daemon = start(home.path(), &env::current_exe()?)?;
+    let client = connect(home.path())?;
+    let busy = client.create(home.path())?;
+    assert!(!client.archive(busy.id, false)?);
+    assert_eq!(client.sidebar()?.rows[0].session, busy);
+    assert!(!home.path().join("asked").exists());
+    client.organize(Rename(busy.id, "Saved notes".into()))?;
+    client.organize(CreateProject("Work".into(), Some(busy.id)))?;
+    client.organize(Pin(busy.id, true))?;
+    assert!(client.archive(busy.id, true)?);
+    assert!(client.sidebar()?.rows.is_empty());
+    assert!(home.path().join("killed").exists());
+    drop(_daemon);
+    let _restart = start(home.path(), &env::current_exe()?)?;
+    let client = connect(home.path())?;
+    let archived = client.sidebar()?.archived;
+    assert_eq!(archived.len(), 1);
+    assert_eq!(archived[0].title(), "Saved notes");
+    assert_eq!(archived[0].group(), Group::Project("Work".into()));
+    assert!(!archived[0].live);
+    client.organize(Unarchive(busy.id))?;
+    assert_eq!(client.sidebar()?.rows, archived);
+    assert!(client.archive(busy.id, false)?);
+    let restored = client.reopen(busy.id)?;
+    assert_eq!(client.sidebar()?.rows[0].session, restored);
+    assert!(client.sidebar()?.archived.is_empty());
+    browse(&client, home.path(), busy.id)?;
+    client.quit_all()
+}
+
+fn browse(client: &Client, home: &Path, first: u64) -> io::Result<()> {
+    use gsp_core::Sort::*;
+    let other = client.create(home)?;
+    client.organize(Rename(other.id, "Alpha".into()))?;
+    client.organize(CreateProject("Work".into(), Some(other.id)))?;
+    client.activity(first)?;
+    let rows = client.sidebar()?;
+    assert_eq!(rows.page(false, "", Updated, None)[0].session.id, first);
+    for sort in [Created, Name] {
+        assert_eq!(
+            rows.page(false, "", sort, Some("Work"))[0].session.id,
+            other.id
+        );
+    }
+    assert!(rows.page(false, "", Updated, Some("")).is_empty());
+    assert!(rows.page(false, "", Updated, None)[0].updated > 0);
+    assert!(client.archive(first, false)?);
+    let rows = client.sidebar()?;
+    assert_eq!(rows.page(true, "NOTES", Updated, None).len(), 1);
+    assert_eq!(rows.search("woRK")[0].session.id, first);
+    assert_eq!(rows.search(&home.display().to_string()).len(), 2);
+    assert_eq!(rows.search("aLP")[0].session.id, other.id);
+    Ok(())
+}
+
 fn recovery() -> io::Result<()> {
     let dir = Home::new()?;
     let home = dir.path();
@@ -319,7 +377,9 @@ fn recovery() -> io::Result<()> {
     );
     assert_eq!(rows[1].title(), home.file_name().unwrap().to_str().unwrap());
     assert!(!home.join("argv").exists());
+    assert!(client.archive(other.id, false)?);
     let error = client.reopen(other.id).unwrap_err().to_string();
+    assert!(client.sidebar()?.archived.is_empty());
     assert!(
         error.contains("workspace") && error.contains("project") && error.contains("Restore"),
         "{error}"
@@ -377,12 +437,15 @@ fn conversations() -> io::Result<()> {
     let status = home.join("status");
     std::fs::write(&status, "working")?;
     wait_for(&client, |rows| rows[0].status == Status::Working)?;
+    assert!(!client.archive(shell.id, false)?);
     std::fs::write(&status, "blocked")?;
     wait_for(&client, |rows| rows[0].status == Status::Blocked)?;
     let alert = client.take_notification()?.unwrap();
     assert_eq!(alert.session, shell.id);
     assert_eq!(alert.title, "Review");
     assert_eq!(alert.status, Status::Blocked);
+    assert!(!client.archive(shell.id, false)?);
+    assert!(!home.join("asked").exists());
     let group = gsp_core::Group::Project("Review".into());
     client.organize(gsp_core::Organize::CreateProject(
         "Review".into(),
@@ -398,11 +461,13 @@ fn conversations() -> io::Result<()> {
     wait_for(&client, |rows| rows[0].status == Status::None)?;
     client.activity(session.id)?;
     let view = client.viewing(shell.id)?;
+    let before = client.sidebar()?.rows[0].updated;
     assert_eq!(client.sidebar()?.rows[0].session.id, session.id);
     std::fs::write(&status, "done")?;
     wait_for(&client, |rows| {
         rows[0].session.id == shell.id && rows[0].status == Status::None
     })?;
+    assert!(client.sidebar()?.rows[0].updated > before);
     drop(view);
     assert!(client.take_notification()?.is_none());
     client.activity(session.id)?;
@@ -479,6 +544,8 @@ fn conversations() -> io::Result<()> {
     wait_for(&client, |rows| {
         rows[0].title() == "Fork verified" && rows[0].session.id != session.id
     })?;
+    assert!(client.archive(session.id, false)?);
+    assert_eq!(client.sidebar()?.archived[0].title(), "Manual title");
     emit(home, &session.terminal, &resume)?;
     wait_for(&client, |rows| {
         rows.len() == 3
@@ -735,6 +802,23 @@ fn stub() -> io::Result<()> {
                     number += 1;
                     json!({"address":format!("t{number}")})
                 }
+                "terminal.send" => {
+                    if request["params"]["terminal"] == "t8" {
+                        assert_eq!(request["params"]["text"], "\x03\x04");
+                        std::fs::write(old.with_file_name("shell-exit"), [])?;
+                    } else {
+                        assert_eq!(request["params"]["terminal"], "t7");
+                        assert_eq!(request["params"]["text"], "\x03");
+                    }
+                    std::fs::write(old.with_file_name("asked"), [])?;
+                    json!({})
+                }
+                "terminal.kill" => {
+                    assert_eq!(request["params"]["terminal"], "t7");
+                    assert!(old.with_file_name("asked").exists());
+                    std::fs::write(old.with_file_name("killed"), [])?;
+                    json!({})
+                }
                 "terminal.list" => {
                     let exited = Path::new(&env::var_os("GSP_DATA_DIR").unwrap())
                         .join("exit")
@@ -750,7 +834,7 @@ fn stub() -> io::Result<()> {
                         .map(|state| json!({"state":state,"app":"pi"}));
                     json!({"terminals":[
                         {"address":"t7","state":if exited {"finished"} else {"live"},"pid":7,"foreground":{"pid":30,"name":"vim"}},
-                        {"address":"t8","state":"live","status":status,"turn":turn,"pid":8,"foreground":{"pid":if child {30}else{8},"name":if child {"node"}else{"sh"}}}
+                        {"address":"t8","state":if old.with_file_name("shell-exit").exists() {"finished"} else {"live"},"status":status,"turn":turn,"pid":8,"foreground":{"pid":if child {30}else{8},"name":if child {"node"}else{"sh"}}}
                     ]})
                 }
                 "server.restart" => {

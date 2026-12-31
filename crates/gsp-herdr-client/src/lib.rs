@@ -143,6 +143,11 @@ impl Connection {
         Ok(())
     }
 
+    pub fn kill(&mut self, terminal: &str) -> io::Result<()> {
+        self.call("terminal.kill", json!({"terminal": terminal}))?;
+        Ok(())
+    }
+
     pub fn read(&mut self, terminal: &str) -> io::Result<String> {
         let result = self.call("terminal.read", json!({"terminal":terminal,"lines":100}))?;
         Ok(serde_json::from_value(result["text"].clone())?)

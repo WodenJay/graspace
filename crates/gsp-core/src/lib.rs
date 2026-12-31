@@ -17,6 +17,7 @@ pub struct Session {
 pub struct SessionRow {
     pub session: Session,
     pub live: bool,
+    pub updated: u64,
     pub command: Option<String>,
     pub label: Label,
     pub status: Status,
@@ -93,6 +94,7 @@ pub enum Request {
     CreateAgent(PathBuf),
     Organize(Organize),
     Viewing(u64),
+    Archive { id: u64, confirmed: bool },
     TakeNotification,
 }
 
@@ -105,6 +107,7 @@ pub enum Reply {
     Sidebar(Sidebar),
     Settings(Settings),
     Shells(Vec<PathBuf>),
+    ConfirmArchive,
     Notification(Option<Notification>),
 }
 

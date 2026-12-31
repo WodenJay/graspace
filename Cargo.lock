@@ -3386,6 +3386,7 @@ dependencies = [
  "gsp-herdr-client",
  "gsp-terminal",
  "image",
+ "jiff 0.2.46",
  "raw-window-handle",
  "windows-sys 0.61.2",
 ]

@@ -1,0 +1,469 @@
+use super::{Command, Desktop, view::*};
+use gpui_kit::{
+    component::{
+        Icon, WindowExt,
+        button::Button,
+        input::{Input, InputEvent, InputState},
+        menu::{DropdownMenu, PopupMenuItem},
+    },
+    prelude::FluentBuilder,
+    *,
+};
+use gsp_core::{Organize, SessionRow, Sort};
+
+pub(super) struct Page {
+    pub input: Entity<InputState>,
+    archived: bool,
+    sort: Sort,
+    project: Option<String>,
+}
+
+pub(super) struct Quick {
+    input: Entity<InputState>,
+    index: usize,
+    scroll: ScrollHandle,
+}
+
+fn symbol(row: &SessionRow) -> &'static str {
+    if row.session.agent.is_some() {
+        "agent"
+    } else {
+        "terminal"
+    }
+}
+
+fn subtitle(row: &SessionRow) -> String {
+    let path = row.session.workspace.display();
+    if row.updated == 0 {
+        return path.to_string();
+    }
+    let time = jiff::Timestamp::from_millisecond(row.updated as i64)
+        .unwrap()
+        .to_zoned(jiff::tz::TimeZone::system());
+    format!("{}, {path}", time.strftime("%b %-d, %-I:%M %p"))
+}
+
+impl Desktop {
+    pub(super) fn archive(&mut self, id: u64, confirmed: bool) {
+        self.error = None;
+        let _ = self.commands.send(Command::Archive(id, confirmed));
+    }
+
+    pub(super) fn confirm_archive(&self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.sidebar.rows.iter().find(|r| r.session.id == id) else {
+            return;
+        };
+        let text = format!(
+            "“{}” is still running. Archiving stops it. You can restore it from Sessions.",
+            row.title()
+        );
+        let view = cx.weak_entity();
+        w.open_alert_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog
+                .confirm()
+                .centered()
+                .width(px(402.))
+                .title("Archive this session?")
+                .close_button(false)
+                .child(text.clone())
+                .ok_text("Stop and archive")
+                .on_ok(move |_, _, cx| {
+                    let _ = view.update(cx, |this, _| this.archive(id, true));
+                    true
+                })
+        });
+    }
+
+    fn search_input(
+        &self,
+        hint: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let input = cx.new(|cx| InputState::new(w, cx).placeholder(hint));
+        input.update(cx, |input, cx| input.focus(w, cx));
+        cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                if let Some(q) = &mut this.quick {
+                    q.index = 0;
+                    q.scroll.scroll_to_item(0);
+                }
+                cx.notify();
+            }
+        })
+        .detach();
+        input
+    }
+
+    pub(super) fn open_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.page = Some(Page {
+            input: self.search_input("Search active sessions", w, cx),
+            archived: false,
+            sort: Sort::Updated,
+            project: None,
+        });
+        self.update_viewing(w);
+        cx.notify();
+    }
+
+    fn open_row(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        self.quick = None;
+        if let Some(i) = self.sidebar.rows.iter().position(|r| r.session.id == id) {
+            self.select(i, w, cx);
+        } else {
+            self.start(Command::Reopen(id), cx);
+        }
+    }
+
+    pub(super) fn open_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.quick = Some(Quick {
+            input: self.search_input("Search sessions", w, cx),
+            index: 0,
+            scroll: Default::default(),
+        });
+        cx.notify();
+    }
+
+    fn close_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.quick = None;
+        self.pane_focus(cx).focus(w, cx);
+        cx.notify();
+    }
+
+    pub(super) fn quick_key(&mut self, key: &Keystroke, w: &mut Window, cx: &mut Context<Self>) {
+        let q = self.quick.as_mut().unwrap();
+        let hits = self.sidebar.search(&q.input.read(cx).value());
+        let last = hits.len().saturating_sub(1);
+        q.index = q.index.min(last);
+        match key.key.as_str() {
+            "escape" => self.close_quick(w, cx),
+            "enter" => {
+                if let Some(row) = hits.get(q.index) {
+                    self.open_row(row.session.id, w, cx);
+                }
+            }
+            "up" | "down" => {
+                q.index = if key.key == "up" {
+                    q.index.saturating_sub(1)
+                } else {
+                    (q.index + 1).min(last)
+                };
+                q.scroll.scroll_to_item(q.index);
+            }
+            _ => return,
+        }
+        cx.notify();
+        cx.stop_propagation();
+        w.prevent_default();
+    }
+
+    pub(super) fn quick_layer(&self, q: &Quick, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let colors = self.colors();
+        let hits = self.sidebar.search(&q.input.read(cx).value());
+        let selected = q.index.min(hits.len().saturating_sub(1));
+        let mut results = div()
+            .id("results")
+            .track_scroll(&q.scroll)
+            .overflow_y_scroll()
+            .max_h(px(340.));
+        if hits.is_empty() {
+            results = results.child(
+                div()
+                    .p_3()
+                    .text_color(rgb(colors.muted))
+                    .child("No matches"),
+            );
+        }
+        for (i, row) in hits.into_iter().enumerate() {
+            let id = row.session.id;
+            let project = row.label.project.clone().unwrap_or_else(|| {
+                row.session
+                    .workspace
+                    .file_name()
+                    .unwrap_or(row.session.workspace.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            let hint = if self.sidebar.archived.iter().any(|r| r.session.id == id) {
+                format!("Archived, {project}")
+            } else {
+                project
+            };
+            results = results.child(
+                line(symbol(row), row.title().into_owned(), colors.secondary)
+                    .id(("hit", id))
+                    .cursor_pointer()
+                    .when(i == selected, |el| el.bg(rgb(colors.selected)))
+                    .hover(move |el| el.bg(rgba(colors.hover)))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(rgb(colors.muted))
+                            .text_size(px(12.))
+                            .child(hint),
+                    )
+                    .on_click(cx.listener(move |this, _, w, cx| this.open_row(id, w, cx))),
+            );
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(100.))
+            .bg(rgba(0x00000066))
+            .child(
+                div()
+                    .w(px(540.))
+                    .h_auto()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .rounded(px(14.))
+                    .bg(rgb(colors.side))
+                    .border_1()
+                    .border_color(rgb(colors.selected))
+                    .shadow_lg()
+                    .p_2()
+                    .on_mouse_down_out(cx.listener(|this, _, w, cx| this.close_quick(w, cx)))
+                    .child(Input::new(&q.input).prefix(Icon::default().path("icons/search.svg")))
+                    .child(results),
+            )
+    }
+
+    fn filters(&self, page: &Page, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let colors = self.colors();
+        let mut tabs = div()
+            .flex()
+            .flex_none()
+            .rounded(px(9.))
+            .p(px(3.))
+            .bg(rgb(colors.side));
+        for (archived, text, id) in [(false, "Active", "active"), (true, "Archived", "archived")] {
+            tabs = tabs.child(
+                div()
+                    .child(text)
+                    .id(id)
+                    .test_support()
+                    .cursor_pointer()
+                    .px(px(12.))
+                    .py(px(5.))
+                    .rounded(px(7.))
+                    .when(page.archived == archived, |el| el.bg(rgb(colors.selected)))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let page = this.page.as_mut().unwrap();
+                        page.archived = archived;
+                        page.input.update(cx, |input, cx| {
+                            input.set_placeholder(
+                                if archived {
+                                    "Search archived sessions"
+                                } else {
+                                    "Search active sessions"
+                                },
+                                w,
+                                cx,
+                            );
+                            input.focus(w, cx);
+                        });
+                        cx.notify();
+                    })),
+            );
+        }
+        let sorts = [
+            (Sort::Updated, "Updated"),
+            (Sort::Created, "Created"),
+            (Sort::Name, "Name"),
+        ];
+        let current = page.sort;
+        let view = cx.weak_entity();
+        let sort = Button::new("sort")
+            .label(sorts.iter().find(|(s, _)| *s == current).unwrap().1)
+            .icon(Icon::default().path("icons/arrow-down-wide-narrow.svg"))
+            .dropdown_menu(move |mut menu, _, _| {
+                for (sort, label) in sorts {
+                    let view = view.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(current == sort).on_click(
+                        move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                if let Some(page) = &mut this.page {
+                                    page.sort = sort;
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    ));
+                }
+                menu
+            });
+        let label = |p: Option<&str>| match p {
+            None => "All projects".to_owned(),
+            Some("") => "No project".to_owned(),
+            Some(s) => s.to_owned(),
+        };
+        let current = page.project.clone();
+        let projects = self.sidebar.projects.clone();
+        let view = cx.weak_entity();
+        let filter = Button::new("filter")
+            .max_w(px(180.))
+            .label(label(current.as_deref()))
+            .icon(Icon::default().path("icons/folder.svg"))
+            .dropdown_menu(move |mut menu, _, _| {
+                for project in [None, Some(String::new())]
+                    .into_iter()
+                    .chain(projects.iter().cloned().map(Some))
+                {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label(project.as_deref()))
+                            .checked(current == project)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    if let Some(page) = &mut this.page {
+                                        page.project = project.clone();
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+                menu.scrollable(true)
+            });
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_none()
+            .child(tabs)
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&page.input).prefix(Icon::default().path("icons/search.svg")),
+                ),
+            )
+            .child(sort)
+            .child(filter)
+    }
+
+    pub(super) fn sessions_page(
+        &self,
+        page: &Page,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colors = self.colors();
+        let archived = page.archived;
+        let rows = self.sidebar.page(
+            archived,
+            &page.input.read(cx).value(),
+            page.sort,
+            page.project.as_deref(),
+        );
+        let mut list = div().id("page-rows").flex_1().min_h_0().overflow_y_scroll();
+        if rows.is_empty() {
+            let msg = if archived && self.sidebar.archived.is_empty() {
+                "No archived sessions"
+            } else if !archived && self.sidebar.rows.is_empty() {
+                "No active sessions"
+            } else {
+                "No sessions match"
+            };
+            list = list.child(
+                div()
+                    .text_color(rgb(colors.muted))
+                    .pt_8()
+                    .text_center()
+                    .child(msg),
+            );
+        }
+        for group in rows.chunk_by(|a, b| a.label.project == b.label.project) {
+            let name = group[0].label.project.as_deref().unwrap_or("No project");
+            let count = group.len();
+            list = list.child(
+                line("folder", name.to_owned(), colors.muted)
+                    .mt_4()
+                    .text_color(rgb(colors.secondary))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(colors.muted))
+                            .child(format!(
+                                "{count} session{}",
+                                if count == 1 { "" } else { "s" }
+                            )),
+                    ),
+            );
+            for row in group {
+                let id = row.session.id;
+                list = list.child(
+                    div()
+                        .id(("result", id))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .h(px(60.))
+                        .px_3()
+                        .rounded(px(9.))
+                        .hover(move |el| el.bg(rgba(colors.hover)))
+                        .child(icon(symbol(row), colors.secondary))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(row.title().into_owned()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(colors.muted))
+                                        .child(subtitle(row)),
+                                ),
+                        )
+                        .children(super::projects::marker(row.status, colors))
+                        .child(
+                            Button::new(SharedString::from(format!("archive-{id}")))
+                                .label(if archived { "Unarchive" } else { "Archive" })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if archived {
+                                        this.organize(Organize::Unarchive(id));
+                                    } else {
+                                        this.archive(id, false);
+                                    }
+                                })),
+                        )
+                        .on_click(cx.listener(move |this, _, w, cx| this.open_row(id, w, cx))),
+                );
+            }
+        }
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .px(px(44.))
+            .pt(px(40.))
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(self.hidden, |el| el.child(Self::toggle_button(colors, cx)))
+                    .text_size(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Sessions"),
+            )
+            .child(self.filters(page, cx))
+            .when_some(self.error.clone(), |el, message| el.child(message))
+            .child(list)
+    }
+}

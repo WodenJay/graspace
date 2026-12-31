@@ -156,6 +156,51 @@ impl Backend {
         rpc.run(&program, workspace)
     }
 
+    pub fn stop_session(&self, session: &gsp_core::Session, confirmed: bool) -> io::Result<bool> {
+        let terminal = &session.terminal;
+        let mut rpc = Connection::connect(&self.socket)?;
+        if rpc.pid()? != self.pid {
+            return Err(io::Error::other("foreign herdr-core"));
+        }
+        let Some(live) = rpc.live_terminals()?.remove(terminal) else {
+            return Ok(true);
+        };
+        let agent = session
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.launch != gsp_core::Launch::Returned);
+        let busy = if agent {
+            live.status.as_deref().is_some_and(|state| {
+                matches!(
+                    gsp_agents::DEFAULT.status(state),
+                    gsp_core::Status::Working | gsp_core::Status::Blocked
+                )
+            })
+        } else {
+            live.at_root == Some(false) || live.command.is_some()
+        };
+        if !confirmed && busy {
+            return Ok(false);
+        }
+        // Never submit text to an unknown foreground program or a half-typed shell prompt.
+        let exit = if agent {
+            "\x03\x03"
+        } else if live.at_root == Some(true) {
+            "\x03\x04" // Cancel pending input before requesting EOF.
+        } else {
+            "\x03"
+        };
+        let _ = rpc.send(terminal, exit);
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(25));
+            if !rpc.live_terminals()?.contains_key(terminal) {
+                return Ok(true);
+            }
+        }
+        rpc.kill(terminal)?;
+        Ok(true)
+    }
+
     pub fn stop(&mut self) -> io::Result<()> {
         Connection::connect(&self.socket)?.stop(self.pid)?;
         if let Some(child) = &mut self.child {

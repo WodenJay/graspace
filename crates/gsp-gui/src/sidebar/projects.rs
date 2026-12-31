@@ -2,7 +2,7 @@ use super::{Command, Desktop, menus::Target, view::*};
 use gpui_kit::{component::input::Input, prelude::FluentBuilder, *};
 use gsp_core::{Group, Organize, Sidebar, Status};
 
-fn marker(status: Status, colors: Colors) -> Option<AnyElement> {
+pub(super) fn marker(status: Status, colors: Colors) -> Option<AnyElement> {
     use component::{Sizable, spinner::Spinner};
     let (label, mark) = match status {
         Status::None => return None,
@@ -185,7 +185,7 @@ impl Desktop {
         let row = &self.sidebar.rows[index];
         let id = row.session.id;
         let pinned = row.label.pinned;
-        let selected = Some(index) == self.selected;
+        let selected = self.page.is_none() && Some(index) == self.selected;
         let base = div()
             .w_full()
             .flex()

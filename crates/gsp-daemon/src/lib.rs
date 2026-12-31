@@ -113,6 +113,14 @@ impl Client {
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
+    /// False asks the caller to confirm stopping ongoing work.
+    pub fn archive(&self, id: u64, confirmed: bool) -> io::Result<bool> {
+        match self.request(Request::Archive { id, confirmed })? {
+            Reply::Updated => Ok(true),
+            Reply::ConfirmArchive => Ok(false),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
     pub fn quit_all(&self) -> io::Result<()> {
         match self.request(Request::QuitAll)? {
             Reply::Stopped => Ok(()),
@@ -162,7 +170,11 @@ pub fn run(home: &Path) -> io::Result<()> {
     let records = home.join("sessions");
     let mut organization = Organization::default();
     let mut sessions: Vec<Session> = match fs::read(&records) {
-        Ok(bytes) if bytes.starts_with(b"GSP2") => {
+        Ok(mut bytes) if bytes.starts_with(b"GSP3") || bytes.starts_with(b"GSP2") => {
+            if bytes.starts_with(b"GSP2") {
+                // GSP2 had neither the archive set nor activity timestamps.
+                bytes.extend([0, 0]);
+            }
             let (rows, labels) = postcard::from_bytes(&bytes[4..]).map_err(io::Error::other)?;
             organization = labels;
             rows
@@ -185,7 +197,7 @@ pub fn run(home: &Path) -> io::Result<()> {
     };
     let persist = |rows: &[Session], labels: &Organization| {
         let bytes = postcard::to_stdvec(&(rows, labels)).map_err(io::Error::other)?;
-        save(&records, [b"GSP2".as_slice(), &bytes].concat())
+        save(&records, [b"GSP3".as_slice(), &bytes].concat())
     };
     let mut settings = settings::load(home)?;
     let mut backend = Backend::start(home, || {
@@ -264,6 +276,7 @@ pub fn run(home: &Path) -> io::Result<()> {
                         SessionRow {
                             session: session.clone(),
                             live: command.is_some(),
+                            updated: organization.updated(session.id),
                             status: if command.is_some() {
                                 observers.status(session)
                             } else {
@@ -276,6 +289,23 @@ pub fn run(home: &Path) -> io::Result<()> {
                     .collect();
                 Ok(Reply::Sidebar(organization.sidebar(rows)))
             }
+            Request::Archive { id, confirmed } => {
+                let mut next = sessions.clone();
+                let session = next
+                    .iter_mut()
+                    .find(|s| s.id == id)
+                    .ok_or(io::ErrorKind::NotFound)?;
+                if !backend.stop_session(session, confirmed)? {
+                    return Ok(Reply::ConfirmArchive);
+                }
+                session.terminal.clear();
+                let mut labels = organization.clone();
+                labels.set_archived(id, true);
+                persist(&next, &labels)?;
+                sessions = next;
+                organization = labels;
+                Ok(Reply::Updated)
+            }
             Request::Reopen(id) => {
                 let mut next = sessions.clone();
                 let session = next
@@ -287,6 +317,12 @@ pub fn run(home: &Path) -> io::Result<()> {
                     .contains_key(&session.terminal)
                 {
                     return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                // Keep the restored row available for retry even if its workspace is missing.
+                let mut labels = organization.clone();
+                if labels.set_archived(id, false) {
+                    persist(&sessions, &labels)?;
+                    organization = labels;
                 }
                 session.terminal = backend.create(
                     &session.workspace,
@@ -317,12 +353,13 @@ pub fn run(home: &Path) -> io::Result<()> {
                     .iter()
                     .position(|s| s.id == id)
                     .ok_or(io::ErrorKind::NotFound)?;
-                if index + 1 != sessions.len() {
-                    let mut next = sessions.clone();
-                    next[index..].rotate_left(1);
-                    persist(&next, &organization)?;
-                    sessions = next;
-                }
+                let mut next = sessions.clone();
+                next[index..].rotate_left(1);
+                let mut labels = organization.clone();
+                labels.touch(id);
+                persist(&next, &labels)?;
+                sessions = next;
+                organization = labels;
                 Ok(Reply::Updated)
             }
             Request::Create(ref workspace) | Request::CreateAgent(ref workspace) => {
@@ -336,6 +373,7 @@ pub fn run(home: &Path) -> io::Result<()> {
                     terminal,
                     agent,
                 };
+                organization.touch(session.id);
                 sessions.push(session.clone());
                 if let Err(e) = persist(&sessions, &organization) {
                     sessions.pop();

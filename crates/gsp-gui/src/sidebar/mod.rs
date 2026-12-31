@@ -1,3 +1,4 @@
+mod browse;
 mod menus;
 mod projects;
 mod settings;
@@ -19,6 +20,13 @@ enum Command {
     Activity(u64),
     Viewing(Option<u64>),
     Organize(Organize),
+    Archive(u64, bool),
+}
+
+enum Outcome {
+    Select(u64),
+    Confirm(u64),
+    Updated,
 }
 
 impl Command {
@@ -26,23 +34,28 @@ impl Command {
         self,
         client: &Client,
         viewing: &mut Option<gsp_daemon::Viewing>,
-    ) -> io::Result<Option<u64>> {
+    ) -> io::Result<Outcome> {
         match self {
-            Self::Create(path, Kind::Agent) => Ok(Some(client.create_agent(&path)?.id)),
-            Self::Create(path, Kind::Terminal) => Ok(Some(client.create(&path)?.id)),
-            Self::Reopen(id) => Ok(Some(client.reopen(id)?.id)),
+            Self::Create(path, Kind::Agent) => Ok(Outcome::Select(client.create_agent(&path)?.id)),
+            Self::Create(path, Kind::Terminal) => Ok(Outcome::Select(client.create(&path)?.id)),
+            Self::Reopen(id) => Ok(Outcome::Select(client.reopen(id)?.id)),
             Self::Organize(change) => {
                 client.organize(change)?;
-                Ok(None)
+                Ok(Outcome::Updated)
             }
+            Self::Archive(id, confirmed) => Ok(if client.archive(id, confirmed)? {
+                Outcome::Updated
+            } else {
+                Outcome::Confirm(id)
+            }),
             Self::Viewing(id) => {
                 *viewing = None;
                 *viewing = id.map(|id| client.viewing(id)).transpose()?;
-                Ok(None)
+                Ok(Outcome::Updated)
             }
             Self::Activity(id) => {
                 client.activity(id)?;
-                Ok(None)
+                Ok(Outcome::Updated)
             }
         }
     }
@@ -50,6 +63,8 @@ impl Command {
 
 pub struct Desktop {
     sidebar: Sidebar,
+    page: Option<browse::Page>,
+    quick: Option<browse::Quick>,
     items: Vec<projects::Item>,
     menu: Option<menus::Menu>,
     rename: Option<(u64, Entity<component::input::InputState>)>,
@@ -90,6 +105,8 @@ impl Desktop {
             commands,
             items: projects::items(&sidebar),
             sidebar,
+            page: None,
+            quick: None,
             menu: None,
             rename: None,
             selected: None,
@@ -124,7 +141,9 @@ impl Desktop {
                         let starting =
                             matches!(command, Some(Command::Create(..) | Command::Reopen(_)));
                         let result = command
-                            .map_or(Ok(None), |cmd| cmd.execute(&client, &mut viewing))
+                            .map_or(Ok(Outcome::Updated), |cmd| {
+                                cmd.execute(&client, &mut viewing)
+                            })
                             .and_then(|select| Ok((client.sidebar()?, select)));
                         ((client, rx, viewing), result, starting)
                     })
@@ -136,7 +155,17 @@ impl Desktop {
                             this.pending = false;
                         }
                         match result {
-                            Ok((rows, select)) => this.refresh(rows, select, window, cx),
+                            Ok((rows, outcome)) => {
+                                let select = match outcome {
+                                    Outcome::Select(id) => Some(id),
+                                    Outcome::Confirm(id) => {
+                                        this.confirm_archive(id, window, cx);
+                                        None
+                                    }
+                                    Outcome::Updated => None,
+                                };
+                                this.refresh(rows, select, window, cx);
+                            }
                             Err(e) => {
                                 this.error = Some(e.to_string());
                                 cx.notify();
@@ -163,46 +192,55 @@ impl Desktop {
         if select.is_none() && sidebar == self.sidebar {
             return;
         }
-        self.items = projects::items(&sidebar);
-        let Some(selected) = self.selected else {
-            self.sidebar = sidebar;
-            if let Some(index) = self
-                .sidebar
-                .rows
-                .iter()
-                .position(|r| Some(r.session.id) == select)
-            {
-                self.select(index, window, cx);
-            }
-            cx.notify();
-            return;
-        };
-        let old = &self.sidebar.rows[selected];
+        let old = self.selected.map(|i| &self.sidebar.rows[i]);
         let rows = &sidebar.rows;
         // Follow the terminal across conversation switches, even if its provisional row vanished.
         let index = select
             .and_then(|id| rows.iter().position(|r| r.session.id == id))
             .or_else(|| {
+                let old = old?;
                 rows.iter()
                     .position(|r| old.live && r.session.terminal == old.session.terminal)
             })
-            .or_else(|| rows.iter().position(|r| r.session.id == old.session.id))
-            .unwrap_or(0);
-        let next = &rows[index];
-        let switch = old.session.terminal != next.session.terminal || old.live != next.live;
-        let moved = selected != index || old.group() != next.group();
+            .or_else(|| {
+                let old = old?;
+                rows.iter().position(|r| r.session.id == old.session.id)
+            })
+            .or_else(|| {
+                old?;
+                if self.page.is_some() {
+                    return None;
+                }
+                rows.iter()
+                    .enumerate()
+                    .max_by_key(|(_, r)| r.updated)
+                    .map(|(i, _)| i)
+            });
+        let next = index.map(|i| &rows[i]);
+        let switch = select.is_some()
+            || old.zip(next).is_none_or(|(a, b)| {
+                a.session.terminal != b.session.terminal
+                    || a.live != b.live
+                    || a.session.id != b.session.id && !a.live
+            });
+        let moved = self.selected != index || old.map(|r| r.group()) != next.map(|r| r.group());
+        self.items = projects::items(&sidebar);
         self.sidebar = sidebar;
-        if moved {
-            self.reveal(index);
-        }
-        self.selected = Some(index);
-        if switch {
-            self.select(index, window, cx);
+        self.selected = index;
+        if let Some(index) = index {
+            if switch && (select.is_some() || self.page.is_none()) {
+                self.select(index, window, cx);
+            } else if moved {
+                self.reveal(index);
+            }
+        } else {
+            self.pane = None;
         }
         cx.notify();
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = None;
         self.selected = Some(index);
         self.reveal(index);
         self.error = None;
@@ -236,7 +274,7 @@ impl Desktop {
     fn update_viewing(&self, window: &Window) {
         let id = self
             .selected
-            .filter(|_| window.is_window_active() && self.pane.is_some())
+            .filter(|_| window.is_window_active() && self.pane.is_some() && self.page.is_none())
             .map(|index| self.sidebar.rows[index].session.id);
         let _ = self.commands.send(Command::Viewing(id));
     }
@@ -269,6 +307,7 @@ impl Desktop {
             .sidebar
             .rows
             .iter()
+            .chain(&self.sidebar.archived)
             .max_by_key(|r| r.session.id)
             .unwrap()
             .session
@@ -277,7 +316,11 @@ impl Desktop {
 
     pub fn ended(&self) -> &'static str {
         let Some(index) = self.selected else {
-            return "No session open";
+            return if self.sidebar.rows.is_empty() {
+                "No active sessions"
+            } else {
+                "No session open"
+            };
         };
         if self.sidebar.rows[index].session.agent.is_some() {
             "Session ended. Press Enter to resume."
@@ -307,6 +350,10 @@ impl Desktop {
             self.project_key(key, window, cx);
             return;
         }
+        if self.quick.is_some() {
+            self.quick_key(key, window, cx);
+            return;
+        }
         let mods = key.modifiers;
         let primary = if cfg!(target_os = "macos") {
             mods.platform && !mods.control
@@ -315,12 +362,13 @@ impl Desktop {
         };
         if primary && !mods.alt {
             match key.key.to_ascii_lowercase().as_str() {
+                "p" if mods.shift => self.open_quick(window, cx),
                 "n" if mods.shift => self.new_session(cx),
                 "b" if mods.shift => self.toggle(cx),
                 "tab" => {
                     let count = self.sidebar.rows.len();
-                    let step = if mods.shift { count - 1 } else { 1 };
-                    if count > 1 || self.selected.is_none() {
+                    if count > 0 && (count > 1 || self.selected.is_none() || self.page.is_some()) {
+                        let step = if mods.shift { count - 1 } else { 1 };
                         let index = self
                             .selected
                             .map_or(if mods.shift { count - 1 } else { 0 }, |i| {
@@ -334,6 +382,7 @@ impl Desktop {
         } else if key.key == "enter"
             && mods == Modifiers::default()
             && self.focus.is_focused(window)
+            && self.page.is_none()
             && self.pane.is_none()
             && let Some(index) = self.selected
         {
