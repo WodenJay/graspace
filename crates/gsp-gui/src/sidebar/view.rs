@@ -11,18 +11,18 @@ use gpui_kit::{
 use std::collections::HashSet;
 
 #[derive(Clone, Copy)]
-struct Colors {
-    ink: u32,
-    secondary: u32,
-    muted: u32,
+pub(super) struct Colors {
+    pub(super) ink: u32,
+    pub(super) secondary: u32,
+    pub(super) muted: u32,
     side: u32,
     pane: u32,
     hover: u32,
-    selected: u32,
+    pub(super) selected: u32,
     edge: u32,
 }
 impl Desktop {
-    fn colors(&self) -> Colors {
+    pub(super) fn colors(&self) -> Colors {
         match self.settings.theme {
             gsp_core::Theme::Dark => Colors {
                 ink: 0xededef,
@@ -48,14 +48,14 @@ impl Desktop {
     }
 }
 
-fn icon(name: &'static str, color: u32) -> impl IntoElement {
+pub(super) fn icon(name: &'static str, color: u32) -> impl IntoElement {
     svg()
         .path(format!("icons/{name}.svg"))
         .size(px(16.))
         .flex_none()
         .text_color(rgb(color))
 }
-fn line(name: &'static str, label: impl Into<SharedString>, color: u32) -> Div {
+pub(super) fn line(name: &'static str, label: impl Into<SharedString>, color: u32) -> Div {
     div()
         .flex()
         .items_center()
@@ -67,7 +67,7 @@ fn line(name: &'static str, label: impl Into<SharedString>, color: u32) -> Div {
         .child(icon(name, color))
         .child(div().min_w_0().truncate().child(label.into()))
 }
-fn section(label: &'static str, colors: Colors) -> Div {
+pub(super) fn section(label: &'static str, colors: Colors) -> Div {
     div()
         .flex()
         .items_center()
@@ -128,7 +128,7 @@ impl Desktop {
                             };
                             let mut seen = HashSet::new();
                             let last = view.read(cx).last_workspace();
-                            for row in &view.read(cx).rows {
+                            for row in &view.read(cx).sidebar.rows {
                                 let path = &row.session.workspace;
                                 if !seen.insert(path) {
                                     continue;
@@ -195,42 +195,9 @@ impl Desktop {
         };
         let rows = uniform_list(
             "sessions",
-            self.rows.len(),
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .map(|i| {
-                        let row = &this.rows[i];
-                        let selected = i == this.selected;
-                        line(
-                            if row.session.agent.is_some() {
-                                "agent"
-                            } else {
-                                "terminal"
-                            },
-                            row.title().into_owned(),
-                            if selected {
-                                colors.secondary
-                            } else {
-                                colors.muted
-                            },
-                        )
-                        .w_full()
-                        .id(("session", row.session.id))
-                        .cursor_pointer()
-                        .text_color(rgb(colors.secondary))
-                        .when(selected, |el| {
-                            el.bg(rgb(colors.selected)).text_color(rgb(colors.ink))
-                        })
-                        .when(!selected, |el| {
-                            el.hover(move |el| {
-                                el.bg(rgba(colors.hover)).text_color(rgb(colors.ink))
-                            })
-                        })
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.select(i, window, cx)),
-                        )
-                    })
-                    .collect()
+            self.items.len(),
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                range.map(|i| this.item(i, cx)).collect()
             }),
         )
         .track_scroll(&self.scroll)
@@ -298,9 +265,7 @@ impl Desktop {
                     ),
             )
             .child(line("layout-list", "Sessions", colors.secondary).mt(px(2.)))
-            .child(section("Projects", colors).mt(px(16.)))
-            .child(section("Unsorted", colors).mt(px(18.)))
-            .child(rows)
+            .child(rows.mt(px(10.)))
             .child(
                 line("settings", "Settings", colors.muted)
                     .id("settings")
@@ -318,7 +283,7 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.colors();
-        let row = &self.rows[self.selected];
+        let row = &self.sidebar.rows[self.selected];
         let header = div()
             .flex()
             .items_center()
@@ -353,6 +318,7 @@ impl Render for Desktop {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
             .when(!self.hidden, |el| el.child(self.sidebar(cx)))
+            .when_some(self.menu.as_ref(), |el, menu| el.child(menu.layer()))
             .child(
                 div()
                     .flex_1()
@@ -362,7 +328,10 @@ impl Render for Desktop {
                     .child(header)
                     .when_some(
                         row.jump_to().and_then(|id| {
-                            self.rows.iter().position(|r| r.live && r.session.id == id)
+                            self.sidebar
+                                .rows
+                                .iter()
+                                .position(|r| r.live && r.session.id == id)
                         }),
                         |el, index| {
                             el.child(

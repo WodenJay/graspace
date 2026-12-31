@@ -1,6 +1,6 @@
 use crate::reading::{Metrics, Request, Response};
 use anyhow::{Context, Result, bail};
-use gsp_core::{Session, SessionRow};
+use gsp_core::{Session, Sidebar};
 use gsp_daemon::Client;
 use gsp_herdr_client::{Connection, Output};
 use gsp_terminal::{Frame, KeyPress, Screen};
@@ -21,7 +21,7 @@ pub struct Shell {
     pub socket: PathBuf,
 }
 impl Shell {
-    pub fn open() -> Result<(Client, Vec<SessionRow>, gsp_daemon::upgrade::WindowLease)> {
+    pub fn open() -> Result<(Client, Sidebar, gsp_daemon::upgrade::WindowLease)> {
         let home = env::var_os("GSP_DATA_DIR").map(PathBuf::from).unwrap_or(
             env::home_dir()
                 .context("missing home directory")?
@@ -62,7 +62,7 @@ impl Shell {
                 thread::sleep(Duration::from_millis(25));
             }
         };
-        if sessions.is_empty() {
+        if sessions.rows.is_empty() {
             client.create(&env::current_dir()?)?;
             sessions = client.sidebar()?;
         }

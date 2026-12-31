@@ -1,10 +1,12 @@
+mod menus;
+mod projects;
 mod settings;
 mod view;
 pub use settings::set_theme;
 
 use crate::{pane::Pane, shell::Shell};
 use gpui_kit::*;
-use gsp_core::SessionRow;
+use gsp_core::{Organize, Sidebar};
 use gsp_daemon::Client;
 use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 
@@ -15,6 +17,7 @@ enum Command {
     Create(PathBuf, Kind),
     Reopen(u64),
     Activity(u64),
+    Organize(Organize),
 }
 
 impl Command {
@@ -23,6 +26,10 @@ impl Command {
             Self::Create(path, Kind::Agent) => Ok(Some(client.create_agent(&path)?.id)),
             Self::Create(path, Kind::Terminal) => Ok(Some(client.create(&path)?.id)),
             Self::Reopen(id) => Ok(Some(client.reopen(id)?.id)),
+            Self::Organize(change) => {
+                client.organize(change)?;
+                Ok(None)
+            }
             Self::Activity(id) => {
                 client.activity(id)?;
                 Ok(None)
@@ -32,12 +39,15 @@ impl Command {
 }
 
 pub struct Desktop {
+    sidebar: Sidebar,
+    items: Vec<projects::Item>,
+    menu: Option<menus::Menu>,
+    rename: Option<(u64, Entity<component::input::InputState>)>,
     settings: gsp_core::Settings,
     has_agent: bool,
     shells: Vec<PathBuf>,
     preferences: Client,
     save_error: bool,
-    rows: Vec<SessionRow>,
     selected: usize,
     socket: PathBuf,
     commands: mpsc::Sender<Command>,
@@ -52,7 +62,7 @@ pub struct Desktop {
 impl Desktop {
     pub fn new(
         client: Client,
-        rows: Vec<SessionRow>,
+        sidebar: Sidebar,
         settings: gsp_core::Settings,
         shells: Vec<PathBuf>,
         window: &mut Window,
@@ -68,7 +78,10 @@ impl Desktop {
             save_error: false,
             socket: client.socket.clone(),
             commands,
-            rows,
+            items: projects::items(&sidebar),
+            sidebar,
+            menu: None,
+            rename: None,
             selected: 0,
             pane: None,
             pending: false,
@@ -121,15 +134,16 @@ impl Desktop {
 
     fn refresh(
         &mut self,
-        rows: Vec<SessionRow>,
+        sidebar: Sidebar,
         select: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if select.is_none() && rows == self.rows {
+        if select.is_none() && sidebar == self.sidebar {
             return;
         }
-        let old = &self.rows[self.selected];
+        let old = &self.sidebar.rows[self.selected];
+        let rows = &sidebar.rows;
         // Follow the terminal across conversation switches, even if its provisional row vanished.
         let index = select
             .and_then(|id| rows.iter().position(|r| r.session.id == id))
@@ -141,10 +155,12 @@ impl Desktop {
             .unwrap_or(0);
         let next = &rows[index];
         let switch = old.session.terminal != next.session.terminal || old.live != next.live;
-        if self.selected != index {
-            self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        let moved = self.selected != index || old.group() != next.group();
+        self.items = projects::items(&sidebar);
+        self.sidebar = sidebar;
+        if moved {
+            self.reveal(index);
         }
-        self.rows = rows;
         self.selected = index;
         if switch {
             self.select(index, window, cx);
@@ -154,9 +170,9 @@ impl Desktop {
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = index;
-        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        self.reveal(index);
         self.error = None;
-        let row = &self.rows[index];
+        let row = &self.sidebar.rows[index];
         self.pane = if row.live {
             let shell = Shell {
                 session: row.session.clone(),
@@ -164,7 +180,7 @@ impl Desktop {
             };
             let pane = cx.new(|cx| Pane::new(shell, self.width(), &self.settings, window, cx));
             cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
-                let id = this.rows[this.selected].session.id;
+                let id = this.sidebar.rows[this.selected].session.id;
                 let _ = this.commands.send(Command::Activity(id));
             })
             .detach();
@@ -204,6 +220,7 @@ impl Desktop {
 
     fn last_workspace(&self) -> &std::path::Path {
         &self
+            .sidebar
             .rows
             .iter()
             .max_by_key(|r| r.session.id)
@@ -213,7 +230,7 @@ impl Desktop {
     }
 
     pub fn ended(&self) -> &'static str {
-        if self.rows[self.selected].session.agent.is_some() {
+        if self.sidebar.rows[self.selected].session.agent.is_some() {
             "Session ended. Press Enter to resume."
         } else {
             "Shell closed. Press Enter to open a new one."
@@ -237,6 +254,10 @@ impl Desktop {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.menu.is_some() || self.rename.is_some() {
+            self.project_key(key, window, cx);
+            return;
+        }
         let mods = key.modifiers;
         let primary = if cfg!(target_os = "macos") {
             mods.platform && !mods.control
@@ -248,7 +269,7 @@ impl Desktop {
                 "n" if mods.shift => self.new_session(cx),
                 "b" if mods.shift => self.toggle(cx),
                 "tab" => {
-                    let count = self.rows.len();
+                    let count = self.sidebar.rows.len();
                     let step = if mods.shift { count - 1 } else { 1 };
                     if count > 1 {
                         self.select((self.selected + step) % count, window, cx);
@@ -261,7 +282,10 @@ impl Desktop {
             && self.focus.is_focused(window)
             && self.pane.is_none()
         {
-            self.start(Command::Reopen(self.rows[self.selected].session.id), cx);
+            self.start(
+                Command::Reopen(self.sidebar.rows[self.selected].session.id),
+                cx,
+            );
         } else {
             return;
         }

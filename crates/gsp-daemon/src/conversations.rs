@@ -1,5 +1,5 @@
 use gsp_agents::{Parser, Report};
-use gsp_core::{Agent, Launch, Session, Status};
+use gsp_core::{Agent, Launch, Organization, Session, Status};
 use gsp_herdr_client::{Connection, LiveTerminal, Output, Viewer};
 use std::{
     collections::HashMap,
@@ -62,7 +62,8 @@ impl Observers {
         &mut self,
         socket: &Path,
         sessions: &mut Vec<Session>,
-        persist: &impl Fn(&[Session]) -> io::Result<()>,
+        organization: &mut Organization,
+        persist: &impl Fn(&[Session], &Organization) -> io::Result<()>,
     ) -> io::Result<()> {
         let now = Instant::now();
         let check = self.check_at.is_none_or(|at| at <= now);
@@ -121,7 +122,10 @@ impl Observers {
                     }
                 }
                 if next != *sessions {
-                    persist(&next)?;
+                    if sessions.len() != next.len() {
+                        organization.follow_conversation(sessions[index].id, &next);
+                    }
+                    persist(&next, organization)?;
                     *sessions = next;
                 }
             }

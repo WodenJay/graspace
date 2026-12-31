@@ -60,9 +60,14 @@ pub async fn drive(
     for step in steps {
         let (op, value) = step.split_once(' ').unwrap_or((&step, ""));
         match op {
-            "click" => handle.update(cx, |_, w, cx| {
+            "click" | "hover" | "right-click" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
-                w.click(SharedString::from(value.to_owned()), cx);
+                let id = SharedString::from(value.to_owned());
+                match op {
+                    "hover" => w.hover(id, cx),
+                    "right-click" => w.right_click(id, cx),
+                    _ => w.click(id, cx),
+                }
             })?,
             "type" => handle.update(cx, |_, w, cx| w.input(value, cx))?,
             "key" => handle.update(cx, |_, w, cx| w.press(value, cx))?,
@@ -149,6 +154,14 @@ pub async fn drive(
                     .timer(Duration::from_secs(15))
                     .await;
                 bail!("old GUI did not exit");
+            }
+            "settle" => {
+                for _ in 0..10 {
+                    handle.update(cx, |_, w, cx| w.render_frame(cx))?;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(32))
+                        .await;
+                }
             }
             "capture" => {
                 ensure!(

@@ -3,7 +3,7 @@ mod conversations;
 mod settings;
 pub mod upgrade;
 use backend::Backend;
-use gsp_core::{Reply, Request, Response, Session, SessionRow};
+use gsp_core::{Organization, Organize, Reply, Request, Response, Session, SessionRow, Sidebar};
 use gsp_herdr_client::Connection;
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, Stream, prelude::*};
 use std::{
@@ -83,7 +83,7 @@ impl Client {
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
-    pub fn sidebar(&self) -> io::Result<Vec<SessionRow>> {
+    pub fn sidebar(&self) -> io::Result<Sidebar> {
         match self.request(Request::Sidebar)? {
             Reply::Sidebar(rows) => Ok(rows),
             _ => Err(io::ErrorKind::InvalidData.into()),
@@ -97,6 +97,12 @@ impl Client {
     }
     pub fn activity(&self, id: u64) -> io::Result<()> {
         match self.request(Request::Activity(id))? {
+            Reply::Updated => Ok(()),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn organize(&self, change: Organize) -> io::Result<()> {
+        match self.request(Request::Organize(change))? {
             Reply::Updated => Ok(()),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
@@ -148,7 +154,13 @@ pub fn run(home: &Path) -> io::Result<()> {
         .name(address.as_path().to_fs_name::<GenericFilePath>()?)
         .create_sync()?;
     let records = home.join("sessions");
+    let mut organization = Organization::default();
     let mut sessions: Vec<Session> = match fs::read(&records) {
+        Ok(bytes) if bytes.starts_with(b"GSP2") => {
+            let (rows, labels) = postcard::from_bytes(&bytes[4..]).map_err(io::Error::other)?;
+            organization = labels;
+            rows
+        }
         Ok(bytes) => match bytes.strip_prefix(b"GSP1") {
             Some(data) => postcard::from_bytes(data).map_err(io::Error::other)?,
             None => postcard::from_bytes::<Vec<(u64, PathBuf, String)>>(&bytes)
@@ -165,9 +177,9 @@ pub fn run(home: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e),
     };
-    let persist = |rows: &[Session]| {
-        let bytes = postcard::to_stdvec(rows).map_err(io::Error::other)?;
-        save(&records, [b"GSP1".as_slice(), &bytes].concat())
+    let persist = |rows: &[Session], labels: &Organization| {
+        let bytes = postcard::to_stdvec(&(rows, labels)).map_err(io::Error::other)?;
+        save(&records, [b"GSP2".as_slice(), &bytes].concat())
     };
     let mut settings = settings::load(home)?;
     let mut backend = Backend::start(home)?;
@@ -198,7 +210,7 @@ pub fn run(home: &Path) -> io::Result<()> {
         }
     }
     loop {
-        observers.drain(&backend.socket, &mut sessions, &persist)?;
+        observers.drain(&backend.socket, &mut sessions, &mut organization, &persist)?;
         let (mut stream, request) = match rx.recv_timeout(std::time::Duration::from_millis(20)) {
             Ok(item) => item,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -207,6 +219,13 @@ pub fn run(home: &Path) -> io::Result<()> {
         let mut viewing = None;
         let result: io::Result<Reply> = (|| match request {
             Request::Sessions => Ok(Reply::Sessions(sessions.iter().rev().cloned().collect())),
+            Request::Organize(change) => {
+                let mut next = organization.clone();
+                next.apply(change, &sessions).map_err(io::Error::other)?;
+                persist(&sessions, &next)?;
+                organization = next;
+                Ok(Reply::Updated)
+            }
             Request::Shells => Ok(Reply::Shells(settings::shells())),
             Request::Settings => Ok(Reply::Settings(settings.clone())),
             Request::SetSettings(next) => {
@@ -229,11 +248,12 @@ pub fn run(home: &Path) -> io::Result<()> {
                             } else {
                                 gsp_core::Status::None
                             },
+                            label: organization.label(session.id),
                             command: command.and_then(|t| t.command),
                         }
                     })
                     .collect();
-                Ok(Reply::Sidebar(rows))
+                Ok(Reply::Sidebar(organization.sidebar(rows)))
             }
             Request::Reopen(id) => {
                 let mut next = sessions.clone();
@@ -259,7 +279,7 @@ pub fn run(home: &Path) -> io::Result<()> {
                 }
                 observers.attach(&backend.socket, &session.terminal)?;
                 let reply = Reply::Created(session.clone());
-                persist(&next)?;
+                persist(&next, &organization)?;
                 sessions = next;
                 Ok(reply)
             }
@@ -279,7 +299,7 @@ pub fn run(home: &Path) -> io::Result<()> {
                 if index + 1 != sessions.len() {
                     let mut next = sessions.clone();
                     next[index..].rotate_left(1);
-                    persist(&next)?;
+                    persist(&next, &organization)?;
                     sessions = next;
                 }
                 Ok(Reply::Updated)
@@ -296,7 +316,7 @@ pub fn run(home: &Path) -> io::Result<()> {
                     agent,
                 };
                 sessions.push(session.clone());
-                if let Err(e) = persist(&sessions) {
+                if let Err(e) = persist(&sessions, &organization) {
                     sessions.pop();
                     return Err(e);
                 }
