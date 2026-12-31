@@ -41,6 +41,9 @@ fn item(text: &'static str, icon: &'static str) -> PopupMenuItem {
 
 impl Desktop {
     pub(super) fn pane_focus(&self, cx: &App) -> FocusHandle {
+        if let Some(page) = &self.page {
+            return page.input.focus_handle(cx);
+        }
         self.pane
             .as_ref()
             .map_or(&self.focus, |p| &p.read(cx).focus)
@@ -212,6 +215,14 @@ impl Desktop {
             _ => unreachable!(),
         }
         let focus = self.pane_focus(cx);
+        let archive = if let Target::Session(id) = target {
+            Some(
+                item("Archive    A", "archive")
+                    .on_click(cx.listener(move |this, _, _, _| this.archive(id, false))),
+            )
+        } else {
+            None
+        };
         let popup = PopupMenu::build(w, cx, move |menu, w, cx| {
             let menu = entries.into_iter().fold(
                 menu.action_context(focus).min_w(px(210.)).scrollable(true),
@@ -221,7 +232,7 @@ impl Desktop {
                 return menu;
             }
             let destinations = Cell::new(destinations);
-            menu.separator().submenu_with_icon(
+            let menu = menu.separator().submenu_with_icon(
                 Some(Icon::default().path("icons/folder.svg")),
                 "Move to project    M",
                 w,
@@ -232,7 +243,12 @@ impl Desktop {
                         .into_iter()
                         .fold(menu.scrollable(true), PopupMenu::item)
                 },
-            )
+            );
+            if let Some(item) = archive {
+                menu.separator().item(item)
+            } else {
+                menu
+            }
         });
         cx.subscribe_in(&popup, w, |this, popup, _: &DismissEvent, w, cx| {
             if this.menu.as_ref().is_some_and(|m| m.popup == *popup) {
@@ -261,7 +277,7 @@ impl Desktop {
             let pos = menu.position;
             let target = menu.target.clone();
             match (&target, key.key.as_str()) {
-                (Target::Session(_), "p" | "r" | "m") | (Target::Project(_), "r") => (),
+                (Target::Session(_), "p" | "r" | "m" | "a") | (Target::Project(_), "r") => (),
                 _ => return,
             }
             self.menu = None;
@@ -272,6 +288,7 @@ impl Desktop {
                         self.organize(Organize::Pin(id, !r.label.pinned));
                     }
                 }
+                Target::Session(id) if key.key == "a" => self.archive(id, false),
                 Target::Session(id) if key.key == "m" => {
                     self.open_menu(Target::Move(id), pos, w, cx)
                 }

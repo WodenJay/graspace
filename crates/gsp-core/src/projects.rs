@@ -32,6 +32,7 @@ impl SessionRow {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidebar {
     pub rows: Vec<SessionRow>,
+    pub archived: Vec<SessionRow>,
     pub projects: Vec<String>,
     pub collapsed: Vec<Group>,
 }
@@ -41,6 +42,80 @@ pub struct Organization {
     labels: BTreeMap<u64, Label>,
     projects: Vec<String>,
     collapsed: Vec<Group>,
+    archived: std::collections::BTreeSet<u64>,
+    updated: BTreeMap<u64, u64>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Updated,
+    Created,
+    Name,
+}
+
+impl SessionRow {
+    fn matches(&self, query: &str) -> bool {
+        query.is_empty()
+            || self.title().to_lowercase().contains(query)
+            || self
+                .label
+                .project
+                .as_ref()
+                .is_some_and(|p| p.to_lowercase().contains(query))
+            || self
+                .session
+                .workspace
+                .to_string_lossy()
+                .to_lowercase()
+                .contains(query)
+    }
+}
+
+impl Sidebar {
+    pub fn search(&self, query: &str) -> Vec<&SessionRow> {
+        let query = query.to_lowercase();
+        let mut hits: Vec<_> = self
+            .rows
+            .iter()
+            .chain(&self.archived)
+            .filter(|r| r.matches(&query))
+            .collect();
+        hits.sort_by_key(|r| std::cmp::Reverse(r.updated));
+        hits.truncate(30);
+        hits
+    }
+
+    pub fn page(
+        &self,
+        archived: bool,
+        query: &str,
+        sort: Sort,
+        project: Option<&str>,
+    ) -> Vec<&SessionRow> {
+        let rows = if archived { &self.archived } else { &self.rows };
+        let query = query.to_lowercase();
+        let mut hits: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                project.is_none_or(|p| p == r.label.project.as_deref().unwrap_or_default())
+                    && r.matches(&query)
+            })
+            .collect();
+        match sort {
+            Sort::Updated => hits.sort_by_key(|r| std::cmp::Reverse(r.updated)),
+            Sort::Created => hits.sort_by_key(|r| std::cmp::Reverse(r.session.id)),
+            Sort::Name => hits.sort_by_cached_key(|r| r.title().to_lowercase()),
+        }
+        hits.sort_by_cached_key(|r| {
+            r.label
+                .project
+                .as_ref()
+                .and_then(|p| self.projects.iter().position(|name| name == p))
+                .unwrap_or(usize::MAX)
+        });
+        hits
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -52,6 +127,7 @@ pub enum Organize {
     RenameProject(String, String),
     RemoveProject(String),
     Toggle(Group),
+    Unarchive(u64),
 }
 
 fn name(text: &str) -> Result<String, &'static str> {
@@ -68,6 +144,7 @@ impl Organization {
     pub fn follow_conversation(&mut self, source: u64, rows: &[Session]) {
         if !rows.iter().any(|s| s.id == source) {
             self.labels.remove(&source);
+            self.updated.remove(&source);
         } else if let Some(project) = self.label(source).project
             && let Some(new) = rows.last()
         {
@@ -75,11 +152,37 @@ impl Organization {
         }
     }
 
+    pub fn touch(&mut self, id: u64) {
+        use std::time::SystemTime;
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let last = self.updated.values().max().copied().unwrap_or_default();
+        self.updated.insert(id, now.max(last.saturating_add(1)));
+    }
+
+    pub fn updated(&self, id: u64) -> u64 {
+        self.updated.get(&id).copied().unwrap_or_default()
+    }
+
     pub fn label(&self, id: u64) -> Label {
         self.labels.get(&id).cloned().unwrap_or_default()
     }
 
-    pub fn sidebar(&self, mut rows: Vec<SessionRow>) -> Sidebar {
+    pub fn set_archived(&mut self, id: u64, archived: bool) {
+        if archived {
+            self.archived.insert(id);
+            self.labels.entry(id).or_default().pinned = false;
+        } else {
+            self.archived.remove(&id);
+        }
+    }
+
+    pub fn sidebar(&self, rows: Vec<SessionRow>) -> Sidebar {
+        let (mut rows, archived): (Vec<_>, _) = rows
+            .into_iter()
+            .partition(|row| !self.archived.contains(&row.session.id));
         let order: BTreeMap<_, _> = self
             .projects
             .iter()
@@ -95,6 +198,7 @@ impl Organization {
         });
         Sidebar {
             rows,
+            archived,
             projects: self.projects.clone(),
             collapsed: self.collapsed.clone(),
         }
@@ -143,10 +247,14 @@ impl Organization {
             }
         };
         match change {
+            Organize::Unarchive(id) => self.set_archived(session_id(id)?, false),
             Organize::Rename(id, text) => {
                 self.labels.entry(session_id(id)?).or_default().name = Some(name(&text)?)
             }
             Organize::Pin(id, pinned) => {
+                if self.archived.contains(&id) {
+                    return Err("Session is archived");
+                }
                 self.labels.entry(session_id(id)?).or_default().pinned = pinned
             }
             Organize::RenameProject(old, text) => self.replace_project(old, Some(name(&text)?))?,

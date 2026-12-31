@@ -95,6 +95,12 @@ impl Observers {
                     if sessions.len() != next.len() {
                         organization.follow_conversation(sessions[index].id, &next);
                     }
+                    if let Some(active) = next.iter().find(|row| row.terminal == *terminal) {
+                        if active.id != sessions[index].id {
+                            organization.touch(active.id);
+                        }
+                        organization.set_archived(active.id, false);
+                    }
                     persist(&next, organization)?;
                     *sessions = next;
                 }

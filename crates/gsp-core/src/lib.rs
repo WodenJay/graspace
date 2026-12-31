@@ -17,6 +17,7 @@ pub struct Session {
 pub struct SessionRow {
     pub session: Session,
     pub live: bool,
+    pub updated: u64,
     pub command: Option<String>,
     pub label: Label,
 }
@@ -75,6 +76,7 @@ pub enum Request {
     Shells,
     CreateAgent(PathBuf),
     Organize(Organize),
+    Archive { id: u64, confirmed: bool },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -86,6 +88,7 @@ pub enum Reply {
     Sidebar(Sidebar),
     Settings(Settings),
     Shells(Vec<PathBuf>),
+    ConfirmArchive,
 }
 
 pub type Response = Result<Reply, String>;

@@ -1,3 +1,4 @@
+mod browse;
 mod menus;
 mod projects;
 mod settings;
@@ -18,21 +19,33 @@ enum Command {
     Reopen(u64),
     Activity(u64),
     Organize(Organize),
+    Archive(u64, bool),
+}
+
+enum Outcome {
+    Select(u64),
+    Confirm(u64),
+    Updated,
 }
 
 impl Command {
-    fn execute(self, client: &Client) -> io::Result<Option<u64>> {
+    fn execute(self, client: &Client) -> io::Result<Outcome> {
         match self {
-            Self::Create(path, Kind::Agent) => Ok(Some(client.create_agent(&path)?.id)),
-            Self::Create(path, Kind::Terminal) => Ok(Some(client.create(&path)?.id)),
-            Self::Reopen(id) => Ok(Some(client.reopen(id)?.id)),
+            Self::Create(path, Kind::Agent) => Ok(Outcome::Select(client.create_agent(&path)?.id)),
+            Self::Create(path, Kind::Terminal) => Ok(Outcome::Select(client.create(&path)?.id)),
+            Self::Reopen(id) => Ok(Outcome::Select(client.reopen(id)?.id)),
             Self::Organize(change) => {
                 client.organize(change)?;
-                Ok(None)
+                Ok(Outcome::Updated)
             }
+            Self::Archive(id, confirmed) => Ok(if client.archive(id, confirmed)? {
+                Outcome::Updated
+            } else {
+                Outcome::Confirm(id)
+            }),
             Self::Activity(id) => {
                 client.activity(id)?;
-                Ok(None)
+                Ok(Outcome::Updated)
             }
         }
     }
@@ -40,6 +53,8 @@ impl Command {
 
 pub struct Desktop {
     sidebar: Sidebar,
+    page: Option<browse::Page>,
+    quick: Option<browse::Quick>,
     items: Vec<projects::Item>,
     menu: Option<menus::Menu>,
     rename: Option<(u64, Entity<component::input::InputState>)>,
@@ -80,6 +95,8 @@ impl Desktop {
             commands,
             items: projects::items(&sidebar),
             sidebar,
+            page: None,
+            quick: None,
             menu: None,
             rename: None,
             selected: 0,
@@ -103,7 +120,7 @@ impl Desktop {
                         let starting =
                             matches!(command, Some(Command::Create(..) | Command::Reopen(_)));
                         let result = command
-                            .map_or(Ok(None), |cmd| cmd.execute(&client))
+                            .map_or(Ok(Outcome::Updated), |cmd| cmd.execute(&client))
                             .and_then(|select| Ok((client.sidebar()?, select)));
                         ((client, rx), result, starting)
                     })
@@ -115,7 +132,17 @@ impl Desktop {
                             this.pending = false;
                         }
                         match result {
-                            Ok((rows, select)) => this.refresh(rows, select, window, cx),
+                            Ok((rows, outcome)) => {
+                                let select = match outcome {
+                                    Outcome::Select(id) => Some(id),
+                                    Outcome::Confirm(id) => {
+                                        this.confirm_archive(id, window, cx);
+                                        None
+                                    }
+                                    Outcome::Updated => None,
+                                };
+                                this.refresh(rows, select, window, cx);
+                            }
                             Err(e) => {
                                 this.error = Some(e.to_string());
                                 cx.notify();
@@ -142,37 +169,60 @@ impl Desktop {
         if select.is_none() && sidebar == self.sidebar {
             return;
         }
-        let old = &self.sidebar.rows[self.selected];
+        let old = self.sidebar.rows.get(self.selected);
         let rows = &sidebar.rows;
         // Follow the terminal across conversation switches, even if its provisional row vanished.
         let index = select
             .and_then(|id| rows.iter().position(|r| r.session.id == id))
             .or_else(|| {
+                let old = old?;
                 rows.iter()
                     .position(|r| old.live && r.session.terminal == old.session.terminal)
             })
-            .or_else(|| rows.iter().position(|r| r.session.id == old.session.id))
+            .or_else(|| {
+                let old = old?;
+                rows.iter().position(|r| r.session.id == old.session.id)
+            })
+            .or_else(|| {
+                rows.iter()
+                    .enumerate()
+                    .max_by_key(|(_, r)| r.updated)
+                    .map(|(i, _)| i)
+            })
             .unwrap_or(0);
-        let next = &rows[index];
-        let switch = old.session.terminal != next.session.terminal || old.live != next.live;
-        let moved = self.selected != index || old.group() != next.group();
+        let next = rows.get(index);
+        let switch = select.is_some()
+            || old.zip(next).is_none_or(|(a, b)| {
+                a.session.terminal != b.session.terminal
+                    || a.live != b.live
+                    || a.session.id != b.session.id && !a.live
+            });
+        let moved = self.selected != index || old.map(|r| r.group()) != next.map(|r| r.group());
         self.items = projects::items(&sidebar);
         self.sidebar = sidebar;
         if moved {
             self.reveal(index);
         }
         self.selected = index;
-        if switch {
+        if switch && select.is_none() && self.page.is_some() {
+            self.pane = None;
+        } else if switch {
             self.select(index, window, cx);
         }
         cx.notify();
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = None;
         self.selected = index;
         self.reveal(index);
         self.error = None;
-        let row = &self.sidebar.rows[index];
+        let Some(row) = self.sidebar.rows.get(index) else {
+            self.pane = None;
+            self.focus.focus(window, cx);
+            cx.notify();
+            return;
+        };
         self.pane = if row.live {
             let shell = Shell {
                 session: row.session.clone(),
@@ -223,6 +273,7 @@ impl Desktop {
             .sidebar
             .rows
             .iter()
+            .chain(&self.sidebar.archived)
             .max_by_key(|r| r.session.id)
             .unwrap()
             .session
@@ -230,6 +281,9 @@ impl Desktop {
     }
 
     pub fn ended(&self) -> &'static str {
+        if self.sidebar.rows.is_empty() {
+            return "No active sessions";
+        }
         if self.sidebar.rows[self.selected].session.agent.is_some() {
             "Session ended. Press Enter to resume."
         } else {
@@ -258,6 +312,10 @@ impl Desktop {
             self.project_key(key, window, cx);
             return;
         }
+        if self.quick.is_some() {
+            self.quick_key(key, window, cx);
+            return;
+        }
         let mods = key.modifiers;
         let primary = if cfg!(target_os = "macos") {
             mods.platform && !mods.control
@@ -266,12 +324,13 @@ impl Desktop {
         };
         if primary && !mods.alt {
             match key.key.to_ascii_lowercase().as_str() {
+                "p" if mods.shift => self.open_quick(window, cx),
                 "n" if mods.shift => self.new_session(cx),
                 "b" if mods.shift => self.toggle(cx),
                 "tab" => {
                     let count = self.sidebar.rows.len();
-                    let step = if mods.shift { count - 1 } else { 1 };
                     if count > 1 {
+                        let step = if mods.shift { count - 1 } else { 1 };
                         self.select((self.selected + step) % count, window, cx);
                     }
                 }
@@ -280,6 +339,8 @@ impl Desktop {
         } else if key.key == "enter"
             && mods == Modifiers::default()
             && self.focus.is_focused(window)
+            && self.page.is_none()
+            && !self.sidebar.rows.is_empty()
             && self.pane.is_none()
         {
             self.start(
