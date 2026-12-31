@@ -5,6 +5,10 @@ on:
       check:
         type: boolean
         default: true
+      tag:
+        type: string
+      commit:
+        type: string
       package:
         type: boolean
         required: true
@@ -26,6 +30,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.commit || github.sha }}
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -39,7 +45,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: graspace-${{ matrix.os }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.tag }}
       - if: inputs.check
         run: cargo fmt --all --check
       - if: inputs.check
@@ -57,6 +63,10 @@ jobs:
       - name: Build and check the package
         id: package
         if: inputs.package
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          # Older tags lack the Cargo setting isolating Ghostty from the app's Git tag.
+          GIT_CEILING_DIRECTORIES: ${{ github.workspace }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -65,8 +75,8 @@ jobs:
           $version = ($metadata.packages | Where-Object name -eq 'gsp-core').version
           $tag = "v$version"
           "tag=$tag" >> $env:GITHUB_OUTPUT
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            if ($env:GITHUB_REF_NAME -cne $tag) { throw "Tag $env:GITHUB_REF_NAME does not match app version $version" }
+          if ($env:RELEASE_TAG) {
+            if ($env:RELEASE_TAG -cne $tag) { throw "Tag $env:RELEASE_TAG does not match app version $version" }
             $buildProfile = 'release'
             cargo build --locked --workspace --release
             Copy-Item target/debug/herdr target/release -Recurse
@@ -110,6 +120,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.commit || github.sha }}
       - uses: actions/download-artifact@v7
         with:
           name: package-${{ matrix.os }}

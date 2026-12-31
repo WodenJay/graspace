@@ -1,12 +1,23 @@
 #Requires -Version 7
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+$tag = $env:GITHUB_REF_NAME
+if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+    # Retry a failed release without moving the tag or building main's sources.
+    $tag = $env:RETRY_TAG
+    if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$') { throw "Invalid release tag: $tag" }
+    git fetch --no-tags --depth=1 origin "refs/tags/$tag"
+    git checkout --detach FETCH_HEAD
+}
+$commit = git rev-parse HEAD
 $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
 $version = ($metadata.packages | Where-Object name -eq 'gsp-core').version
-if ($env:GITHUB_REF_NAME -cne "v$version") { throw "Tag $env:GITHUB_REF_NAME does not match app version $version" }
+if ($tag -cne "v$version") { throw "Tag $tag does not match app version $version" }
+"tag=$tag" >> $env:GITHUB_OUTPUT
+"commit=$commit" >> $env:GITHUB_OUTPUT
 
 # A PR run tests a synthetic merge commit. Only reuse the branch push for this exact SHA.
-$endpoint = "repos/$env:GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&head_sha=$env:GITHUB_SHA&per_page=1"
+$endpoint = "repos/$env:GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&head_sha=$commit&per_page=1"
 $run = (gh api $endpoint | ConvertFrom-Json).workflow_runs | Select-Object -First 1
 if ($run) {
     Write-Host "Checking $($run.html_url)"
@@ -15,7 +26,7 @@ if ($run) {
         $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$($run.id)" | ConvertFrom-Json
     }
     if ($run.conclusion -eq 'success') {
-        Write-Host "Reusing successful checks for $env:GITHUB_SHA"
+        Write-Host "Reusing successful checks for $commit"
         'check=false' >> $env:GITHUB_OUTPUT
         return
     }

@@ -1,0 +1,3 @@
+[env]
+# Ghostty's Zig build must not treat an enclosing Graspace tag as its own version.
+GIT_CEILING_DIRECTORIES = { value = "target", relative = true }

@@ -2,23 +2,32 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Retry an existing version tag with the current workflow
+        required: true
+        type: string
 permissions:
   contents: read
 
 jobs:
   gate:
-    if: ${{ !github.event.deleted }}
+    if: ${{ !github.event.deleted && (github.event_name == 'push' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
     outputs:
       check: ${{ steps.ci.outputs.check }}
+      tag: ${{ steps.ci.outputs.tag }}
+      commit: ${{ steps.ci.outputs.commit }}
     steps:
       - uses: actions/checkout@v6
       - id: ci
         env:
           GH_TOKEN: ${{ github.token }}
+          RETRY_TAG: ${{ inputs.tag }}
         shell: pwsh
         run: ./scripts/release/check-ci.ps1
 
@@ -28,9 +37,11 @@ jobs:
     with:
       check: ${{ needs.gate.outputs.check != 'false' }}
       package: true
+      tag: ${{ needs.gate.outputs.tag }}
+      commit: ${{ needs.gate.outputs.commit }}
 
   release:
-    needs: verify
+    needs: [gate, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -42,10 +53,16 @@ jobs:
           path: dist
       - env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          COMMIT: ${{ needs.gate.outputs.commit }}
         run: |
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)" != "$COMMIT" ]]; then
+            echo "::error::Tag $TAG changed during the build"
+            exit 1
+          fi
           flags=()
-          if [[ $GITHUB_REF_NAME == *-* ]]; then
+          if [[ $TAG == *-* ]]; then
             flags=(--prerelease --latest=false)
           fi
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}" \
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}" \
             --notes 'Windows: run the installer. macOS and Linux: extract the archive and run ./install.sh inside it. Use the same steps to upgrade. Downloads are unsigned.'
