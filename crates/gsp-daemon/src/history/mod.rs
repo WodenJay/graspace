@@ -1,6 +1,5 @@
 mod index;
 mod past;
-mod record;
 mod usage;
 
 use gsp_core::HistoryFolder;
@@ -27,7 +26,7 @@ impl History {
         let (refresh, requests) = mpsc::sync_channel(1);
         let snapshot = Arc::new(Mutex::new(None));
         let published = snapshot.clone();
-        let cache = home.join("history-v1");
+        let cache = home.join("history-v2");
         let usage = Arc::new(usage::Snapshot::default());
         let worker = usage.clone();
         thread::spawn(move || {
@@ -74,7 +73,7 @@ fn summarize(index: &Index) -> Snapshot {
     let today = Zoned::now();
     let mut folders = HashMap::new();
     let mut directories = HashMap::new();
-    for record in index.conversations().filter(|c| !c.subagent) {
+    for record in index.resumable() {
         let key = directories
             .entry(&record.directory)
             .or_insert_with(|| crate::records::directory_key(&record.directory).ok());

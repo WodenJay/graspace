@@ -1,5 +1,5 @@
 mod pi;
-pub use pi::{Messages, conversation_name, prompt_title, sessions_dir};
+pub use pi::{Conversation, Event, Messages, visit_history};
 use std::{
     io,
     path::{Path, PathBuf},

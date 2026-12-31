@@ -34,15 +34,18 @@ fn usage(flat: bool) -> io::Result<()> {
     use serde_json::json;
     let home = Home::new()?;
     let mut command = super::daemon_command(home.path(), &env::current_exe()?)?;
+    let cwd = home.path().join("work");
     let root = if flat {
         let root = home.path().join("custom");
         command.env("PI_CODING_AGENT_SESSION_DIR", &root);
         root
     } else {
-        home.path().join("adapter/sessions/test")
+        super::history(home.path(), &cwd, "one")
+            .parent()
+            .unwrap()
+            .to_owned()
     };
     fs::create_dir_all(root.join("subagents"))?;
-    let cwd = home.path().join("work");
     fs::create_dir(&cwd)?;
     let header = |id, dir: &std::path::Path| json!({"type":"session","id":id,"cwd":dir,"timestamp":"2026-01-02T11:00:00Z"});
     let user = |id| json!({"type":"message","id":id,"timestamp":"2026-01-02T11:01:00Z","message":{"role":"user","content":"Private"}});
@@ -110,19 +113,26 @@ fn usage(flat: bool) -> io::Result<()> {
     client.quit_all()
 }
 
-pub fn named_file() -> io::Result<()> {
+fn named_file() -> io::Result<()> {
     let home = Home::new()?;
     let cwd = home.path();
     super::stub_pi(cwd)?;
     super::saved(cwd, "one", "Hello")?;
     let file = super::history(cwd, cwd, "one");
     fs::rename(&file, file.with_file_name("one.jsonl"))?;
+    super::saved(cwd, "misplaced", "Wrong bucket")?;
+    let wrong = super::history(cwd, cwd, "misplaced");
+    fs::rename(wrong, cwd.join("adapter/sessions/misplaced.jsonl"))?;
     let _daemon = start(cwd, &env::current_exe()?)?;
     let client = connect(cwd)?;
     let ws = client.add_workspace(cwd)?;
     folders(&client, 1)?;
     let rows = client.conversations(ws.id)?.unwrap();
-    assert_eq!(rows[0].id, "one");
+    assert!(client.open_conversation(ws.id, "misplaced").is_err());
+    assert_eq!(
+        rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["one"]
+    );
     client
         .open_conversation(ws.id, &rows[0].id)
         .expect("listed history must open");
@@ -134,8 +144,11 @@ pub fn check() -> io::Result<()> {
     usage(true)?;
     usage(false)?;
     let home = Home::new()?;
-    let root = home.path().join("adapter/sessions/--test--");
     let cwd = home.path().join("code");
+    let root = super::history(home.path(), &cwd, "one")
+        .parent()
+        .unwrap()
+        .to_owned();
     let old = home.path().to_owned();
     fs::create_dir_all(root.join("subagents"))?;
     fs::create_dir(&cwd)?;
@@ -149,7 +162,9 @@ pub fn check() -> io::Result<()> {
         ("missing", home.path().join("deleted")),
     ] {
         let row = serde_json::json!({"type":"session","id":id,"cwd":dir,"timestamp":"2026-01-01T00:00:00Z","parentSession":"original.jsonl"});
-        fs::write(root.join(format!("{id}.jsonl")), format!("{row}\n"))?;
+        let file = super::history(home.path(), &dir, id);
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(file, format!("{row}\n"))?;
     }
     fs::write(root.join("broken.jsonl"), b"not json")?;
     let mut daemon = start(home.path(), &env::current_exe()?)?;
@@ -187,9 +202,10 @@ pub fn check() -> io::Result<()> {
     let client = connect(home.path())?;
     assert_eq!(folders(&client, 2)?, first);
     let message = serde_json::json!({"type":"message","timestamp":"2026-01-03T12:00:00Z","message":{"role":"user","content":"<skill name=\"check\">instructions</skill>\n\nHi"}});
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .open(root.join("old.jsonl"))?;
+    let mut file =
+        fs::OpenOptions::new()
+            .append(true)
+            .open(super::history(home.path(), &old, "old"))?;
     use io::Write;
     write!(file, "invalid\n{message}\n{{")?;
     drop(file);

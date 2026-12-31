@@ -6,7 +6,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub fn sessions_dir() -> Option<PathBuf> {
+mod record;
+pub use record::{Conversation, Event};
+
+fn sessions_dir() -> Option<PathBuf> {
     if let Some(dir) = env::var_os("PI_CODING_AGENT_SESSION_DIR") {
         return Some(dir.into());
     }
@@ -30,7 +33,7 @@ fn directory(workspace: &Path) -> Option<PathBuf> {
 
 // Never open a path supplied by terminal output. Confirm the exact local id
 // before allowing a resume (the CLI also accepts ambiguous id prefixes).
-fn open(workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
+pub(super) fn open(workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
     let suffix = format!("_{id}.jsonl");
     let entries = fs::read_dir(directory(workspace)?).ok()?;
     // pi also accepts an explicit filename. Try its generated names first.
@@ -57,12 +60,8 @@ fn history_file(path: &Path) -> bool {
 
 fn matching(path: &Path, workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
     let mut reader = BufReader::new(fs::File::open(path).ok()?);
-    let header = reader.by_ref().take(65536).lines().next()?.ok()?;
-    let header: Value = serde_json::from_str(&header).ok()?;
-    (header["type"] == "session"
-        && header["id"] == id
-        && Path::new(header["cwd"].as_str()?) == workspace)
-        .then_some(reader)
+    let header = record::header(&mut reader).ok()??;
+    (header.id == id && header.cwd == workspace).then_some(reader)
 }
 
 pub fn lookup(workspace: &Path, id: &str) -> Option<Option<String>> {
@@ -70,23 +69,31 @@ pub fn lookup(workspace: &Path, id: &str) -> Option<Option<String>> {
 }
 
 fn lookup_title(reader: impl BufRead) -> Option<String> {
-    let mut reader = reader;
-    let mut line = Vec::new();
-    let mut name = None;
-    let mut first = None;
-    while next_line(&mut reader, &mut line).unwrap_or(false) {
-        let Ok(entry) = serde_json::from_slice::<Value>(&line) else {
+    record::scan(reader, |_, _| {}).ok().flatten()
+}
+
+pub fn visit_history(mut add: impl FnMut(PathBuf, SystemTime, u64, bool)) {
+    let Some(root) = sessions_dir() else { return };
+    let mut pending = vec![(root, 0)];
+    while let Some((dir, depth)) = pending.pop() {
+        // A custom session directory can omit the per-workspace level.
+        let subagent = depth > 1 || (depth == 1 && dir.ends_with("subagents"));
+        let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
-        if entry["type"] == "session_info" {
-            name = entry["name"].as_str().and_then(conversation_name);
-        }
-        let message = &entry["message"];
-        if first.is_none() && entry["type"] == "message" && message["role"] == "user" {
-            first = prompt_title(&message["content"]);
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            let path = entry.path();
+            if meta.is_dir() {
+                pending.push((path, depth + 1));
+            } else if meta.is_file()
+                && history_file(&path)
+                && let Ok(modified) = meta.modified()
+            {
+                add(path, modified, meta.len(), subagent);
+            }
         }
     }
-    name.or(first)
 }
 
 // Bound each entry, not the file: a rename can follow a large tool result.
@@ -232,7 +239,7 @@ impl Messages {
     }
 }
 
-pub fn prompt_title(content: &Value) -> Option<String> {
+fn prompt_title(content: &Value) -> Option<String> {
     let text = content
         .as_str()
         .or_else(|| {
@@ -250,7 +257,7 @@ pub fn prompt_title(content: &Value) -> Option<String> {
     conversation_name(text)
 }
 
-pub fn conversation_name(text: &str) -> Option<String> {
+fn conversation_name(text: &str) -> Option<String> {
     let text: String = text
         .trim()
         .chars()

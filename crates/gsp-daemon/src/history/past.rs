@@ -1,4 +1,5 @@
-use super::{History, record::Conversation};
+use super::History;
+use gsp_agents::Conversation;
 use gsp_core::PastConversation;
 use std::{
     collections::{BTreeSet, HashMap},

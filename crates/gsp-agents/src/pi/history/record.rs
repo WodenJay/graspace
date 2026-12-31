@@ -7,7 +7,7 @@ use std::{
 };
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Conversation {
+pub struct Conversation {
     pub id: String,
     pub directory: PathBuf,
     pub started: i64,
@@ -21,7 +21,7 @@ pub(super) struct Conversation {
 // pairs. Usage can count these once without losing abandoned branches or
 // subagent costs. Turns are counted only for non-subagent conversations.
 #[derive(Serialize, Deserialize)]
-pub(super) struct Event {
+pub struct Event {
     pub id: String,
     pub timestamp: i64,
     pub turn: bool,
@@ -55,9 +55,9 @@ struct Message {
 }
 
 #[derive(Deserialize)]
-struct Entry<'a> {
+pub(super) struct Entry<'a> {
     r#type: &'a str,
-    timestamp: &'a str,
+    timestamp: Option<&'a str>,
     id: Option<String>,
     message: Option<Message>,
     name: Option<String>,
@@ -67,39 +67,81 @@ struct Entry<'a> {
 }
 
 #[derive(Deserialize)]
-struct Header {
+pub(super) struct Header {
     r#type: String,
-    id: String,
-    cwd: PathBuf,
-    timestamp: String,
+    pub id: String,
+    pub cwd: PathBuf,
+    timestamp: Option<String>,
+}
+
+pub(super) fn header(reader: &mut impl BufRead) -> io::Result<Option<Header>> {
+    let mut line = Vec::new();
+    reader.by_ref().take(65536).read_until(b'\n', &mut line)?;
+    let Ok(header) = serde_json::from_slice::<Header>(&line) else {
+        return Ok(None);
+    };
+    if header.r#type != "session" || header.id.is_empty() || !header.cwd.is_absolute() {
+        return Ok(None);
+    }
+    // A damaged header must not make the background scan contact a UNC share.
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = header.cwd.components().next()
+        && !matches!(
+            prefix.kind(),
+            std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+        )
+    {
+        return Ok(None);
+    }
+
+    Ok(Some(header))
+}
+
+pub(super) fn scan(
+    mut reader: impl BufRead,
+    mut visit: impl FnMut(Entry<'_>, bool),
+) -> io::Result<Option<String>> {
+    let mut line = Vec::new();
+    let mut name = None;
+    let mut first = None;
+    while super::next_line(&mut reader, &mut line)? {
+        let Ok(entry) = serde_json::from_slice::<Entry>(&line) else {
+            continue;
+        };
+        if entry.r#type == "session_info" {
+            name = entry.name.as_deref().and_then(super::conversation_name);
+        }
+        let message = entry.message.as_ref();
+        let turn =
+            entry.r#type == "message" && message.and_then(|m| m.role.as_deref()) == Some("user");
+        if turn && first.is_none() {
+            first = serde_json::from_slice::<serde_json::Value>(&line)
+                .ok()
+                .and_then(|entry| super::prompt_title(&entry["message"]["content"]));
+        }
+
+        visit(entry, turn);
+    }
+    Ok(name.or(first))
 }
 
 impl Conversation {
+    pub fn resumable_at(&self, path: &Path) -> bool {
+        !self.subagent
+            && super::super::resume::valid(&self.id)
+            && super::directory(&self.directory).is_some_and(|dir| path.parent() == Some(&dir))
+    }
+
     pub fn read(path: &Path, subagent: bool) -> io::Result<Option<Self>> {
         let reader = BufReader::with_capacity(128 * 1024, File::open(path)?);
         Self::parse(reader, subagent)
     }
 
     fn parse(mut reader: impl BufRead, subagent: bool) -> io::Result<Option<Self>> {
-        let mut line = Vec::new();
-        reader.by_ref().take(65536).read_until(b'\n', &mut line)?;
-        let Ok(header) = serde_json::from_slice::<Header>(&line) else {
+        let Some(header) = header(&mut reader)? else {
             return Ok(None);
         };
-        if header.r#type != "session" || header.id.is_empty() || !header.cwd.is_absolute() {
-            return Ok(None);
-        }
-        // A damaged header must not make the background scan contact a UNC share.
-        #[cfg(windows)]
-        if let Some(std::path::Component::Prefix(prefix)) = header.cwd.components().next()
-            && !matches!(
-                prefix.kind(),
-                std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
-            )
-        {
-            return Ok(None);
-        }
-        let Ok(start) = header.timestamp.parse::<Timestamp>() else {
+        let Ok(start) = header.timestamp.unwrap_or_default().parse::<Timestamp>() else {
             return Ok(None);
         };
         let mut record = Self {
@@ -111,45 +153,16 @@ impl Conversation {
             title: String::new(),
             events: Vec::new(),
         };
-        let mut name = None;
-        let mut first = None;
-        // Don't materialize tool output or base64 attachments. Skip damaged or
-        // oversized entries individually, including an unfinished final line.
-        const LIMIT: u64 = 32 << 20;
-        loop {
-            line.clear();
-            let n = reader.by_ref().take(LIMIT).read_until(b'\n', &mut line)?;
-            if n == 0 {
-                break;
-            }
-            if n as u64 == LIMIT && !line.ends_with(b"\n") {
-                reader.skip_until(b'\n')?;
-                continue;
-            }
-            let Ok(entry) = serde_json::from_slice::<Entry>(&line) else {
-                continue;
-            };
-            if entry.r#type == "session_info" {
-                name = entry
-                    .name
-                    .as_deref()
-                    .and_then(gsp_agents::conversation_name);
-            }
-            let message = entry.message.unwrap_or_default();
-            let turn = entry.r#type == "message" && message.role.as_deref() == Some("user");
-            if turn && first.is_none() {
-                first = serde_json::from_slice::<serde_json::Value>(&line)
-                    .ok()
-                    .and_then(|entry| gsp_agents::prompt_title(&entry["message"]["content"]));
-            }
-            let Ok(time) = entry.timestamp.parse::<Timestamp>() else {
-                continue;
+        record.title = scan(reader, |entry, turn| {
+            let Ok(time) = entry.timestamp.unwrap_or_default().parse::<Timestamp>() else {
+                return;
             };
             let timestamp = time.as_millisecond();
             record.last_used = record.last_used.max(timestamp);
+            let message = entry.message.unwrap_or_default();
             let usage = message.usage.or(entry.usage);
             if !turn && usage.is_none() {
-                continue;
+                return;
             }
             let usage = usage.unwrap_or_default();
             // pi already includes reasoning in output.
@@ -167,8 +180,8 @@ impl Conversation {
                 tokens,
                 cost: usage.cost.map_or(0., |c| c.total),
             });
-        }
-        record.title = name.or(first).unwrap_or_else(|| "Untitled".into());
+        })?
+        .unwrap_or_else(|| "Untitled".into());
         Ok(Some(record))
     }
 }
