@@ -461,9 +461,7 @@ impl Desktop {
                     .child("Sessions"),
             )
             .child(self.filters(page, cx))
-            .when(self.error.is_some(), |el| {
-                el.child("Could not update sessions. Try again.")
-            })
+            .when_some(self.error.clone(), |el, message| el.child(message))
             .child(list)
     }
 }

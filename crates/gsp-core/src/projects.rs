@@ -170,12 +170,12 @@ impl Organization {
         self.labels.get(&id).cloned().unwrap_or_default()
     }
 
-    pub fn set_archived(&mut self, id: u64, archived: bool) {
+    pub fn set_archived(&mut self, id: u64, archived: bool) -> bool {
         if archived {
-            self.archived.insert(id);
             self.labels.entry(id).or_default().pinned = false;
+            self.archived.insert(id)
         } else {
-            self.archived.remove(&id);
+            self.archived.remove(&id)
         }
     }
 
@@ -247,7 +247,9 @@ impl Organization {
             }
         };
         match change {
-            Organize::Unarchive(id) => self.set_archived(session_id(id)?, false),
+            Organize::Unarchive(id) => {
+                self.set_archived(session_id(id)?, false);
+            }
             Organize::Rename(id, text) => {
                 self.labels.entry(session_id(id)?).or_default().name = Some(name(&text)?)
             }

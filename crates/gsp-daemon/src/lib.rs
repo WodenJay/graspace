@@ -290,6 +290,12 @@ pub fn run(home: &Path) -> io::Result<()> {
                 {
                     return Err(io::ErrorKind::AlreadyExists.into());
                 }
+                // Keep the restored row available for retry even if its workspace is missing.
+                let mut labels = organization.clone();
+                if labels.set_archived(id, false) {
+                    persist(&sessions, &labels)?;
+                    organization = labels;
+                }
                 session.terminal = backend.create(
                     &session.workspace,
                     session.agent.as_ref(),
@@ -302,11 +308,8 @@ pub fn run(home: &Path) -> io::Result<()> {
                 }
                 observers.attach(&backend.socket, &session.terminal)?;
                 let reply = Reply::Created(session.clone());
-                let mut labels = organization.clone();
-                labels.set_archived(id, false);
-                persist(&next, &labels)?;
+                persist(&next, &organization)?;
                 sessions = next;
-                organization = labels;
                 Ok(reply)
             }
             Request::Activity(id) => {

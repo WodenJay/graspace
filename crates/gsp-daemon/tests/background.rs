@@ -377,7 +377,9 @@ fn recovery() -> io::Result<()> {
     );
     assert_eq!(rows[1].title(), home.file_name().unwrap().to_str().unwrap());
     assert!(!home.join("argv").exists());
+    assert!(client.archive(other.id, false)?);
     let error = client.reopen(other.id).unwrap_err().to_string();
+    assert!(client.sidebar()?.archived.is_empty());
     assert!(
         error.contains("workspace") && error.contains("project") && error.contains("Restore"),
         "{error}"
