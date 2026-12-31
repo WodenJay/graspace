@@ -47,6 +47,7 @@ impl Parser {
 
 pub trait Adapter {
     fn parse(&self, osc: &str, workspace: &Path) -> Option<Report>;
+    fn status(&self, state: &str) -> gsp_core::Status;
     fn logo(&self) -> &'static [u8];
     fn name(&self) -> &'static str;
     fn resume<'a>(&self, workspace: &Path, id: &'a str) -> io::Result<[&'a str; 2]>;

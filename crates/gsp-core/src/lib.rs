@@ -20,6 +20,16 @@ pub struct SessionRow {
     pub updated: u64,
     pub command: Option<String>,
     pub label: Label,
+    pub status: Status,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy, Default)]
+pub enum Status {
+    #[default]
+    None,
+    Working,
+    Blocked,
+    Done,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Default)]
@@ -76,6 +86,7 @@ pub enum Request {
     Shells,
     CreateAgent(PathBuf),
     Organize(Organize),
+    Viewing(u64),
     Archive { id: u64, confirmed: bool },
 }
 

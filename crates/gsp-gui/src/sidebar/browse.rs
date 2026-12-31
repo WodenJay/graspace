@@ -103,6 +103,7 @@ impl Desktop {
             sort: Sort::Updated,
             project: None,
         });
+        self.update_viewing(w);
         cx.notify();
     }
 
@@ -426,6 +427,7 @@ impl Desktop {
                                         .child(subtitle(row)),
                                 ),
                         )
+                        .children(super::projects::marker(row.status, colors))
                         .child(
                             Button::new(SharedString::from(format!("archive-{id}")))
                                 .label(if archived { "Unarchive" } else { "Archive" })

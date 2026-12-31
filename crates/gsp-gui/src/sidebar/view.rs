@@ -20,6 +20,8 @@ pub(super) struct Colors {
     pub(super) hover: u32,
     pub(super) selected: u32,
     edge: u32,
+    pub(super) blocked: u32,
+    pub(super) done: u32,
 }
 impl Desktop {
     pub(super) fn colors(&self) -> Colors {
@@ -33,6 +35,8 @@ impl Desktop {
                 hover: 0xffffff0a,
                 selected: 0x2b2c2e,
                 edge: 0x202123,
+                blocked: 0xf2b155,
+                done: 0x74a8ff,
             },
             gsp_core::Theme::Light => Colors {
                 ink: 0x1b1c1f,
@@ -43,6 +47,8 @@ impl Desktop {
                 hover: 0x1018280a,
                 selected: 0xe5e5e8,
                 edge: 0xececef,
+                blocked: 0xb26a00,
+                done: 0x1f66d6,
             },
         }
     }
@@ -65,7 +71,7 @@ pub(super) fn line(name: &'static str, label: impl Into<SharedString>, color: u3
         .gap(px(10.))
         .rounded(px(9.))
         .child(icon(name, color))
-        .child(div().min_w_0().truncate().child(label.into()))
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
 }
 pub(super) fn section(label: &'static str, colors: Colors) -> Div {
     div()

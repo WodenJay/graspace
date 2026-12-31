@@ -169,7 +169,17 @@ impl Backend {
             .agent
             .as_ref()
             .is_some_and(|a| a.launch != gsp_core::Launch::Returned);
-        if !confirmed && !agent && (live.at_root == Some(false) || live.command.is_some()) {
+        let busy = if agent {
+            live.status.as_deref().is_some_and(|state| {
+                matches!(
+                    gsp_agents::DEFAULT.status(state),
+                    gsp_core::Status::Working | gsp_core::Status::Blocked
+                )
+            })
+        } else {
+            live.at_root == Some(false) || live.command.is_some()
+        };
+        if !confirmed && busy {
             return Ok(false);
         }
         // Never submit text to an unknown foreground program or a half-typed shell prompt.

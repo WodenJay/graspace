@@ -31,6 +31,11 @@ fn send(stream: &mut Stream, bytes: Vec<u8>) -> io::Result<()> {
     stream.write_all(&bytes)
 }
 
+#[must_use]
+pub struct Viewing {
+    _stream: Stream,
+}
+
 #[derive(Clone)]
 pub struct Client {
     address: PathBuf,
@@ -43,6 +48,9 @@ impl Client {
         Ok(Self { address, socket })
     }
     fn request(&self, request: Request) -> io::Result<Reply> {
+        Ok(self.exchange(request)?.0)
+    }
+    fn exchange(&self, request: Request) -> io::Result<(Reply, Stream)> {
         let mut stream = Stream::connect(self.address.as_path().to_fs_name::<GenericFilePath>()?)?;
         send(
             &mut stream,
@@ -50,7 +58,12 @@ impl Client {
         )?;
         let response: Response =
             postcard::from_bytes(&receive(&mut stream)?).map_err(io::Error::other)?;
-        response.map_err(io::Error::other)
+        Ok((response.map_err(io::Error::other)?, stream))
+    }
+    /// Keep this connection open only while a focused window shows the pane.
+    pub fn viewing(&self, id: u64) -> io::Result<Viewing> {
+        let (_, stream) = self.exchange(Request::Viewing(id))?;
+        Ok(Viewing { _stream: stream })
     }
     pub fn sessions(&self) -> io::Result<Vec<Session>> {
         match self.request(Request::Sessions)? {
@@ -227,6 +240,7 @@ pub fn run(home: &Path) -> io::Result<()> {
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
+        let mut viewing = None;
         let result: io::Result<Reply> = (|| match request {
             Request::Sessions => Ok(Reply::Sessions(sessions.iter().rev().cloned().collect())),
             Request::Organize(change) => {
@@ -254,6 +268,11 @@ pub fn run(home: &Path) -> io::Result<()> {
                             session: session.clone(),
                             live: command.is_some(),
                             updated: organization.updated(session.id),
+                            status: if command.is_some() {
+                                observers.status(session)
+                            } else {
+                                gsp_core::Status::None
+                            },
                             label: organization.label(session.id),
                             command: command.and_then(|t| t.command),
                         }
@@ -312,6 +331,14 @@ pub fn run(home: &Path) -> io::Result<()> {
                 sessions = next;
                 Ok(reply)
             }
+            Request::Viewing(id) => {
+                let session = sessions
+                    .iter()
+                    .find(|s| s.id == id)
+                    .ok_or(io::ErrorKind::NotFound)?;
+                viewing = Some(observers.viewing(session)?);
+                Ok(Reply::Updated)
+            }
             Request::Activity(id) => {
                 let index = sessions
                     .iter()
@@ -358,6 +385,13 @@ pub fn run(home: &Path) -> io::Result<()> {
             &mut stream,
             postcard::to_stdvec(&response).map_err(io::Error::other)?,
         );
+        if let Some(view) = viewing {
+            // EOF also releases the view if the GUI crashes.
+            thread::spawn(move || {
+                let _ = stream.read_exact(&mut [0]);
+                drop(view);
+            });
+        }
         if stopped {
             break;
         }

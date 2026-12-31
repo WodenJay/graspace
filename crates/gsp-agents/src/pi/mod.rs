@@ -25,6 +25,15 @@ impl Adapter for Pi {
         };
         Some(super::Report::Title(name))
     }
+    fn status(&self, state: &str) -> gsp_core::Status {
+        use gsp_core::Status;
+        match state {
+            "working" => Status::Working,
+            "blocked" | "error" => Status::Blocked,
+            "done" => Status::Done,
+            _ => Status::None,
+        }
+    }
     fn logo(&self) -> &'static [u8] {
         include_bytes!("logo.svg")
     }

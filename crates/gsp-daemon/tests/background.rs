@@ -433,6 +433,55 @@ fn conversations() -> io::Result<()> {
     wait_for(&client, |rows| {
         rows[0].session.id == shell.id && rows[0].title() == "Review"
     })?;
+    use gsp_core::Status;
+    let status = home.join("status");
+    std::fs::write(&status, "working")?;
+    wait_for(&client, |rows| rows[0].status == Status::Working)?;
+    assert!(!client.archive(shell.id, false)?);
+    std::fs::write(&status, "blocked")?;
+    wait_for(&client, |rows| rows[0].status == Status::Blocked)?;
+    assert!(!client.archive(shell.id, false)?);
+    assert!(!home.join("asked").exists());
+    let group = gsp_core::Group::Project("Review".into());
+    client.organize(gsp_core::Organize::CreateProject(
+        "Review".into(),
+        Some(shell.id),
+    ))?;
+    client.organize(gsp_core::Organize::Toggle(group.clone()))?;
+    assert_eq!(client.sidebar()?.collapsed_status(&group), Status::Blocked);
+    client.organize(gsp_core::Organize::Pin(shell.id, true))?;
+    assert_eq!(client.sidebar()?.collapsed_status(&group), Status::None);
+    client.organize(gsp_core::Organize::Pin(shell.id, false))?;
+    client.organize(gsp_core::Organize::RemoveProject("Review".into()))?;
+    std::fs::remove_file(&status)?;
+    wait_for(&client, |rows| rows[0].status == Status::None)?;
+    client.activity(session.id)?;
+    let view = client.viewing(shell.id)?;
+    let before = client.sidebar()?.rows[0].updated;
+    assert_eq!(client.sidebar()?.rows[0].session.id, session.id);
+    std::fs::write(&status, "done")?;
+    wait_for(&client, |rows| {
+        rows[0].session.id == shell.id && rows[0].status == Status::None
+    })?;
+    assert!(client.sidebar()?.rows[0].updated > before);
+    drop(view);
+    client.activity(session.id)?;
+    drop(client);
+    std::fs::write(home.join("turn"), "2")?;
+    let client = connect(home)?;
+    wait_for(&client, |rows| {
+        rows[0].session.id == shell.id && rows[0].status == Status::Done
+    })?;
+    client.activity(session.id)?;
+    let view = client.viewing(session.id)?;
+    assert_eq!(client.sidebar()?.rows[1].status, Status::Done);
+    drop(view);
+    let view = client.viewing(shell.id)?;
+    assert_eq!(client.sidebar()?.rows[1].status, Status::None);
+    drop(view);
+    std::fs::write(&status, "working")?;
+    wait_for(&client, |rows| rows[1].status == Status::Working)?;
+    client.activity(shell.id)?;
     saved(home, "abc", "Check build")?;
     use base64::{Engine, engine::general_purpose::STANDARD};
     let cwd = STANDARD.encode(home.to_str().unwrap());
@@ -508,7 +557,11 @@ fn conversations() -> io::Result<()> {
     std::fs::remove_file(home.join("child"))?;
     wait_for(&client, |rows| {
         rows.iter().any(|r| {
-            r.session.id == shell.id && r.live && r.jump_to().is_none() && r.session.agent.is_some()
+            r.session.id == shell.id
+                && r.live
+                && r.jump_to().is_none()
+                && r.session.agent.is_some()
+                && r.status == Status::None
         })
     })?;
     std::fs::write(home.join("child"), [])?;
@@ -763,9 +816,17 @@ fn stub() -> io::Result<()> {
                         .join("exit")
                         .exists();
                     let child = old.with_file_name("child").exists();
+                    let turn = if old.with_file_name("turn").exists() {
+                        2
+                    } else {
+                        1
+                    };
+                    let status = std::fs::read_to_string(old.with_file_name("status"))
+                        .ok()
+                        .map(|state| json!({"state":state,"app":"pi"}));
                     json!({"terminals":[
                         {"address":"t7","state":if exited {"finished"} else {"live"},"pid":7,"foreground":{"pid":30,"name":"vim"}},
-                        {"address":"t8","state":if old.with_file_name("shell-exit").exists() {"finished"} else {"live"},"pid":8,"foreground":{"pid":if child {30}else{8},"name":if child {"node"}else{"sh"}}}
+                        {"address":"t8","state":if old.with_file_name("shell-exit").exists() {"finished"} else {"live"},"status":status,"turn":turn,"pid":8,"foreground":{"pid":if child {30}else{8},"name":if child {"node"}else{"sh"}}}
                     ]})
                 }
                 "server.restart" => {

@@ -1,10 +1,11 @@
 use gsp_agents::{Parser, Report};
-use gsp_core::{Agent, Launch, Organization, Session};
+use gsp_core::{Agent, Launch, Organization, Session, Status};
 use gsp_herdr_client::{Connection, LiveTerminal, Output, Viewer};
 use std::{
     collections::HashMap,
     io,
     path::Path,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -14,6 +15,9 @@ struct Observer {
     parser: Parser,
     clear: Option<Instant>,
     child_seen: bool,
+    status: Status,
+    finished: Option<u64>,
+    viewed: Weak<()>,
 }
 #[derive(Default)]
 pub struct Observers {
@@ -21,6 +25,23 @@ pub struct Observers {
     check_at: Option<Instant>,
 }
 impl Observers {
+    pub fn viewing(&mut self, session: &Session) -> io::Result<Arc<()>> {
+        let observer = self
+            .terminals
+            .get_mut(&session.terminal)
+            .ok_or(io::ErrorKind::NotFound)?;
+        if observer.status == Status::Done {
+            observer.status = Status::None;
+        }
+        let view = observer.viewed.upgrade().unwrap_or_default();
+        observer.viewed = Arc::downgrade(&view);
+        Ok(view)
+    }
+    pub fn status(&self, session: &Session) -> Status {
+        self.terminals
+            .get(&session.terminal)
+            .map_or(Status::None, |observer| observer.status)
+    }
     pub fn attach(&mut self, socket: &Path, terminal: &str) -> io::Result<()> {
         let viewer = Connection::connect(socket)?.observe(terminal)?;
         self.terminals.insert(
@@ -30,6 +51,9 @@ impl Observers {
                 parser: Parser::default(),
                 clear: None,
                 child_seen: false,
+                status: Status::None,
+                finished: None,
+                viewed: Weak::new(),
             },
         );
         Ok(())
@@ -68,12 +92,8 @@ impl Observers {
                     }
                 }
             }
-            let check_shell = check
-                && row
-                    .agent
-                    .as_ref()
-                    .is_some_and(|a| a.launch == Launch::InShell);
-            if reports.is_empty() && !check_shell && observer.clear.is_none_or(|at| at > now) {
+            let check_agent = check && row.agent.is_some();
+            if reports.is_empty() && !check_agent && observer.clear.is_none_or(|at| at > now) {
                 continue;
             }
             if snapshot.is_none() {
@@ -86,17 +106,29 @@ impl Observers {
                     .iter()
                     .position(|row| row.terminal == *terminal)
                     .unwrap();
+                let mut finished = false;
                 if let Some(report) = report {
                     observer.apply(&mut next, index, report, live);
                 } else {
-                    observer.foreground(&mut next, index, live.get(terminal));
+                    let terminal = live.get(terminal);
+                    observer.foreground(&mut next, index, terminal);
+                    // A delayed /new can transfer this terminal to a fresh row.
+                    let index = if next[index].terminal.is_empty() {
+                        next.len() - 1
+                    } else {
+                        index
+                    };
+                    finished = observer.update(&next[index], terminal);
+                    if finished {
+                        next[index..].rotate_left(1);
+                    }
                 }
-                if next != *sessions {
+                if finished || next != *sessions {
                     if sessions.len() != next.len() {
                         organization.follow_conversation(sessions[index].id, &next);
                     }
                     if let Some(active) = next.iter().find(|row| row.terminal == *terminal) {
-                        if active.id != sessions[index].id {
+                        if finished || active.id != sessions[index].id {
                             organization.touch(active.id);
                         }
                         organization.set_archived(active.id, false);
@@ -113,6 +145,27 @@ impl Observers {
     }
 }
 impl Observer {
+    fn update(&mut self, row: &Session, live: Option<&LiveTerminal>) -> bool {
+        let state = live
+            .filter(|_| {
+                row.agent
+                    .as_ref()
+                    .is_some_and(|a| a.launch != Launch::Returned)
+            })
+            .and_then(|t| t.status.as_deref())
+            .map_or(Status::None, |state| gsp_agents::DEFAULT.status(state));
+        let finished = live.filter(|_| state == Status::Done).map(|t| t.turn);
+        if finished.is_some() && self.finished == finished {
+            return false;
+        }
+        self.finished = finished;
+        self.status = if state == Status::Done && self.viewed.strong_count() > 0 {
+            Status::None
+        } else {
+            state
+        };
+        finished.is_some()
+    }
     fn apply(&mut self, rows: &mut Vec<Session>, mut index: usize, report: Report, live: &Live) {
         if let Report::Clear(pid) = report {
             // Both /new and /quit clear the resume command. Let exit win.

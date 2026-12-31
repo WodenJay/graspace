@@ -1,6 +1,48 @@
 use super::{Command, Desktop, menus::Target, view::*};
 use gpui_kit::{component::input::Input, prelude::FluentBuilder, *};
-use gsp_core::{Group, Organize, Sidebar};
+use gsp_core::{Group, Organize, Sidebar, Status};
+
+pub(super) fn marker(status: Status, colors: Colors) -> Option<AnyElement> {
+    use component::{Sizable, spinner::Spinner};
+    let (label, mark) = match status {
+        Status::None => return None,
+        Status::Working => (
+            "Working",
+            Spinner::new()
+                .with_size(px(13.))
+                .color(rgb(colors.secondary).into())
+                .into_any_element(),
+        ),
+        Status::Blocked => (
+            "Needs you",
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(rgb(colors.blocked))
+                .into_any_element(),
+        ),
+        Status::Done => (
+            "Finished",
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(rgb(colors.done))
+                .into_any_element(),
+        ),
+    };
+    Some(
+        div()
+            .id("status")
+            .size(px(14.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(mark)
+            .tooltip(move |w, cx| component::tooltip::Tooltip::new(label).build(w, cx))
+            .into_any_element(),
+    )
+}
 
 pub(super) enum Item {
     Heading(Group),
@@ -85,6 +127,7 @@ impl Desktop {
                         name.clone(),
                         colors.secondary,
                     )
+                    .children(marker(self.sidebar.collapsed_status(group), colors))
                     .font_weight(FontWeight::MEDIUM),
                     _ => section(
                         match group {
@@ -154,7 +197,7 @@ impl Desktop {
             } else {
                 12.
             }))
-            .pr(px(8.))
+            .pr(px(12.))
             .gap(px(10.))
             .rounded(px(9.))
             .child(icon(
@@ -189,7 +232,14 @@ impl Desktop {
             .text_color(rgb(colors.secondary))
             .when(selected, |el| el.bg(rgb(bg)).text_color(rgb(colors.ink)))
             .hover(move |el| el.bg(rgb(bg)).text_color(rgb(colors.ink)))
-            .child(div().min_w_0().truncate().child(row.title().into_owned()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(row.title().into_owned()),
+            )
+            .children(marker(row.status, colors))
             .child(
                 div()
                     .absolute()
