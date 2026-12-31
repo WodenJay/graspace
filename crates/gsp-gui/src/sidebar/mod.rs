@@ -293,7 +293,11 @@ impl Desktop {
 
     pub fn ended(&self) -> &'static str {
         let Some(index) = self.selected else {
-            return "No session open";
+            return if self.sidebar.rows.is_empty() {
+                "No active sessions"
+            } else {
+                "No session open"
+            };
         };
         if self.sidebar.rows[index].session.agent.is_some() {
             "Session ended. Press Enter to resume."
