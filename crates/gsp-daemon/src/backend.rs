@@ -87,6 +87,9 @@ impl Backend {
         let mut command = Command::new(binary);
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+        // A launchd handoff would replace the PID we check before adopting or stopping the server.
+        #[cfg(target_os = "macos")]
+        command.env("HC_LAUNCHD_DIRECT", std::process::id().to_string());
         let mut child = command
             .arg("serve")
             .env("HC_SESSION", session)
@@ -98,8 +101,8 @@ impl Backend {
         let pid = child.id();
         let ready = (|| {
             for _ in 0..300 {
-                if child.try_wait()?.is_some() {
-                    return Err(io::Error::other("herdr-core exited"));
+                if let Some(status) = child.try_wait()? {
+                    return Err(io::Error::other(format!("herdr-core exited: {status}")));
                 }
                 if let Ok(mut rpc) = Connection::connect(&socket) {
                     if rpc.pid()? != pid {
