@@ -62,6 +62,16 @@ fn start(home: &Path, binary: &Path) -> io::Result<Daemon> {
     ] {
         command.env(key, home);
     }
+    if binary == env::current_exe()? {
+        let path = env::var_os("PATH").unwrap_or_default();
+        command.env(
+            "PATH",
+            env::join_paths(std::iter::once(home.to_owned()).chain(env::split_paths(&path)))
+                .unwrap(),
+        );
+        command.env("PI_CODING_AGENT_DIR", home.join("adapter"));
+        command.env_remove("PI_CODING_AGENT_SESSION_DIR");
+    }
     Ok(Daemon(
         command
             .env("GSP_DATA_DIR", home)
@@ -91,6 +101,7 @@ fn main() -> io::Result<()> {
     if let Some(file) = env::var_os("GSP_TEST_HERDR") {
         real(Path::new(&file))?;
     }
+    conversations()?;
     let home = Home::new()?;
     let binary = env::current_exe()?;
     let mut daemon = start(home.path(), &binary)?;
@@ -98,6 +109,8 @@ fn main() -> io::Result<()> {
     assert!(client.sessions()?.is_empty());
     let mut settings = client.settings()?;
     assert_eq!(settings.scheme, gsp_core::Scheme::FollowTheme);
+    assert_eq!(settings.new_button, gsp_core::NewButton::Agent);
+    settings.new_button = gsp_core::NewButton::Terminal;
     settings.theme = gsp_core::Theme::Light;
     settings.font_size = 18;
     settings.font = "Consolas".into();
@@ -115,6 +128,10 @@ fn main() -> io::Result<()> {
     let other = home.path().join("other");
     std::fs::create_dir(&other)?;
     let second = client.create(&other)?;
+    assert_eq!(
+        std::fs::read(home.path().join("argv"))?,
+        serde_json::to_vec(&[&binary])?
+    );
     assert_eq!(client.sessions()?, [second.clone(), session.clone()]);
     client.activity(session.id)?;
     assert!(client.activity(999).is_err());
@@ -148,6 +165,10 @@ fn main() -> io::Result<()> {
     std::fs::write(home.path().join("exit"), [])?;
     assert!(!client.sidebar()?.rows[0].live);
     let resumed = client.reopen(session.id)?;
+    assert_eq!(
+        std::fs::read(home.path().join("argv"))?,
+        serde_json::to_vec(&[&binary])?
+    );
     assert_eq!(resumed.id, session.id);
     assert_eq!(resumed.workspace, session.workspace);
     assert_ne!(resumed.terminal, session.terminal);
@@ -226,6 +247,198 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
+fn emit(home: &Path, terminal: &str, bytes: &str) -> io::Result<()> {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home.join(terminal))?
+        .write_all(bytes.as_bytes())
+}
+
+fn wait_for(client: &Client, check: impl Fn(&[gsp_core::SessionRow]) -> bool) -> io::Result<()> {
+    for _ in 0..100 {
+        if check(&client.sidebar()?.rows) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("unexpected sidebar: {:?}", client.sidebar()?);
+}
+
+fn report(payload: &str) -> String {
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    format!(
+        "\x1b]7577;pid=30:time={time}:{payload}:mac={}\x1b\\",
+        "af".repeat(32)
+    )
+}
+fn saved(home: &Path, id: &str, message: &str) -> io::Result<()> {
+    let cwd = home
+        .to_str()
+        .unwrap()
+        .trim_start_matches(['/', '\\'])
+        .replace(['/', '\\', ':'], "-");
+    let dir = home.join("adapter/sessions").join(format!("--{cwd}--"));
+    std::fs::create_dir_all(&dir)?;
+    let header = serde_json::json!({"type":"session","id":id,"cwd":home});
+    let first = serde_json::json!({"type":"message","message":{"role":"user","content":[{"type":"text","text":message}]}});
+    std::fs::write(
+        dir.join(format!("2026-12-30_{id}.jsonl")),
+        format!("{header}\n{first}\n"),
+    )
+}
+fn conversations() -> io::Result<()> {
+    use std::io::Write;
+    let dir = Home::new()?;
+    let home = dir.path();
+    let program = home.join(if cfg!(windows) { "pi.cmd" } else { "pi" });
+    std::fs::write(&program, [])?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let _daemon = start(home, &env::current_exe()?)?;
+    let client = connect(home)?;
+    let session = client.create_agent(home)?;
+    let rows = client.sidebar()?.rows;
+    assert_eq!(rows[0].session, session);
+    assert_eq!(rows[0].title(), "New session");
+    assert_eq!(
+        std::fs::read(home.join("argv"))?,
+        serde_json::to_vec(&[&program])?
+    );
+    let shell = client.create(home)?;
+    std::fs::write(home.join("child"), [])?;
+    emit(
+        home,
+        &shell.terminal,
+        &format!(
+            "\x1b]0;π - Review - {}\x07",
+            home.file_name().unwrap().to_string_lossy()
+        ),
+    )?;
+    wait_for(&client, |rows| {
+        rows[0].session.id == shell.id && rows[0].title() == "Review"
+    })?;
+    saved(home, "abc", "Check build")?;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let cwd = STANDARD.encode(home.to_str().unwrap());
+    let resume = report(&format!("argv=cGk=,LS1zZXNzaW9u,YWJj:cwd={cwd}"));
+    emit(home, &session.terminal, &resume)?;
+    wait_for(&client, |rows| rows[1].title() == "Check build")?;
+    emit(
+        home,
+        &session.terminal,
+        &format!(
+            "\x1b]0;π - Release - {}\x07",
+            home.file_name().unwrap().to_string_lossy()
+        ),
+    )?;
+    wait_for(&client, |rows| rows[1].title() == "Release")?;
+    client.organize(CreateProject("Build".into(), Some(session.id)))?;
+    client.organize(Rename(session.id, "Manual title".into()))?;
+    emit(home, &session.terminal, &report("clear=1"))?;
+    wait_for(&client, |rows| rows.len() == 3)?;
+    let split = client.sidebar()?;
+    assert_eq!(split.rows[0].group(), Group::Project("Build".into()));
+    assert_eq!(split.rows[0].title(), "New session");
+    assert_eq!(split.rows[1].title(), "Manual title");
+    client.organize(RemoveProject("Build".into()))?;
+    wait_for(&client, |rows| {
+        rows.len() == 3
+            && rows[0].title() == "New session"
+            && rows[0].session.terminal == session.terminal
+            && !rows[2].live
+    })?;
+    saved(home, "def", "Fork")?;
+    let fork = report(&format!("argv=cGk=,LS1zZXNzaW9u,ZGVm:cwd={cwd}"));
+    emit(home, &session.terminal, &fork)?;
+    wait_for(&client, |rows| rows.len() == 3 && rows[0].title() == "Fork")?;
+    for forged in [
+        resume.replace("pid=30:", "pid=888:"),
+        resume.replace("cGk=", "c2g="),
+        resume.replace("YWJj", "Li4vYWJj"),
+        resume.replace("YWJj", "YWJj,LS1zZXNzaW9u,YWJj"),
+        resume.replace("mac=", "mac=bad-"),
+    ] {
+        emit(home, &session.terminal, &forged)?;
+    }
+    emit(
+        home,
+        &session.terminal,
+        &format!(
+            "\x1b]0;π - Fork verified - {}\x07",
+            home.file_name().unwrap().to_string_lossy()
+        ),
+    )?;
+    wait_for(&client, |rows| {
+        rows[0].title() == "Fork verified" && rows[0].session.id != session.id
+    })?;
+    emit(home, &session.terminal, &resume)?;
+    wait_for(&client, |rows| {
+        rows.len() == 3
+            && rows[0].session.id == session.id
+            && rows[0].live
+            && rows.iter().any(|r| r.title() == "Fork verified" && !r.live)
+    })?;
+    emit(home, &shell.terminal, &resume)?;
+    wait_for(&client, |rows| {
+        rows.len() == 3
+            && rows
+                .iter()
+                .find(|r| r.session.id == shell.id)
+                .and_then(|r| r.jump_to())
+                == Some(session.id)
+    })?;
+    std::fs::remove_file(home.join("child"))?;
+    wait_for(&client, |rows| {
+        rows.iter().any(|r| {
+            r.session.id == shell.id && r.live && r.jump_to().is_none() && r.session.agent.is_some()
+        })
+    })?;
+    std::fs::write(home.join("child"), [])?;
+    emit(
+        home,
+        &shell.terminal,
+        &format!(
+            "\x1b]0;π - {}\x07",
+            home.file_name().unwrap().to_string_lossy()
+        ),
+    )?;
+    wait_for(&client, |rows| {
+        rows.len() == 4
+            && rows[0].title() == "New session"
+            && rows[0].session.terminal == shell.terminal
+    })?;
+    saved(home, "ext", "First prompt")?;
+    let directory = std::fs::read_dir(home.join("adapter/sessions"))?
+        .next()
+        .unwrap()?
+        .path();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(directory.join("2026-12-30_ext.jsonl"))?
+        .write_all(b"{\"type\":\"session_info\",\"name\":\"Outside\"}\n")?;
+    emit(home, &shell.terminal, &resume.replace("YWJj", "ZXh0"))?;
+    wait_for(&client, |rows| {
+        rows.len() == 4 && rows[0].title() == "Outside"
+    })?;
+    emit(home, &session.terminal, &report("clear=1"))?;
+    std::fs::write(home.join("exit"), [])?;
+    let reopened = client.reopen(session.id)?;
+    assert_eq!(reopened.id, session.id);
+    assert_eq!(
+        std::fs::read(home.join("argv"))?,
+        serde_json::to_vec(&serde_json::json!([program, "--session", "abc"]))?
+    );
+    client.quit_all()
+}
+
 fn real(binary: &Path) -> io::Result<()> {
     eprintln!("Testing real herdr-core: {}", binary.display());
     let home = Home::new()?;
@@ -275,6 +488,49 @@ fn real(binary: &Path) -> io::Result<()> {
     check
 }
 
+fn output(mut stream: interprocess::local_socket::Stream) -> io::Result<()> {
+    use serde_json::{Value, json};
+    use std::io::{Read, Write};
+    let mut header = [0; 9];
+    stream.read_exact(&mut header)?;
+    let mut data = vec![0; u32::from_le_bytes(header[5..].try_into().unwrap()) as usize];
+    stream.read_exact(&mut data)?;
+    let request: Value = serde_json::from_slice(&data)?;
+    assert_eq!(request["method"], "terminal.attach");
+    let params = &request["params"];
+    assert_eq!(params["observe"], true);
+    let file =
+        Path::new(&env::var_os("GSP_DATA_DIR").unwrap()).join(params["terminal"].as_str().unwrap());
+    let mut credits = interprocess::TryClone::try_clone(&stream)?;
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut credits, &mut io::sink());
+    });
+    let mut send = |channel: u32, bytes: &[u8]| {
+        stream.write_all(&channel.to_le_bytes())?;
+        stream.write_all(&[0])?;
+        stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
+        stream.write_all(bytes)
+    };
+    let mut offset = std::fs::metadata(&file).map_or(0, |m| m.len() as usize);
+    send(
+        0,
+        &serde_json::to_vec(&json!({"jsonrpc":"2.0","id":request["id"],"result":{"channel":1}}))?,
+    )?;
+    loop {
+        if let Ok(bytes) = std::fs::read(&file)
+            && bytes.len() > offset
+        {
+            let (start, rest) = bytes[offset..].split_at(12.min(bytes.len() - offset));
+            send(1, start)?;
+            if !rest.is_empty() {
+                send(1, rest)?;
+            }
+            offset = bytes.len();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn stub() -> io::Result<()> {
     use interprocess::local_socket::{GenericFilePath, ListenerOptions, prelude::*};
     use serde_json::{Value, json};
@@ -299,18 +555,21 @@ fn stub() -> io::Result<()> {
                         .exists();
                     json!({"pid":if foreign {0}else{std::process::id()},"version":if old.exists() {"0.1.22"}else{"0.1.23"}})
                 }
+                "hello" => json!({"framed":true}),
                 "terminal.run" => {
                     let params = &request["params"];
                     assert!(params.get("keep").is_none());
                     assert!(Path::new(params["argv"][0].as_str().unwrap()).is_absolute());
                     let mut cwd = std::path::PathBuf::from(env::var("GSP_DATA_DIR").unwrap());
-                    if number == 7 {
+                    if number == 7 && cwd.join("other").is_dir() {
                         cwd.push("other");
                     }
                     assert_eq!(params["cwd"], cwd.to_str().unwrap());
-                    if number >= 7 {
-                        assert_eq!(params["argv"][0], env::current_exe()?.to_str().unwrap());
-                    }
+                    std::fs::write(
+                        old.with_file_name("argv"),
+                        serde_json::to_vec(&params["argv"])?,
+                    )?;
+
                     number += 1;
                     json!({"address":format!("t{number}")})
                 }
@@ -318,9 +577,10 @@ fn stub() -> io::Result<()> {
                     let exited = Path::new(&env::var_os("GSP_DATA_DIR").unwrap())
                         .join("exit")
                         .exists();
+                    let child = old.with_file_name("child").exists();
                     json!({"terminals":[
                         {"address":"t7","state":if exited {"finished"} else {"live"},"pid":7,"foreground":{"pid":30,"name":"vim"}},
-                        {"address":"t8","state":"live","pid":8,"foreground":{"pid":8,"name":"sh"}}
+                        {"address":"t8","state":"live","pid":8,"foreground":{"pid":if child {30}else{8},"name":if child {"node"}else{"sh"}}}
                     ]})
                 }
                 "server.restart" => {
@@ -335,6 +595,13 @@ fn stub() -> io::Result<()> {
                 "{}",
                 json!({"jsonrpc":"2.0","id":request["id"],"result":result})
             )?;
+            if request["method"] == "hello" {
+                let stream = interprocess::TryClone::try_clone(&stream)?;
+                std::thread::spawn(move || {
+                    let _ = output(stream);
+                });
+                break;
+            }
             if request["method"] == "server.stop" || request["method"] == "server.restart" {
                 return Ok(());
             }

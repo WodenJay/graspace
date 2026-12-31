@@ -77,7 +77,22 @@ impl Client {
 
 pub fn load(home: &Path) -> io::Result<Settings> {
     match fs::read(home.join("settings")) {
-        Ok(bytes) => postcard::from_bytes(&bytes).map_err(io::Error::other),
+        Ok(bytes) => match postcard::from_bytes(&bytes) {
+            Err(postcard::Error::DeserializeUnexpectedEnd) => {
+                // Settings saved before the New button was configurable.
+                let (shell, font, font_size, scheme, theme) =
+                    postcard::from_bytes(&bytes).map_err(io::Error::other)?;
+                Ok(Settings {
+                    shell,
+                    font,
+                    font_size,
+                    scheme,
+                    theme,
+                    ..Settings::default()
+                })
+            }
+            value => value.map_err(io::Error::other),
+        },
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
         Err(e) => Err(e),
     }

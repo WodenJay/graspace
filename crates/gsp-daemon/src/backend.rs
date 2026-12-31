@@ -102,7 +102,12 @@ impl Backend {
         })
     }
 
-    pub fn create(&self, workspace: &Path, selected: Option<&Path>) -> io::Result<String> {
+    pub fn create(
+        &self,
+        workspace: &Path,
+        agent: Option<&gsp_core::Agent>,
+        selected: Option<&Path>,
+    ) -> io::Result<String> {
         if !workspace.is_absolute() || !workspace.is_dir() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -112,13 +117,24 @@ impl Backend {
         }
         #[cfg(all(windows, debug_assertions, feature = "ui-smoke"))]
         if env::var_os("GSP_SMOKE").is_some() {
-            // Don't load a user profile or let PSReadLine persist smoke commands.
+            // Stand in for both launchers. Never run a real agent or a user profile.
             let init = "Remove-Module PSReadLine -ErrorAction SilentlyContinue; function prompt { 'PS > ' }";
             return rpc.run_with_args(
                 &shell()?,
                 &["-NoProfile", "-NoLogo", "-NoExit", "-Command", init],
                 workspace,
             );
+        }
+        if let Some(agent) = agent {
+            let adapter = gsp_agents::DEFAULT;
+            let program = adapter.launcher()?;
+            if agent.restricted {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            if let Some(id) = &agent.conversation {
+                return rpc.run_with_args(&program, &adapter.resume(workspace, id)?, workspace);
+            }
+            return rpc.run(&program, workspace);
         }
         let program = selected.map_or_else(shell, |path| Ok(path.to_owned()))?;
         #[cfg(unix)]

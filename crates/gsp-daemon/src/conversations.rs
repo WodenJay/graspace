@@ -1,0 +1,244 @@
+use gsp_agents::{Parser, Report};
+use gsp_core::{Agent, Launch, Organization, Session};
+use gsp_herdr_client::{Connection, LiveTerminal, Output, Viewer};
+use std::{
+    collections::HashMap,
+    io,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+type Live = HashMap<String, LiveTerminal>;
+struct Observer {
+    viewer: Viewer,
+    parser: Parser,
+    clear: Option<Instant>,
+    child_seen: bool,
+}
+#[derive(Default)]
+pub struct Observers {
+    terminals: HashMap<String, Observer>,
+    check_at: Option<Instant>,
+}
+impl Observers {
+    pub fn attach(&mut self, socket: &Path, terminal: &str) -> io::Result<()> {
+        let viewer = Connection::connect(socket)?.observe(terminal)?;
+        self.terminals.insert(
+            terminal.to_owned(),
+            Observer {
+                viewer,
+                parser: Parser::default(),
+                clear: None,
+                child_seen: false,
+            },
+        );
+        Ok(())
+    }
+    pub fn drain(
+        &mut self,
+        socket: &Path,
+        sessions: &mut Vec<Session>,
+        organization: &mut Organization,
+        persist: &impl Fn(&[Session], &Organization) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let now = Instant::now();
+        let check = self.check_at.is_none_or(|at| at <= now);
+        if check {
+            self.check_at = Some(now + Duration::from_millis(500));
+        }
+        let mut snapshot = None;
+        let mut closed = Vec::new();
+        for (terminal, observer) in &mut self.terminals {
+            let Some(row) = sessions.iter().find(|s| s.terminal == *terminal) else {
+                closed.push(terminal.clone());
+                continue;
+            };
+            let mut reports = Vec::new();
+            for _ in 0..64 {
+                match observer.viewer.poll() {
+                    Ok(Some(Output::Bytes(data))) => {
+                        observer
+                            .parser
+                            .feed(&data, &row.workspace, |r| reports.push(r))
+                    }
+                    Ok(None) => break,
+                    _ => {
+                        closed.push(terminal.clone());
+                        break;
+                    }
+                }
+            }
+            let check_shell = check
+                && row
+                    .agent
+                    .as_ref()
+                    .is_some_and(|a| a.launch == Launch::InShell);
+            if reports.is_empty() && !check_shell && observer.clear.is_none_or(|at| at > now) {
+                continue;
+            }
+            if snapshot.is_none() {
+                snapshot = Some(Connection::connect(socket)?.live_terminals()?);
+            }
+            let live = snapshot.as_ref().unwrap();
+            for report in reports.into_iter().map(Some).chain([None]) {
+                let mut next = sessions.clone();
+                let index = next
+                    .iter()
+                    .position(|row| row.terminal == *terminal)
+                    .unwrap();
+                if let Some(report) = report {
+                    observer.apply(&mut next, index, report, live);
+                } else {
+                    observer.foreground(&mut next, index, live.get(terminal));
+                }
+                if next != *sessions {
+                    if sessions.len() != next.len() {
+                        organization.follow_conversation(sessions[index].id, &next);
+                    }
+                    persist(&next, organization)?;
+                    *sessions = next;
+                }
+            }
+        }
+        for terminal in closed {
+            self.terminals.remove(&terminal);
+        }
+        Ok(())
+    }
+}
+impl Observer {
+    fn apply(&mut self, rows: &mut Vec<Session>, mut index: usize, report: Report, live: &Live) {
+        if let Report::Clear(pid) = report {
+            // Both /new and /quit clear the resume command. Let exit win.
+            if rows[index]
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.reporter == Some(pid))
+            {
+                self.clear = Some(Instant::now() + Duration::from_millis(900));
+            }
+            return;
+        }
+        if rows[index]
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.launch == Launch::Returned)
+        {
+            leave(rows, index, Agent::default());
+            index = rows.len() - 1;
+        }
+        let agent = rows[index].agent.get_or_insert_with(|| Agent {
+            launch: Launch::InShell,
+            ..Default::default()
+        });
+        match report {
+            Report::Title(name) => {
+                if self.clear.is_none() && name.is_some() && agent.duplicate.is_none() {
+                    agent.title = name;
+                }
+            }
+            Report::Identity {
+                id,
+                title,
+                restricted,
+                pid,
+            } => {
+                if agent.reporter.is_some_and(|previous| previous != pid) {
+                    return;
+                }
+                self.clear = None;
+                let incoming = Agent {
+                    conversation: Some(id),
+                    title,
+                    restricted,
+                    reporter: Some(pid),
+                    launch: agent.launch,
+                    duplicate: None,
+                };
+                identify(rows, index, incoming, live);
+            }
+            Report::Clear(_) => unreachable!(),
+        }
+    }
+    fn foreground(&mut self, rows: &mut Vec<Session>, index: usize, live: Option<&LiveTerminal>) {
+        let Some(agent) = &mut rows[index].agent else {
+            return;
+        };
+        if agent.launch == Launch::InShell {
+            match live.and_then(|t| t.at_root) {
+                Some(false) => self.child_seen = true,
+                Some(true) if self.child_seen => {
+                    self.child_seen = false;
+                    self.clear = None;
+                    agent.launch = Launch::Returned;
+                    agent.duplicate = None;
+                    agent.reporter = None;
+                }
+                _ => (),
+            }
+        }
+        if self.clear.is_some_and(|at| at <= Instant::now()) {
+            self.clear = None;
+            if live.is_some() {
+                let reporter = agent.reporter;
+                leave(
+                    rows,
+                    index,
+                    Agent {
+                        reporter,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+}
+pub fn next_id(rows: &[Session]) -> u64 {
+    rows.iter().map(|s| s.id).max().unwrap_or(0) + 1
+}
+fn leave(rows: &mut Vec<Session>, index: usize, mut agent: Agent) {
+    let id = next_id(rows);
+    let old = &mut rows[index];
+    if old
+        .agent
+        .as_ref()
+        .is_some_and(|a| a.launch != Launch::Direct)
+    {
+        agent.launch = Launch::InShell;
+    }
+    let workspace = old.workspace.clone();
+    let terminal = std::mem::take(&mut old.terminal);
+    rows.push(Session {
+        id,
+        workspace,
+        terminal,
+        agent: Some(agent),
+    });
+}
+fn identify(rows: &mut Vec<Session>, index: usize, mut incoming: Agent, live: &Live) {
+    let current = rows[index].agent.as_ref().unwrap();
+    let provisional = current.conversation.is_none();
+    if let Some(target) = rows.iter().position(|row| {
+        row.agent
+            .as_ref()
+            .is_some_and(|a| a.conversation == incoming.conversation)
+    }) {
+        if target != index && live.contains_key(&rows[target].terminal) {
+            let id = rows[target].id;
+            rows[index].agent.as_mut().unwrap().duplicate = Some(id);
+            return;
+        }
+        let mut matched = rows[target].clone();
+        incoming.title = matched.agent.and_then(|a| a.title).or(incoming.title);
+        matched.agent = Some(incoming);
+        matched.terminal = std::mem::take(&mut rows[index].terminal);
+        let source = rows[index].id;
+        rows.retain(|r| r.id != matched.id && (!provisional || r.id != source));
+        rows.push(matched);
+    } else if provisional {
+        incoming.title = current.title.clone().or(incoming.title);
+        rows[index].agent = Some(incoming);
+    } else {
+        leave(rows, index, incoming);
+    }
+}

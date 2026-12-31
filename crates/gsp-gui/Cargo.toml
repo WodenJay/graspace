@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+gsp-agents = { path = "../gsp-agents" }
 gpui-kit = "=1.2.0"
 gsp-daemon = { path = "../gsp-daemon" }
 gsp-herdr-client = { path = "../gsp-herdr-client" }

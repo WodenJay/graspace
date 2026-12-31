@@ -11,10 +11,10 @@ use gsp_daemon::Client;
 use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 
 const WIDTH: f32 = 269.;
-pub const ENDED: &str = "Shell closed. Press Enter to open a new one.";
+use gsp_core::NewButton as Kind;
 
 enum Command {
-    Create(PathBuf),
+    Create(PathBuf, Kind),
     Reopen(u64),
     Activity(u64),
     Organize(Organize),
@@ -23,7 +23,8 @@ enum Command {
 impl Command {
     fn execute(self, client: &Client) -> io::Result<Option<u64>> {
         match self {
-            Self::Create(path) => Ok(Some(client.create(&path)?.id)),
+            Self::Create(path, Kind::Agent) => Ok(Some(client.create_agent(&path)?.id)),
+            Self::Create(path, Kind::Terminal) => Ok(Some(client.create(&path)?.id)),
             Self::Reopen(id) => Ok(Some(client.reopen(id)?.id)),
             Self::Organize(change) => {
                 client.organize(change)?;
@@ -43,6 +44,7 @@ pub struct Desktop {
     menu: Option<menus::Menu>,
     rename: Option<(u64, Entity<component::input::InputState>)>,
     settings: gsp_core::Settings,
+    has_agent: bool,
     shells: Vec<PathBuf>,
     preferences: Client,
     save_error: bool,
@@ -69,6 +71,8 @@ impl Desktop {
         let (commands, rx) = mpsc::channel();
         let mut desktop = Self {
             settings,
+            has_agent: std::env::var_os("GSP_SMOKE").is_some()
+                || gsp_agents::DEFAULT.launcher().is_ok(),
             shells,
             preferences: client.clone(),
             save_error: false,
@@ -97,7 +101,7 @@ impl Desktop {
                     .spawn(async move {
                         let command = rx.recv_timeout(Duration::from_millis(500)).ok();
                         let starting =
-                            matches!(command, Some(Command::Create(_) | Command::Reopen(_)));
+                            matches!(command, Some(Command::Create(..) | Command::Reopen(_)));
                         let result = command
                             .map_or(Ok(None), |cmd| cmd.execute(&client))
                             .and_then(|select| Ok((client.sidebar()?, select)));
@@ -139,12 +143,18 @@ impl Desktop {
             return;
         }
         let old = &self.sidebar.rows[self.selected];
-        let id = select.unwrap_or(old.session.id);
-        let Some(index) = sidebar.rows.iter().position(|row| row.session.id == id) else {
-            return;
-        };
-        let next = &sidebar.rows[index];
-        let switch = old.session != next.session || old.live != next.live;
+        let rows = &sidebar.rows;
+        // Follow the terminal across conversation switches, even if its provisional row vanished.
+        let index = select
+            .and_then(|id| rows.iter().position(|r| r.session.id == id))
+            .or_else(|| {
+                rows.iter()
+                    .position(|r| old.live && r.session.terminal == old.session.terminal)
+            })
+            .or_else(|| rows.iter().position(|r| r.session.id == old.session.id))
+            .unwrap_or(0);
+        let next = &rows[index];
+        let switch = old.session.terminal != next.session.terminal || old.live != next.live;
         let moved = self.selected != index || old.group() != next.group();
         self.items = projects::items(&sidebar);
         self.sidebar = sidebar;
@@ -169,14 +179,17 @@ impl Desktop {
                 socket: self.socket.clone(),
             };
             let pane = cx.new(|cx| Pane::new(shell, self.width(), &self.settings, window, cx));
-            let id = row.session.id;
             cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
+                let id = this.sidebar.rows[this.selected].session.id;
                 let _ = this.commands.send(Command::Activity(id));
             })
             .detach();
             Some(pane)
         } else {
             self.focus.focus(window, cx);
+            if row.session.terminal.is_empty() {
+                self.start(Command::Reopen(row.session.id), cx);
+            }
             None
         };
         cx.notify();
@@ -216,8 +229,27 @@ impl Desktop {
             .workspace
     }
 
-    fn new_terminal(&mut self, cx: &mut Context<Self>) {
-        self.start(Command::Create(self.last_workspace().to_owned()), cx);
+    pub fn ended(&self) -> &'static str {
+        if self.sidebar.rows[self.selected].session.agent.is_some() {
+            "Session ended. Press Enter to resume."
+        } else {
+            "Shell closed. Press Enter to open a new one."
+        }
+    }
+
+    fn new_button(&self) -> Kind {
+        if self.has_agent {
+            self.settings.new_button
+        } else {
+            Kind::Terminal
+        }
+    }
+
+    fn new_session(&mut self, cx: &mut Context<Self>) {
+        self.start(
+            Command::Create(self.last_workspace().to_owned(), self.new_button()),
+            cx,
+        );
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -234,7 +266,7 @@ impl Desktop {
         };
         if primary && !mods.alt {
             match key.key.to_ascii_lowercase().as_str() {
-                "n" if mods.shift => self.new_terminal(cx),
+                "n" if mods.shift => self.new_session(cx),
                 "b" if mods.shift => self.toggle(cx),
                 "tab" => {
                     let count = self.sidebar.rows.len();

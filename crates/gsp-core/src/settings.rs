@@ -1,6 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NewButton {
+    Agent,
+    Terminal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Theme {
     Dark,
     Light,
@@ -20,6 +26,7 @@ pub struct Settings {
     pub font_size: u8,
     pub scheme: Scheme,
     pub theme: Theme,
+    pub new_button: NewButton,
 }
 
 impl Settings {
@@ -40,6 +47,7 @@ impl Default for Settings {
             font_size: 13,
             scheme: Scheme::FollowTheme,
             theme: Theme::Dark,
+            new_button: NewButton::Agent,
         }
     }
 }

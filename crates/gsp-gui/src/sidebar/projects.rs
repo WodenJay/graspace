@@ -158,7 +158,11 @@ impl Desktop {
             .gap(px(10.))
             .rounded(px(9.))
             .child(icon(
-                "terminal",
+                if row.session.agent.is_some() {
+                    "agent"
+                } else {
+                    "terminal"
+                },
                 if selected {
                     colors.secondary
                 } else {

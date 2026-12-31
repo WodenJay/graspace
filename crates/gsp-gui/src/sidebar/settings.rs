@@ -1,4 +1,4 @@
-use super::Desktop;
+use super::{Desktop, Kind};
 use gpui_kit::{
     component::{
         Icon, WindowExt,
@@ -204,14 +204,20 @@ impl Desktop {
                         .child(row(
                             "New button opens",
                             group()
-                                .child(
-                                    div()
-                                        .px(px(13.))
-                                        .py(px(4.))
-                                        .rounded(px(7.))
-                                        .bg(rgba(selected))
-                                        .child("Terminal"),
-                                )
+                                .when(this.has_agent, |group| {
+                                    group.child(choice(
+                                        "prefer-agent",
+                                        gsp_agents::DEFAULT.name(),
+                                        this.new_button() == Kind::Agent,
+                                        |s| s.new_button = Kind::Agent,
+                                    ))
+                                })
+                                .child(choice(
+                                    "prefer-terminal",
+                                    "Terminal",
+                                    this.new_button() == Kind::Terminal,
+                                    |s| s.new_button = Kind::Terminal,
+                                ))
                                 .into_any_element(),
                         ))
                         .child(row("Shell", shell.into_any_element()))

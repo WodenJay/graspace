@@ -12,6 +12,19 @@ use gpui_kit::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+struct Assets;
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path == "icons/agent.svg" {
+            return Ok(Some(gsp_agents::DEFAULT.logo().into()));
+        }
+        gpui_kit::assets::AllAssets.load(path)
+    }
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        gpui_kit::assets::AllAssets.list(path)
+    }
+}
+
 pub fn run() -> anyhow::Result<()> {
     let hidden = std::env::var_os("GSP_SMOKE").is_some();
     anyhow::ensure!(
@@ -29,70 +42,68 @@ pub fn run() -> anyhow::Result<()> {
     let shells = client.shells()?;
     let failure = Rc::new(RefCell::new(None));
     let result = failure.clone();
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            sidebar::set_theme(settings.theme, cx);
-            input::init(cx);
-            cx.spawn(async move |cx| {
-                while !lease.closing() {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(500))
-                        .await;
-                }
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-            if let Err(e) = render::fonts(cx) {
-                *failure.borrow_mut() = Some(e);
-                cx.quit();
-                return;
+    gpui_kit::application().with_assets(Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        sidebar::set_theme(settings.theme, cx);
+        input::init(cx);
+        cx.spawn(async move |cx| {
+            while !lease.closing() {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
             }
-            let options = WindowOptions {
-                show: !hidden,
-                focus: !hidden,
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Graspace".into()),
-                    ..Default::default()
-                }),
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1280.), px(800.)),
-                    cx,
-                ))),
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        if let Err(e) = render::fonts(cx) {
+            *failure.borrow_mut() = Some(e);
+            cx.quit();
+            return;
+        }
+        let options = WindowOptions {
+            show: !hidden,
+            focus: !hidden,
+            titlebar: Some(TitlebarOptions {
+                title: Some("Graspace".into()),
                 ..Default::default()
-            };
-            let open = gpui_kit::open_window(options, cx, move |window, cx| {
-                #[cfg(all(windows, debug_assertions, feature = "ui-smoke"))]
-                if hidden {
-                    smoke::initialize_size(window, cx);
-                }
-                cx.new(|cx| sidebar::Desktop::new(client, rows, settings, shells, window, cx))
-            });
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            cx.spawn(async move |cx| {
-                let outcome = async {
-                    let (_handle, _pane) = open.await?;
-                    #[cfg(all(debug_assertions, feature = "ui-smoke"))]
-                    if let Some(steps) = steps {
-                        smoke::drive(steps, _handle, _pane, cx).await?;
-                    }
-                    anyhow::Ok(())
-                }
-                .await;
-                if let Err(e) = outcome {
-                    *failure.borrow_mut() = Some(e);
-                    cx.update(|cx| cx.quit());
-                }
-            })
-            .detach();
+            }),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1280.), px(800.)),
+                cx,
+            ))),
+            ..Default::default()
+        };
+        let open = gpui_kit::open_window(options, cx, move |window, cx| {
+            #[cfg(all(windows, debug_assertions, feature = "ui-smoke"))]
+            if hidden {
+                smoke::initialize_size(window, cx);
+            }
+            cx.new(|cx| sidebar::Desktop::new(client, rows, settings, shells, window, cx))
         });
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            let outcome = async {
+                let (_handle, _pane) = open.await?;
+                #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+                if let Some(steps) = steps {
+                    smoke::drive(steps, _handle, _pane, cx).await?;
+                }
+                anyhow::Ok(())
+            }
+            .await;
+            if let Err(e) = outcome {
+                *failure.borrow_mut() = Some(e);
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    });
     match result.take() {
         Some(e) => Err(e),
         None => Ok(()),

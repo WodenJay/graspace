@@ -2,7 +2,7 @@ mod projects;
 mod settings;
 pub use projects::*;
 use serde::{Deserialize, Serialize};
-pub use settings::{Scheme, Settings, Theme};
+pub use settings::{NewButton, Scheme, Settings, Theme};
 use std::path::PathBuf;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
@@ -10,6 +10,7 @@ pub struct Session {
     pub id: u64,
     pub workspace: PathBuf,
     pub terminal: String,
+    pub agent: Option<Agent>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
@@ -20,9 +21,36 @@ pub struct SessionRow {
     pub label: Label,
 }
 
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Default)]
+pub struct Agent {
+    pub title: Option<String>,
+    pub launch: Launch,
+    pub duplicate: Option<u64>,
+    pub conversation: Option<String>,
+    pub restricted: bool,
+    pub reporter: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy, Default)]
+pub enum Launch {
+    #[default]
+    Direct,
+    InShell,
+    Returned,
+}
+
 impl SessionRow {
+    pub fn jump_to(&self) -> Option<u64> {
+        self.session.agent.as_ref()?.duplicate.filter(|_| self.live)
+    }
     pub fn title(&self) -> std::borrow::Cow<'_, str> {
-        if let Some(name) = self.label.name.as_ref().or(self.command.as_ref()) {
+        if let Some(name) = &self.label.name {
+            return name.as_str().into();
+        }
+        if let Some(agent) = &self.session.agent {
+            return agent.title.as_deref().unwrap_or("New session").into();
+        }
+        if let Some(name) = &self.command {
             return name.as_str().into();
         }
         let path = &self.session.workspace;
@@ -45,6 +73,7 @@ pub enum Request {
     Settings,
     SetSettings(Settings),
     Shells,
+    CreateAgent(PathBuf),
     Organize(Organize),
 }
 

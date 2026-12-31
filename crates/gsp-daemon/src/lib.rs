@@ -1,4 +1,5 @@
 mod backend;
+mod conversations;
 mod settings;
 pub mod upgrade;
 use backend::Backend;
@@ -59,6 +60,12 @@ impl Client {
     }
     pub fn create(&self, workspace: &Path) -> io::Result<Session> {
         match self.request(Request::Create(workspace.to_owned()))? {
+            Reply::Created(row) => Ok(row),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn create_agent(&self, workspace: &Path) -> io::Result<Session> {
+        match self.request(Request::CreateAgent(workspace.to_owned()))? {
             Reply::Created(row) => Ok(row),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
@@ -134,16 +141,32 @@ pub fn run(home: &Path) -> io::Result<()> {
         .name(address.as_path().to_fs_name::<GenericFilePath>()?)
         .create_sync()?;
     let records = home.join("sessions");
+    let mut organization = Organization::default();
     let mut sessions: Vec<Session> = match fs::read(&records) {
-        Ok(bytes) => postcard::from_bytes(&bytes).map_err(io::Error::other)?,
+        Ok(bytes) if bytes.starts_with(b"GSP2") => {
+            let (rows, labels) = postcard::from_bytes(&bytes[4..]).map_err(io::Error::other)?;
+            organization = labels;
+            rows
+        }
+        Ok(bytes) => match bytes.strip_prefix(b"GSP1") {
+            Some(data) => postcard::from_bytes(data).map_err(io::Error::other)?,
+            None => postcard::from_bytes::<Vec<(u64, PathBuf, String)>>(&bytes)
+                .map_err(io::Error::other)?
+                .into_iter()
+                .map(|(id, workspace, terminal)| Session {
+                    id,
+                    workspace,
+                    terminal,
+                    agent: None,
+                })
+                .collect(),
+        },
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e),
     };
-    let projects = home.join("projects");
-    let mut organization: Organization = match fs::read(&projects) {
-        Ok(bytes) => postcard::from_bytes(&bytes).map_err(io::Error::other)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Organization::default(),
-        Err(e) => return Err(e),
+    let persist = |rows: &[Session], labels: &Organization| {
+        let bytes = postcard::to_stdvec(&(rows, labels)).map_err(io::Error::other)?;
+        save(&records, [b"GSP2".as_slice(), &bytes].concat())
     };
     let mut settings = settings::load(home)?;
     let mut backend = Backend::start(home)?;
@@ -164,16 +187,28 @@ pub fn run(home: &Path) -> io::Result<()> {
             });
         }
     });
-    for (mut stream, request) in rx {
+    let mut observers = conversations::Observers::default();
+    if !sessions.is_empty() {
+        let live = Connection::connect(&backend.socket)?.live_terminals()?;
+        for session in &sessions {
+            if live.contains_key(&session.terminal) {
+                observers.attach(&backend.socket, &session.terminal)?;
+            }
+        }
+    }
+    loop {
+        observers.drain(&backend.socket, &mut sessions, &mut organization, &persist)?;
+        let (mut stream, request) = match rx.recv_timeout(std::time::Duration::from_millis(20)) {
+            Ok(item) => item,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         let result: io::Result<Reply> = (|| match request {
             Request::Sessions => Ok(Reply::Sessions(sessions.iter().rev().cloned().collect())),
             Request::Organize(change) => {
                 let mut next = organization.clone();
                 next.apply(change, &sessions).map_err(io::Error::other)?;
-                save(
-                    &projects,
-                    postcard::to_stdvec(&next).map_err(io::Error::other)?,
-                )?;
+                persist(&sessions, &next)?;
                 organization = next;
                 Ok(Reply::Updated)
             }
@@ -194,8 +229,8 @@ pub fn run(home: &Path) -> io::Result<()> {
                         SessionRow {
                             session: session.clone(),
                             live: command.is_some(),
-                            command: command.flatten(),
                             label: organization.label(session.id),
+                            command: command.and_then(|t| t.command),
                         }
                     })
                     .collect();
@@ -213,12 +248,19 @@ pub fn run(home: &Path) -> io::Result<()> {
                 {
                     return Err(io::ErrorKind::AlreadyExists.into());
                 }
-                session.terminal = backend.create(&session.workspace, settings.shell.as_deref())?;
-                let reply = Reply::Created(session.clone());
-                save(
-                    &records,
-                    postcard::to_stdvec(&next).map_err(io::Error::other)?,
+                session.terminal = backend.create(
+                    &session.workspace,
+                    session.agent.as_ref(),
+                    settings.shell.as_deref(),
                 )?;
+                if let Some(agent) = &mut session.agent {
+                    agent.launch = gsp_core::Launch::Direct;
+                    agent.reporter = None;
+                    agent.duplicate = None;
+                }
+                observers.attach(&backend.socket, &session.terminal)?;
+                let reply = Reply::Created(session.clone());
+                persist(&next, &organization)?;
                 sessions = next;
                 Ok(reply)
             }
@@ -230,24 +272,24 @@ pub fn run(home: &Path) -> io::Result<()> {
                 if index + 1 != sessions.len() {
                     let mut next = sessions.clone();
                     next[index..].rotate_left(1);
-                    save(
-                        &records,
-                        postcard::to_stdvec(&next).map_err(io::Error::other)?,
-                    )?;
+                    persist(&next, &organization)?;
                     sessions = next;
                 }
                 Ok(Reply::Updated)
             }
-            Request::Create(workspace) => {
-                let terminal = backend.create(&workspace, settings.shell.as_deref())?;
+            Request::Create(ref workspace) | Request::CreateAgent(ref workspace) => {
+                let agent = matches!(request, Request::CreateAgent(_)).then(Default::default);
+                let terminal =
+                    backend.create(workspace, agent.as_ref(), settings.shell.as_deref())?;
+                observers.attach(&backend.socket, &terminal)?;
                 let session = Session {
-                    id: sessions.len() as u64 + 1,
-                    workspace,
+                    id: conversations::next_id(&sessions),
+                    workspace: workspace.clone(),
                     terminal,
+                    agent,
                 };
                 sessions.push(session.clone());
-                let bytes = postcard::to_stdvec(&sessions).map_err(io::Error::other)?;
-                if let Err(e) = save(&records, bytes) {
+                if let Err(e) = persist(&sessions, &organization) {
                     sessions.pop();
                     return Err(e);
                 }
