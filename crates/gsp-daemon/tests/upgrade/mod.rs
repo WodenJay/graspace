@@ -163,6 +163,10 @@ pub fn rollback(fault: &str) -> io::Result<()> {
     assert_eq!(after.rows[0].label, before.rows[0].label);
     let failure = gsp_daemon::upgrade::failure(home)?.unwrap();
     assert_eq!(failure.version, gsp_core::VERSION);
+    assert_eq!(
+        restored.updates()?.install_failed.as_deref(),
+        Some(gsp_core::VERSION)
+    );
     assert!(!failure.reason.is_empty());
     assert!(super::upgrade_command(home, &stub)?.status()?.success());
     assert!(gsp_daemon::upgrade::failure(home)?.is_none());
@@ -175,6 +179,17 @@ fn cold_start(home: &Path, executable: &Path, old: &Path) -> io::Result<()> {
     wait_removed(old)?;
     client.quit_all()?;
     assert!(restarted.0.wait()?.success());
+    Ok(())
+}
+
+fn wait_for(mut ready: impl FnMut() -> io::Result<bool>) -> io::Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(330);
+    while !ready()? {
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::other("app upgrade timed out"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     Ok(())
 }
 
@@ -201,7 +216,21 @@ pub fn run(installer: &Path) -> io::Result<()> {
         assert!(Path::new(&old).is_file());
         return cold_start(home.path(), Path::new(&expected), old_release);
     }
-    daemon = Daemon(command(Path::new(&old), home.path()).spawn()?);
+    let mut launch = command(Path::new(&old), home.path());
+    let server = if case.starts_with("app-") {
+        let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+        server.set_nonblocking(true)?;
+        launch
+            .env("GSP_TEST_RELEASE_ADDR", server.local_addr()?.to_string())
+            .env("GSP_TEST_APP_INSTALL", "1");
+        // Keep the replacement and rollback daemons offline.
+        fs::write(home.path().join("automatic-updates"), [0])?;
+        Some(server)
+    } else {
+        None
+    };
+    let case = case.strip_prefix("app-").unwrap_or(&case);
+    daemon = Daemon(launch.spawn()?);
     let client = connect(home.path())?;
     let mut settings = client.settings()?;
     settings.notifications = false;
@@ -227,12 +256,52 @@ pub fn run(installer: &Path) -> io::Result<()> {
         fs::write(idle.join(".graspace-installed"), "Graspace 0.0.0-0.1\n")?;
     }
 
-    let status = setup.status()?;
-    assert_eq!(
-        status.success(),
-        !rollback,
-        "unexpected setup result: {status}"
-    );
+    if let Some(server) = server {
+        let download = || -> io::Result<String> {
+            client.check_for_updates()?;
+            let version = super::updates::serve_package(&server, installer)?;
+            wait_for(|| Ok(client.updates()?.ready.as_ref() == Some(&version)))?;
+            Ok(version)
+        };
+        assert!(client.updates()?.can_install);
+        let version = download()?;
+        assert!(client.install_update("99.0.0").is_err());
+        if case == "same" {
+            let file = home
+                .path()
+                .join("updates")
+                .join(installer.file_name().unwrap());
+            fs::write(file, b"corrupt")?;
+            client.install_update(&version)?;
+            wait_for(|| Ok(client.updates()?.ready.is_none()))?;
+            assert_eq!(client.updates()?.install_failed.as_ref(), Some(&version));
+            assert_eq!(download()?, version);
+        }
+        assert!(daemon.0.try_wait()?.is_none());
+        assert_eq!(
+            client.install_update(&version)?.status,
+            gsp_core::UpdateStatus::Installing
+        );
+        let result = home.path().join("installer-exit");
+        wait_for(|| result.try_exists())?;
+        assert_eq!(
+            fs::read_to_string(result)?,
+            if rollback { "1" } else { "0" }
+        );
+        assert!(daemon.0.try_wait()?.is_some_and(|exit| exit.success()));
+        if rollback {
+            let state = connect(home.path())?.updates()?;
+            assert_eq!(state.ready.as_ref(), Some(&version));
+            assert!(state.can_install);
+        }
+    } else {
+        let status = setup.status()?;
+        assert_eq!(
+            status.success(),
+            !rollback,
+            "unexpected setup result: {status}"
+        );
+    }
     assert!(
         daemon.0.try_wait()?.is_some_and(|s| s.success()),
         "old daemon still running or failed"
@@ -253,9 +322,12 @@ pub fn run(installer: &Path) -> io::Result<()> {
         assert!(home.path().join("adopted-core").exists());
         assert_eq!(core.identity()?.1, "0.1.22");
         let failure = gsp_daemon::upgrade::failure(home.path())?.unwrap();
-        assert_eq!(failure.version, "0.0.0-1");
+        assert_eq!(failure.version, "0.0.0");
+        assert_eq!(next.updates()?.install_failed.as_deref(), Some("0.0.0"));
         assert!(!failure.reason.is_empty());
     } else {
+        assert!(next.updates()?.ready.is_none());
+        assert!(next.updates()?.install_failed.is_none());
         let pid = core.pid()?;
         if case == "same" {
             wait_removed(&idle)?;

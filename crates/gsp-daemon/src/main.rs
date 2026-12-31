@@ -6,6 +6,9 @@ fn main() -> io::Result<()> {
     let home = env::var_os("GSP_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::home_dir().expect("user home").join(".graspace"));
+    if env::args_os().nth(1).as_deref() == Some("--install-update".as_ref()) {
+        return gsp_daemon::install_update(&home);
+    }
     if env::args_os().nth(1).as_deref() == Some("--upgrade".as_ref()) {
         let previous = env::args_os().nth(2).map(PathBuf::from);
         return gsp_daemon::upgrade::apply(&home, previous.as_deref());

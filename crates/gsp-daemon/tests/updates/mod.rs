@@ -5,6 +5,7 @@ use std::{
     env, fs,
     io::{self, BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
+    path::Path,
     thread,
     time::Duration,
 };
@@ -98,6 +99,8 @@ pub fn run() -> io::Result<()> {
     ));
     stream.write_all(b"bc")?;
     assert_eq!(result(&client)?, UpdateStatus::Ready);
+    assert!(!client.updates()?.can_install);
+    assert!(client.install_update("9.0.0").is_err());
     assert_eq!(client.updates()?.ready.as_deref(), Some("9.0.0"));
     client.quit_all()?;
     assert!(daemon.0.wait()?.success());
@@ -193,6 +196,37 @@ fn package(version: &str) -> String {
     #[cfg(target_os = "linux")]
     let suffix = "linux-x64.tar.gz";
     format!("Graspace-v{version}-{suffix}")
+}
+
+pub(super) fn serve_package(server: &TcpListener, path: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let version = name
+        .strip_prefix("Graspace-v")
+        .unwrap()
+        .split('-')
+        .next()
+        .unwrap();
+    assert_eq!(name, package(version));
+    let mut file = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let size = io::copy(&mut file, &mut hash)?;
+    let body = serde_json::json!({
+        "tag_name": format!("v{version}"), "draft": false, "prerelease": false,
+        "assets": [{"name": name, "size": size, "digest": format!("sha256:{:x}", hash.finalize())}]
+    });
+    respond(accept(server)?, 200, &body.to_string())?;
+    let mut stream = request(
+        server,
+        &format!("/WodenJay/graspace/releases/download/v{version}/{name}"),
+    )?;
+    stream.set_write_timeout(Some(Duration::from_secs(60)))?;
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+    )?;
+    io::copy(&mut fs::File::open(path)?, &mut stream)?;
+    Ok(version.into())
 }
 
 fn release(server: &TcpListener, version: &str, digest: Option<&str>) -> io::Result<()> {

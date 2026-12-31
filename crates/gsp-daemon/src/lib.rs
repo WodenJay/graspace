@@ -3,6 +3,7 @@ mod cleanup;
 mod conversations;
 mod settings;
 mod updates;
+pub use updates::install_update;
 pub mod upgrade;
 use backend::Backend;
 use gsp_core::{Organization, Organize, Reply, Request, Response, Session, SessionRow, Sidebar};
@@ -344,6 +345,10 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
             Request::Shells => Ok(Reply::Shells(settings::shells())),
             Request::Settings => Ok(Reply::Settings(settings.clone())),
             Request::Updates => Ok(Reply::Updates(updates.state.clone())),
+            Request::InstallUpdate(version) => {
+                updates.install(&version)?;
+                Ok(Reply::Updates(updates.state.clone()))
+            }
             Request::CheckForUpdates => {
                 updates.check();
                 Ok(Reply::Updates(updates.state.clone()))

@@ -516,10 +516,16 @@ impl Desktop {
             })
         };
         let status = self.updates.as_ref().map(|state| &state.status);
-        let ready = self
-            .ready_version()
-            .map(|version| format!("Version {version} is ready"));
+        let state = self.updates.as_ref();
+        let version = state.and_then(|state| state.ready.as_deref());
+        let ready = version.map(|version| format!("Version {version} is ready"));
+        let can_install = state.is_some_and(|state| state.can_install);
+        let installing = matches!(status, Some(UpdateStatus::Installing));
+        let failed = state
+            .and_then(|state| state.install_failed.as_deref())
+            .filter(|failed| !installing && version.is_none_or(|ready| ready == *failed));
         let (title, reason) = match status {
+            Some(UpdateStatus::Installing) => ("Installing update".into(), None),
             Some(UpdateStatus::Unchecked) => ("Not checked yet".into(), None),
             Some(UpdateStatus::Current) => ("Graspace is up to date".into(), None),
             Some(UpdateStatus::Checking) => ("Checking for updates".into(), None),
@@ -538,16 +544,28 @@ impl Desktop {
                 Some("Couldn't reach Graspace.".into()),
             ),
         };
-        let message = div().child(title).when_some(reason.clone(), |el, reason| {
-            el.child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(rgb(colors.muted))
-                    .child(reason),
-            )
-        });
+        let detail = |text: String| {
+            div()
+                .text_size(px(12.5))
+                .text_color(rgb(colors.muted))
+                .child(text)
+        };
+        let message = div()
+            .when_some(failed, |el, version| {
+                el.child(format!("Couldn't install {version}"))
+                    .child(detail(format!("You're still on version {VERSION}")))
+            })
+            .when(
+                failed.is_none()
+                    || !matches!(
+                        status,
+                        Some(UpdateStatus::Ready | UpdateStatus::Unchecked | UpdateStatus::Current)
+                    ),
+                |el| el.child(title).children(reason.clone().map(detail)),
+            );
+        let retry_check = reason.is_some() || (failed.is_some() && version.is_none());
         let check = Button::new("check-updates")
-            .label(if reason.is_some() {
+            .label(if retry_check {
                 "Try again"
             } else {
                 "Check for updates"
@@ -564,12 +582,45 @@ impl Desktop {
             .flex()
             .flex_wrap()
             .gap_2()
-            .child(check)
-            .when_some(self.ready_version(), |el, version| {
-                el.child(release("download", "Download", version.to_owned()))
+            .when(
+                !installing && (version.is_none() || failed.is_none()),
+                |el| el.child(check),
+            )
+            .when_some(version, |el, version| {
+                if !can_install {
+                    return el.child(release(
+                        "download",
+                        if failed.is_some() {
+                            "Try again"
+                        } else {
+                            "Download"
+                        },
+                        version.to_owned(),
+                    ));
+                }
+                let version = version.to_owned();
+                el.child(
+                    Button::new("install-update")
+                        .label(if failed.is_some() {
+                            "Try again"
+                        } else {
+                            "Restart to Update"
+                        })
+                        .disabled(installing)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.show_updates(this.preferences.install_update(&version).ok(), cx);
+                        })),
+                )
             });
-        let message = message.when(!matches!(status, Some(UpdateStatus::Ready)), |el| {
-            el.children(ready.map(|label| div().mt_1().child(label)))
+        let message = message.when(!installing && failed.is_none() && ready.is_some(), |el| {
+            el.when(!matches!(status, Some(UpdateStatus::Ready)), |el| {
+                el.children(ready.map(|label| div().mt_1().child(label)))
+            })
+            .when(can_install, |el| {
+                el.child(detail(
+                    "Your sessions keep running while Graspace restarts".into(),
+                ))
+            })
         });
         let automatic = component::switch::Switch::new("automatic-updates")
             .accessibility_label("Automatic updates")

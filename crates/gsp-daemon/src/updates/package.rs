@@ -31,6 +31,13 @@ impl Package {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
             .filter(|package| package.verified(dir));
+        // A candidate daemon must not discard the old daemon's retry before
+        // the installer commits the handoff (including a successful window start).
+        if let Ok(lock) = fs::File::open(dir.join("install.lock"))
+            && lock.try_lock_shared().is_err()
+        {
+            return ready;
+        }
         let keep = ready.as_ref().map(|package| package.path(dir));
         // A crash may leave a partial file or both sides of a replacement.
         if let Ok(entries) = fs::read_dir(dir) {

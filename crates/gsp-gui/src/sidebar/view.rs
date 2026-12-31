@@ -161,7 +161,11 @@ pub(super) fn section(label: &'static str, colors: Colors) -> Div {
 
 impl Desktop {
     pub(super) fn ready_version(&self) -> Option<&str> {
-        self.updates.as_ref()?.ready.as_deref()
+        let state = self.updates.as_ref()?;
+        state.ready.as_deref().filter(|version| {
+            state.install_failed.as_deref() != Some(*version)
+                && state.status != gsp_core::UpdateStatus::Installing
+        })
     }
 
     pub(super) fn update_dot(&self) -> Div {

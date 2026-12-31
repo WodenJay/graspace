@@ -99,6 +99,13 @@ pub fn failure(home: &Path) -> io::Result<Option<Failure>> {
     Ok(Some(Failure { version, reason }))
 }
 
+pub(super) fn record_failure(home: &Path, version: &str, reason: &str) -> io::Result<()> {
+    super::save(
+        &home.join("install-failure"),
+        postcard::to_stdvec(&(version, reason)).map_err(io::Error::other)?,
+    )
+}
+
 struct Backup {
     path: PathBuf,
     bytes: Option<Vec<u8>>,
@@ -215,11 +222,7 @@ pub fn apply(home: &Path, previous: Option<&Path>) -> io::Result<()> {
         Ok(())
     })();
     if let Err(error) = &result {
-        let record = super::save(
-            &failure,
-            postcard::to_stdvec(&(gsp_core::VERSION, error.to_string()))
-                .map_err(io::Error::other)?,
-        );
+        let record = record_failure(home, gsp_core::VERSION, &error.to_string());
         super::Backend::recover(home, previous)?;
         start(home, previous, reopen)?;
         record?;

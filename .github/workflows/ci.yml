@@ -5,6 +5,8 @@ permissions:
 
 jobs:
   workspace:
+    outputs:
+      package-tag: ${{ steps.package.outputs.tag }}
     env:
       # The matrix builds GPUI for build, Clippy and tests on the same runner.
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -36,28 +38,29 @@ jobs:
           $env:GSP_TEST_HERDR = (Resolve-Path "target/debug/herdr/herdr-core$suffix").Path
           cargo test --locked --workspace
       - name: Build and check the package
+        id: package
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'gsp-core').version
+          $tag = "v$version"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $tag = $env:GITHUB_REF_NAME
-            $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
-            $version = ($metadata.packages | Where-Object name -eq 'gsp-core').version
-            if ($tag -cne "v$version") { throw "Tag $tag does not match app version $version" }
+            if ($env:GITHUB_REF_NAME -cne $tag) { throw "Tag $env:GITHUB_REF_NAME does not match app version $version" }
             $buildProfile = 'release'
             cargo build --locked --workspace --release
             ./scripts/bundle-herdr.ps1 release
           } else {
             # Exercise packaging with the binaries already built for tests.
-            $tag = 'v0.0.0'
             $buildProfile = 'debug'
           }
           $target = (rustc -vV | Select-String '^host: (.+)$').Matches.Groups[1].Value
           cargo metadata --locked --filter-platform $target --format-version 1 > target/deps.json
           ./scripts/release/stage.ps1 $tag -Profile $buildProfile -OutputDir target/dist
-          ./scripts/release/upgrade-fixtures.ps1
+          ./scripts/release/upgrade-fixtures.ps1 $tag
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         with:
@@ -94,6 +97,7 @@ jobs:
       - name: Test installation without build dependencies
         env:
           INSTALL_RUNNER: ${{ runner.environment }}
+          PACKAGE_TAG: ${{ needs.workspace.outputs.package-tag }}
         shell: pwsh
         run: ./scripts/release/test-install.ps1
 

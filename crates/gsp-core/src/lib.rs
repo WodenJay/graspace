@@ -93,6 +93,8 @@ pub struct Updates {
     pub status: UpdateStatus,
     // A verified package remains usable while a newer one downloads.
     pub ready: Option<String>,
+    pub can_install: bool,
+    pub install_failed: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +106,7 @@ pub enum UpdateStatus {
     Failed(String),
     Downloading { version: String, percent: u8 },
     DownloadFailed { version: String, reason: String },
+    Installing,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -130,6 +133,7 @@ pub enum Request {
     Updates,
     SetAutomaticUpdates(bool),
     CheckForUpdates,
+    InstallUpdate(String),
 }
 
 #[derive(Serialize, Deserialize)]

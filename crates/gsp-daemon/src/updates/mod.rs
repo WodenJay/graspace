@@ -1,4 +1,6 @@
+mod install;
 mod package;
+pub use install::install_update;
 mod release;
 
 use super::Client;
@@ -29,6 +31,10 @@ impl Client {
         self.update_request(Request::SetAutomaticUpdates(enabled))
     }
 
+    pub fn install_update(&self, version: &str) -> io::Result<Updates> {
+        self.update_request(Request::InstallUpdate(version.into()))
+    }
+
     pub fn check_for_updates(&self) -> io::Result<Updates> {
         self.update_request(Request::CheckForUpdates)
     }
@@ -45,6 +51,7 @@ pub(super) struct Checker {
     source: Source,
     next: Option<Instant>,
     worker: Option<Worker>,
+    installer: Option<std::process::Child>,
 }
 
 struct Worker {
@@ -72,6 +79,11 @@ impl Checker {
         Self {
             state: Updates {
                 automatic,
+                can_install: install::enabled(source),
+                install_failed: crate::upgrade::failure(home)
+                    .ok()
+                    .flatten()
+                    .map(|f| f.version),
                 status: if package.is_some() {
                     UpdateStatus::Ready
                 } else {
@@ -84,6 +96,7 @@ impl Checker {
             source,
             next: scheduled.then(Instant::now),
             worker: None,
+            installer: None,
         }
     }
 
@@ -106,6 +119,13 @@ impl Checker {
     }
 
     pub fn tick(&mut self) {
+        if let Some(child) = &mut self.installer {
+            if matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            // A successful handoff stops this daemon before setup exits.
+            self.install_failed();
+        }
         if let Some(worker) = &mut self.worker {
             if !worker.task.is_finished() {
                 if worker.progress.has_changed().unwrap_or(false) {
@@ -145,12 +165,46 @@ impl Checker {
         }
     }
 
+    fn install_failed(&mut self) {
+        self.installer = None;
+        let version = self.state.ready.take().unwrap();
+        if self.state.install_failed.as_ref() != Some(&version) {
+            self.state.install_failed = Some(version.clone());
+            let home = self.dir.parent().unwrap();
+            let _ = crate::upgrade::record_failure(home, &version, "Could not start the update");
+        }
+        if self.package.as_ref().unwrap().verified(&self.dir) {
+            self.state.ready = Some(version);
+        } else {
+            self.package = None;
+        }
+        self.state.status = self.idle(UpdateStatus::Unchecked);
+    }
+
+    pub fn install(&mut self, version: &str) -> io::Result<()> {
+        if !self.state.can_install
+            || self.installer.is_some()
+            || self.state.ready.as_deref() != Some(version)
+        {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.worker = None;
+        match install::launch(self.package.as_ref().unwrap()) {
+            Ok(child) => {
+                self.installer = Some(child);
+                self.state.status = UpdateStatus::Installing;
+            }
+            Err(_) => self.install_failed(),
+        }
+        Ok(())
+    }
+
     pub fn check(&mut self) {
         self.start(false);
     }
 
     fn start(&mut self, automatic: bool) {
-        if self.worker.is_some() {
+        if self.worker.is_some() || self.installer.is_some() {
             return;
         }
         self.state.status = UpdateStatus::Checking;

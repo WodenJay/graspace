@@ -1,4 +1,5 @@
 #Requires -Version 7
+param([Parameter(Mandatory)][string]$Tag)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $null = New-Item -ItemType Directory target/upgrade, target/fixture
@@ -9,12 +10,13 @@ $probe = cargo test --locked -p gsp-daemon --test background --no-run --message-
     Where-Object { $_.target.name -eq 'background' -and $_.executable }
 Copy-Item $probe.executable "target/upgrade/background$suffix"
 
-# There is no previous published release. Build a prerelease below even the
-# main-branch package (v0.0.0), without editing the release sources or lockfile.
+# App cases must never present a prerelease as a stable download.
+$cases = @('same', 'failed', 'changed')
+if ($Tag.Contains('-')) { $cases = @('stable') + $cases }
 Copy-Item Cargo.toml, Cargo.lock, crates target/fixture -Recurse
 $manifest = 'target/fixture/Cargo.toml'
-foreach ($case in 'same', 'failed', 'changed') {
-    $version = $case -eq 'failed' ? '0.0.0-1' : '0.0.0-0'
+foreach ($case in $cases) {
+    $version = $case -in 'stable', 'failed' ? '0.0.0' : '0.0.0-0'
     (Get-Content $manifest) -replace '^version = ".*"$', "version = `"$version`"" | Set-Content $manifest
     $daemon = 'target/fixture/crates/gsp-daemon/src/lib.rs'
     if ($case -eq 'failed') {
@@ -31,7 +33,7 @@ foreach ($case in 'same', 'failed', 'changed') {
         Remove-Item -Recurse -Force target/fixture/herdr
         & "$PSScriptRoot/../bundle-herdr.ps1" fixture -Previous
         '0.1.22' | Set-Content target/fixture/crates/gsp-herdr-client/version.txt
-    } else {
+    } elseif (!(Test-Path target/fixture/herdr)) {
         Copy-Item target/debug/herdr target/fixture -Recurse
     }
     # Reuse the dependency build; only workspace crates change version.
