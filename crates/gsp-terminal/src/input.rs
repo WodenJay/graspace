@@ -1,5 +1,5 @@
 use crate::{Mode, Result, Screen};
-use libghostty_vt::key::{Action, Encoder, Event, Key, Mods};
+use libghostty_vt::key::{Action, Encoder, Event, Key, Mods, OptionAsAlt};
 
 #[derive(Default)]
 pub struct KeyPress {
@@ -87,6 +87,8 @@ impl Screen {
         let mut bytes = Vec::new();
         Encoder::new()?
             .set_options_from_terminal(&self.terminal)
+            // Loading terminal modes resets Option to text input on macOS.
+            .set_macos_option_as_alt(OptionAsAlt::True)
             .set_alt_esc_prefix(true)
             .encode_to_vec(&event, &mut bytes)?;
         Ok(bytes)
