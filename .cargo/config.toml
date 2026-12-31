@@ -1,3 +1,10 @@
+[profile.dev]
+debug = 0
+
+# MSVC still writes PDBs with debug = 0.
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = ["-Clink-arg=/DEBUG:NONE"]
+
 [env]
 # Ghostty's Zig build must not treat an enclosing Graspace tag as its own version.
 GIT_CEILING_DIRECTORIES = { value = "target", relative = true }
