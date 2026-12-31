@@ -78,6 +78,7 @@ enum Outcome {
     Select(u64),
     Confirm(Action),
     Activate(Activation),
+    Unsubscribed,
     Updated,
 }
 
@@ -303,9 +304,11 @@ impl Desktop {
                         );
                         let result = match command {
                             Some(cmd) => cmd.execute(&client, &mut viewing),
-                            None => client
-                                .take_activation()
-                                .map(|target| target.map_or(Outcome::Updated, Outcome::Activate)),
+                            None => client.take_activation().map(|target| match target {
+                                Some(action) => Outcome::Activate(action),
+                                None if viewing.is_none() => Outcome::Unsubscribed,
+                                None => Outcome::Updated,
+                            }),
                         }
                         .and_then(|select| Ok((client.sidebar()?, select)));
                         ((client, rx, viewing), result, starting)
@@ -353,6 +356,13 @@ impl Desktop {
                                             }
                                             Activation::Open => None,
                                         }
+                                    }
+                                    Outcome::Unsubscribed => {
+                                        // Retry only on idle polls, never on every frame or RPC error.
+                                        if this.sidebar.subscription_missing() {
+                                            cx.notify();
+                                        }
+                                        None
                                     }
                                     Outcome::Updated => None,
                                 };

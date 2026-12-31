@@ -106,6 +106,10 @@ impl Selection {
         }
     }
 
+    pub fn subscription_missing(&mut self) -> bool {
+        self.viewing.take().is_some()
+    }
+
     pub fn sync_viewing(&mut self, active: bool, send: impl FnOnce(Option<u64>)) {
         let next = self
             .current()
@@ -372,6 +376,18 @@ mod tests {
         assert_eq!(selection.visible_page(), Page::Overview(1));
         selection.sync_viewing(true, |id| seen.push(id));
         assert_eq!(seen, [Some(1), None]);
+    }
+
+    #[test]
+    fn an_idle_worker_without_a_subscription_can_retry_the_current_view() {
+        let mut selection = Selection::new(list(&[(1, "a")]), None);
+        let mut requests = vec![];
+        selection.sync_viewing(true, |id| requests.push(id));
+        // The worker drained its queue but the daemon rejected the first request.
+        if selection.subscription_missing() {
+            selection.sync_viewing(true, |id| requests.push(id));
+        }
+        assert_eq!(requests, [Some(1), Some(1)]);
     }
 
     #[test]
