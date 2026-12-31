@@ -17,28 +17,93 @@ pub struct Pane {
     pub frame: Arc<Frame>,
     pub focus: FocusHandle,
     pub error: Option<String>,
-    pub sidebar_width: f32,
+    grid: std::rc::Rc<std::cell::RefCell<TerminalGrid>>,
     pub(crate) tx: Sender<Input>,
     pub(super) reading: Reading,
     pub(super) metrics: Metrics,
     pub(super) family: SharedString,
     images: render::Textures,
-    last_metrics: Metrics,
     pub(crate) composition: input::Composition,
     pub(crate) pending_chars: usize,
-    grid: Grid,
     blink_on: bool,
 }
+#[::core::prelude::v1::test]
+fn drag_coalesces_terminal_resizes_and_delivers_the_last_grid() {
+    let now = Instant::now();
+    let metrics = Metrics {
+        width: 8.,
+        height: 20.,
+        font: 13.,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut grid = TerminalGrid::new((80, 24), metrics);
+    for ms in 0..100 {
+        grid.fit(
+            size(px(800. - ms as f32), px(501.)),
+            metrics,
+            now + Duration::from_millis(ms),
+            &tx,
+        );
+    }
+    let last = size(px(701.), px(501.));
+    for ms in [150, 220] {
+        assert!(!grid.fit(last, metrics, now + Duration::from_millis(ms), &tx));
+    }
+    let sizes: Vec<_> = rx
+        .try_iter()
+        .map(|event| match event {
+            Input::Resize(grid, _) => grid,
+            _ => unreachable!(),
+        })
+        .collect();
+    assert!(sizes.len() <= 3);
+    assert_eq!(sizes.last(), Some(&(87, 25)));
+}
+
 pub struct Submitted;
 impl EventEmitter<Submitted> for Pane {}
 
-fn grid(window: &Window, sidebar_width: f32, metrics: Metrics, live: bool) -> Grid {
-    let viewport = window.viewport_size();
-    let footer = if live { 0. } else { space::HEADER + space::LG };
+fn cells(area: Size<Pixels>, metrics: Metrics) -> Grid {
     (
-        ((f32::from(viewport.width) - sidebar_width - 48.) / metrics.width).max(1.) as u16,
-        ((f32::from(viewport.height) - 84. - footer) / metrics.height).max(1.) as u16,
+        (f32::from(area.width) / metrics.width).max(1.) as u16,
+        (f32::from(area.height) / metrics.height).max(1.) as u16,
     )
+}
+
+struct TerminalGrid {
+    sent: (Grid, Metrics),
+    next: Option<Instant>,
+}
+
+impl TerminalGrid {
+    fn new(grid: Grid, metrics: Metrics) -> Self {
+        Self {
+            sent: (grid, metrics),
+            next: None,
+        }
+    }
+
+    // Keep painting at display speed, but let the PTY reflow at most 20 times a second.
+    // A deferred frame measures again instead of replaying stale drag positions.
+    fn fit(
+        &mut self,
+        area: Size<Pixels>,
+        metrics: Metrics,
+        now: Instant,
+        tx: &Sender<Input>,
+    ) -> bool {
+        let grid = cells(area, metrics);
+        if self.sent == (grid, metrics) {
+            return false;
+        }
+        if self.next.is_some_and(|deadline| now < deadline) {
+            return true;
+        }
+        self.sent = (grid, metrics);
+        self.next = Some(now + Duration::from_millis(50));
+        let _ = tx.send(Input::Resize(grid, metrics));
+        false
+    }
 }
 impl Pane {
     pub fn apply_settings(
@@ -78,7 +143,15 @@ impl Pane {
         let family = settings.font.clone().into();
         let metrics = Metrics::new(&family, settings.font_size.into(), cx);
         let live = shell.live;
-        let grid = grid(window, sidebar_width, metrics, live);
+        // Attach before the first layout. The measured terminal surface takes over below.
+        let viewport = window.viewport_size();
+        let grid = cells(
+            size(
+                viewport.width - px(sidebar_width + 2. * space::XL),
+                viewport.height - px(space::HEADER + space::SM + space::XL),
+            ),
+            metrics,
+        );
         let (tx, latest, responses) = shell.start(grid, metrics);
         let _ = tx.send(Input::Theme(theme));
         let hidden = std::env::var_os("GSP_SMOKE").is_some();
@@ -130,15 +203,13 @@ impl Pane {
         .detach();
         Self {
             live,
-            sidebar_width,
             metrics,
             family,
-            last_metrics: metrics,
             images: Default::default(),
             reading: Reading::default(),
             focus,
             tx,
-            grid,
+            grid: std::rc::Rc::new(std::cell::RefCell::new(TerminalGrid::new(grid, metrics))),
             frame: Arc::new(Frame {
                 background: theme.palette().pane,
                 ..Default::default()
@@ -152,12 +223,9 @@ impl Pane {
 }
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let next = grid(window, self.sidebar_width, self.metrics, self.live);
-        if self.grid != next || self.last_metrics != self.metrics {
-            self.last_metrics = self.metrics;
-            self.grid = next;
-            let _ = self.tx.send(Input::Resize(next, self.metrics));
-        }
+        let grid = self.grid.clone();
+        let metrics = self.metrics;
+        let tx = self.tx.clone();
         let ui = component::Theme::global(cx);
         let (ink, muted, surface) = (ui.foreground, ui.muted_foreground, ui.popover);
         div()
@@ -190,8 +258,8 @@ impl Render for Pane {
                 el.child(
                     div()
                         .absolute()
-                        .top(px(-44.))
-                        .right(px(24.))
+                        .top(px(-space::HEADER + space::CONTROL_Y))
+                        .right(px(116.))
                         .max_w(relative(0.7))
                         .overflow_hidden()
                         .flex()
@@ -207,7 +275,24 @@ impl Render for Pane {
             })
             .child(
                 self.surface(cx)
+                    .id("terminal-surface")
+                    .test_support()
                     .relative()
+                    .child(
+                        canvas(
+                            move |bounds, window, _| {
+                                if grid
+                                    .borrow_mut()
+                                    .fit(bounds.size, metrics, Instant::now(), &tx)
+                                {
+                                    window.request_animation_frame();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
                     .child(render::terminal(
                         self.frame.clone(),
                         self.blink_on,

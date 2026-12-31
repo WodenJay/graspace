@@ -139,6 +139,16 @@ fn group(colors: Colors) -> Div {
         .p(px(space::HAIRLINE))
 }
 
+pub(super) fn nav_width(window: &Window) -> f32 {
+    if window.viewport_size().width >= px(800.) {
+        WIDTH
+    } else if cfg!(target_os = "macos") {
+        208.
+    } else {
+        168.
+    }
+}
+
 impl Desktop {
     pub(super) fn refresh_theme(&mut self, old: Theme, cx: &mut Context<Self>) {
         let theme = self.settings.active_theme(self.system_light);
@@ -253,7 +263,7 @@ impl Desktop {
         let colors = self.colors();
         let compact = window.viewport_size().width < px(800.);
         let mut nav = div()
-            .w(px(if compact { 168. } else { WIDTH }))
+            .w(px(nav_width(window)))
             .h_full()
             .flex_none()
             .flex()

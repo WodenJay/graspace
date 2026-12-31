@@ -17,6 +17,13 @@ use std::rc::Rc;
 struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path == "icons/graspace.png" {
+            return Ok(Some(
+                include_bytes!("../../../icons/graspace.png")
+                    .as_slice()
+                    .into(),
+            ));
+        }
         if path == "icons/agent.svg" {
             return Ok(Some(gsp_agents::DEFAULT.logo().into()));
         }
@@ -69,7 +76,9 @@ pub fn run() -> anyhow::Result<()> {
             cx.quit();
             return;
         }
+        let sidebar_path = home.join("sidebar-width");
         let options = WindowOptions {
+            window_min_size: Some(size(px(600.), px(400.))),
             #[cfg(target_os = "linux")]
             app_id: Some("dev.graspace".into()),
             #[cfg(target_os = "linux")]
@@ -78,8 +87,12 @@ pub fn run() -> anyhow::Result<()> {
             focus: !hidden,
             titlebar: Some(TitlebarOptions {
                 title: Some("Graspace".into()),
-                ..Default::default()
+                traffic_light_position: Some(point(px(12.), px(14.))),
+                appears_transparent: true,
             }),
+            app_owns_titlebar_drag: true,
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(WindowDecorations::Client),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
                 size(px(1280.), px(800.)),
@@ -93,7 +106,9 @@ pub fn run() -> anyhow::Result<()> {
                 smoke::initialize_size(window, cx);
             }
             fonts::resolve_saved(&mut settings, window, cx);
-            cx.new(|cx| sidebar::Desktop::new(client, rows, settings, shells, window, cx))
+            cx.new(|cx| {
+                sidebar::Desktop::new(client, rows, settings, shells, sidebar_path, window, cx)
+            })
         });
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
