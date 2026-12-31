@@ -10,6 +10,16 @@ pub fn init(cx: &mut App) {
     );
 }
 
+fn clipboard(cx: &App) -> Option<ClipboardItem> {
+    #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+    if std::env::var_os("GSP_SMOKE").is_some() {
+        return cx
+            .try_global::<crate::smoke::Clipboard>()
+            .map(|item| item.0.clone());
+    }
+    cx.read_from_clipboard()
+}
+
 #[derive(Default)]
 pub struct Composition {
     text: String,
@@ -69,7 +79,7 @@ impl Pane {
         if shortcut && !mods.alt {
             match name {
                 "v" if !mods.shift => {
-                    if let Some(item) = cx.read_from_clipboard() {
+                    if let Some(item) = clipboard(cx) {
                         self.paste(item, window, cx);
                     }
                     cx.stop_propagation();
@@ -195,15 +205,29 @@ impl EntityInputHandler for Pane {
         _: Option<Range<usize>>,
         text: &str,
         selection: Option<Range<usize>>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let end = text.encode_utf16().count();
         self.composition = Composition {
             text: text.into(),
             selection: selection.unwrap_or(end..end),
         };
         cx.notify();
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        if range.start <= range.end && range.end <= self.composition.text.encode_utf16().count() {
+            self.composition.selection = range;
+        }
     }
 
     fn selected_text_range(

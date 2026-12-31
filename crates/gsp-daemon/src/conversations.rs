@@ -13,6 +13,7 @@ type Live = HashMap<String, LiveTerminal>;
 struct Observer {
     viewer: Viewer,
     parser: Parser,
+    messages: gsp_agents::Messages,
     clear: Option<Instant>,
     child_seen: bool,
     status: Status,
@@ -49,6 +50,7 @@ impl Observers {
             Observer {
                 viewer,
                 parser: Parser::default(),
+                messages: Default::default(),
                 clear: None,
                 child_seen: false,
                 status: Status::None,
@@ -105,7 +107,7 @@ impl Observers {
                     .iter()
                     .position(|row| row.terminal == *terminal)
                     .unwrap();
-                let mut finished = false;
+                let mut activity = false;
                 if let Some(report) = report {
                     observer.apply(&mut next, index, report, live);
                 } else {
@@ -119,7 +121,8 @@ impl Observers {
                     };
                     let row = &next[index];
                     let previous = observer.status;
-                    finished = observer.update(row, terminal, organization);
+                    let finished = observer.update(row, terminal, organization);
+                    activity = observer.messages.sent(row) || finished;
                     if observer.viewed.strong_count() == 0
                         && (finished
                             || (observer.status == Status::Blocked && previous != Status::Blocked))
@@ -135,16 +138,16 @@ impl Observers {
                             status: observer.status,
                         });
                     }
-                    if finished {
+                    if activity {
                         next[index..].rotate_left(1);
                     }
                 }
-                if finished || next != *sessions {
+                if activity || next != *sessions {
                     if sessions.len() != next.len() {
                         organization.follow_conversation(sessions[index].id, &next);
                     }
                     if let Some(active) = next.iter().find(|row| row.terminal == *terminal) {
-                        if finished || active.id != sessions[index].id {
+                        if activity || active.id != sessions[index].id {
                             organization.touch(active.id);
                         }
                         organization.set_archived(active.id, false);
@@ -199,10 +202,22 @@ impl Observer {
         true
     }
     fn apply(&mut self, rows: &mut Vec<Session>, mut index: usize, report: Report, live: &Live) {
-        if let Report::Identity { pid, .. } = &report
-            && !live
-                .get(&rows[index].terminal)
-                .and_then(|t| t.foreground_pid)
+        let row = &rows[index];
+        let Some(terminal) = live.get(&row.terminal) else {
+            return;
+        };
+        // A shell can echo agent titles and reports, even with its own PID.
+        if !row
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.launch == Launch::Direct)
+            && terminal.at_root != Some(false)
+        {
+            return;
+        }
+        if let Report::Identity { pid, .. } | Report::Clear(pid) = &report
+            && !terminal
+                .foreground_pid
                 .is_some_and(|foreground| belongs_to(*pid, foreground))
         {
             return;

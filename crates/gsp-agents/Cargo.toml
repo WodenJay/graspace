@@ -7,4 +7,5 @@ publish.workspace = true
 [dependencies]
 gsp-core = { path = "../gsp-core" }
 base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"

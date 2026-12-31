@@ -1,4 +1,5 @@
 mod pi;
+pub use pi::Messages;
 use std::{
     io,
     path::{Path, PathBuf},
