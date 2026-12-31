@@ -77,28 +77,7 @@ impl Client {
 
 pub fn load(home: &Path) -> io::Result<Settings> {
     match fs::read(home.join("settings")) {
-        Ok(bytes) => match postcard::from_bytes(&bytes) {
-            Err(postcard::Error::DeserializeUnexpectedEnd) => {
-                // Older settings end after theme or the New button preference.
-                let ((shell, font, font_size, scheme, theme), tail) =
-                    postcard::take_from_bytes(&bytes).map_err(io::Error::other)?;
-                let new_button = if tail.is_empty() {
-                    Settings::default().new_button
-                } else {
-                    postcard::from_bytes(tail).map_err(io::Error::other)?
-                };
-                Ok(Settings {
-                    shell,
-                    font,
-                    font_size,
-                    scheme,
-                    theme,
-                    new_button,
-                    ..Settings::default()
-                })
-            }
-            value => value.map_err(io::Error::other),
-        },
+        Ok(bytes) => Ok(postcard::from_bytes(&bytes).unwrap_or_default()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
         Err(e) => Err(e),
     }
@@ -125,6 +104,8 @@ pub fn store(home: &Path, value: &Settings) -> io::Result<()> {
     if value.shell.as_ref().is_some_and(|p| !executable(p))
         || !(8..=32).contains(&value.font_size)
         || value.font.trim().is_empty()
+        || value.dark_theme.light()
+        || !value.light_theme.light()
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }

@@ -3,7 +3,6 @@ use gpui_kit::{
     component::{button::Button, menu::PopupMenu},
     *,
 };
-use std::time::Duration;
 
 // The kit popover unmounts on dismissal. Keep the menu only for its exit frames.
 #[derive(Default)]
@@ -35,7 +34,7 @@ where
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = w.use_keyed_state(self.id, cx, |_, _| State::default());
         let fade = base::Presence::new(self.id, state.read(cx).open)
-            .transition(base::Transition::new(Duration::from_millis(130)))
+            .transition(base::Transition::new(crate::tokens::FADE))
             .sample(w, cx);
         if !fade.should_render() && state.read(cx).menu.is_some() {
             state.update(cx, |s, _| s.menu = None);

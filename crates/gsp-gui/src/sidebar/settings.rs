@@ -3,25 +3,34 @@ use super::{
     dropdown::dropdown,
     view::{Colors, Keyboard, line},
 };
+use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{Icon, WindowExt, button::Button, menu::PopupMenuItem},
     prelude::FluentBuilder,
     *,
 };
-use gsp_core::{Scheme, Settings, Theme};
+use gsp_core::{ColorMode, Settings, Theme};
 
-pub fn set_theme(theme: Theme, cx: &mut App) {
+pub(super) fn system_light(window: &Window) -> bool {
+    matches!(
+        window.appearance(),
+        WindowAppearance::Light | WindowAppearance::VibrantLight
+    )
+}
+
+pub(super) fn set_theme(theme: Theme, cx: &mut App) {
     component::Theme::change(
-        match theme {
-            Theme::Dark => component::ThemeMode::Dark,
-            Theme::Light => component::ThemeMode::Light,
+        if theme.light() {
+            component::ThemeMode::Light
+        } else {
+            component::ThemeMode::Dark
         },
         None,
         cx,
     );
     let colors = Colors::for_theme(theme);
     component::Theme::update(cx, |ui| {
-        ui.font_family = "Geist".into();
+        ui.font_family = crate::tokens::FONT.into();
         ui.foreground = rgb(colors.ink).into();
         ui.muted_foreground = rgb(colors.muted).into();
         ui.background = rgb(colors.pane).into();
@@ -32,6 +41,25 @@ pub fn set_theme(theme: Theme, cx: &mut App) {
         ui.primary = ui.foreground;
         ui.primary_foreground = ui.background;
         ui.ring = rgb(colors.done).into();
+        ui.border = rgb(colors.edge).into();
+        ui.input = ui.border;
+        ui.caret = ui.foreground;
+        ui.muted = ui.accent;
+        ui.button = ui.popover;
+        ui.button_foreground = ui.foreground;
+        ui.button_hover = ui.accent;
+        ui.button_active = ui.accent;
+        ui.button_secondary = ui.accent;
+        ui.button_secondary_foreground = ui.foreground;
+        ui.button_secondary_hover = ui.popover;
+        ui.button_secondary_active = ui.popover;
+        ui.button_primary = ui.primary;
+        ui.button_primary_foreground = ui.primary_foreground;
+        ui.button_primary_hover = rgb(colors.secondary).into();
+        ui.button_primary_active = ui.button_primary_hover;
+
+        ui.list_active = ui.accent;
+        ui.list_hover = ui.accent;
     });
 }
 
@@ -61,8 +89,8 @@ pub(super) fn row(colors: Colors, label: impl IntoElement, control: impl IntoEle
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap_2()
-        .py_2()
+        .gap(px(space::SM))
+        .py(px(space::SM))
         .min_h(px(58.))
         .border_b_1()
         .border_color(rgb(colors.edge))
@@ -70,32 +98,76 @@ pub(super) fn row(colors: Colors, label: impl IntoElement, control: impl IntoEle
         .child(control)
 }
 
+fn preview(theme: Theme) -> Div {
+    let colors = Colors::for_theme(theme);
+    let line = |width, color| {
+        div()
+            .w(relative(width))
+            .h(px(space::INSET))
+            .rounded_full()
+            .bg(color)
+    };
+    let muted = rgb(colors.muted).opacity(0.47);
+    div()
+        .flex_1()
+        .flex()
+        .bg(rgb(colors.pane))
+        .child(div().w(relative(0.32)).bg(rgb(colors.side)))
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .px(px(space::COMPACT))
+                .gap(px(space::COMPACT))
+                .child(line(0.8, rgb(colors.done)))
+                .child(line(1., muted))
+                .child(line(0.6, muted))
+                .child(line(0.75, rgb(colors.ready))),
+        )
+}
+
 fn group(colors: Colors) -> Div {
     div()
         .flex()
         .items_center()
-        .rounded(px(9.))
+        .rounded(px(radius::ROW))
         .bg(rgba(colors.hover))
         .border_1()
         .border_color(rgb(colors.selected))
-        .p(px(1.))
+        .p(px(space::HAIRLINE))
 }
 
 impl Desktop {
+    pub(super) fn refresh_theme(&mut self, old: Theme, cx: &mut Context<Self>) {
+        let theme = self.settings.active_theme(self.system_light);
+        if old == theme {
+            return;
+        }
+        base::apply_system_reduce_motion(cx);
+        self.theme_fade =
+            (!cx.reduce_motion()).then(|| (old.palette().pane, std::time::Instant::now()));
+        set_theme(theme, cx);
+        if let Some(pane) = &self.pane {
+            let _ = pane.read(cx).tx.send(crate::shell::Input::Theme(theme));
+        }
+        cx.notify();
+    }
+
     fn change(&mut self, edit: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         let mut next = self.settings.clone();
         edit(&mut next);
         self.save_error = self.preferences.set_settings(&next).is_err();
         if !self.save_error {
-            if next.theme != self.settings.theme {
-                set_theme(next.theme, cx);
-            }
+            let old = self.settings.active_theme(self.system_light);
             if let Some(pane) = &self.pane {
                 pane.update(cx, |pane, cx| {
                     pane.apply_settings(&self.settings, &next, cx)
                 });
             }
             self.settings = next;
+            self.refresh_theme(old, cx);
         }
         cx.notify();
         cx.refresh_windows();
@@ -119,7 +191,7 @@ impl Desktop {
             let view = view.clone();
             dialog
                 .bg(component::Theme::global(cx).popover)
-                .rounded(px(16.))
+                .rounded(px(radius::DIALOG))
                 .confirm()
                 .entrance(component::dialog::DialogEntrance::FadeSlide)
                 .centered()
@@ -189,8 +261,8 @@ impl Desktop {
             .bg(rgb(colors.side))
             .border_r_1()
             .border_color(rgb(colors.edge))
-            .px(px(8.))
-            .pt(px(9.))
+            .px(px(space::SM))
+            .pt(px(space::NAV_TOP))
             .child(
                 line("arrow-left", "Back to app", colors.secondary)
                     .id("back-to-app")
@@ -199,7 +271,7 @@ impl Desktop {
                     .text_color(rgb(colors.secondary))
                     .cursor_pointer()
                     .hover(move |el| el.bg(rgba(colors.hover)))
-                    .mb(px(16.))
+                    .mb(px(space::LG))
                     .on_click(cx.listener(|this, _, w, cx| this.close_settings(w, cx))),
             );
         for (section, id, icon, title) in [
@@ -256,8 +328,12 @@ impl Desktop {
             .flex()
             .flex_col()
             .items_center()
-            .px(px(if compact { 20. } else { 44. }))
-            .py(px(if compact { 24. } else { 64. }))
+            .px(px(if compact {
+                space::COMPACT_PAGE
+            } else {
+                space::PAGE_X
+            }))
+            .py(px(if compact { space::XL } else { space::PAGE_Y }))
             .child(
                 div()
                     .w_full()
@@ -265,17 +341,21 @@ impl Desktop {
                     .flex_none()
                     .child(
                         div()
-                            .text_size(px(24.))
+                            .text_size(px(type_size::TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .mb_4()
+                            .mb(px(space::LG))
                             .child(title),
                     )
                     .child(rows)
                     .when(self.save_error, |el| {
-                        el.child(div().mt_4().child("Could not save settings. Try again."))
+                        el.child(
+                            div()
+                                .mt(px(space::LG))
+                                .child("Could not save settings. Try again."),
+                        )
                     })
                     .when_some(self.error.clone(), |el, message| {
-                        el.child(div().mt_4().child(message))
+                        el.child(div().mt(px(space::LG)).child(message))
                     }),
             );
         root.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -303,11 +383,11 @@ impl Desktop {
             .keyboard(colors)
             .test_support()
             .cursor_pointer()
-            .px(px(13.))
+            .px(px(space::CHOICE_X))
             .h(px(26.))
             .flex()
             .items_center()
-            .rounded(px(7.))
+            .rounded(px(radius::CONTROL))
             .when(active, |el| el.bg(rgb(colors.selected)))
             .hover(move |el| el.bg(rgb(colors.selected)))
             .child(label)
@@ -350,7 +430,7 @@ impl Desktop {
                     colors,
                     div().child("Notifications").child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(type_size::DETAIL))
                             .text_color(rgb(colors.muted))
                             .child("When a session finishes or needs you"),
                     ),
@@ -359,7 +439,7 @@ impl Desktop {
                 .min_h(px(64.)),
             )
             .child(
-                div().flex().justify_end().pt(px(14.)).child(
+                div().flex().justify_end().pt(px(space::ACTION_GAP)).child(
                     div().id("quit").test_support().child(
                         Button::new("quit-all")
                             .label("Quit All")
@@ -419,31 +499,98 @@ impl Desktop {
         )
     }
 
+    fn theme_picker(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity();
+        let (id, menu_id) = if theme.light() {
+            ("light-palette", "light-menu")
+        } else {
+            ("dark-palette", "dark-menu")
+        };
+        dropdown(
+            menu_id,
+            picker(id, theme.name().into()),
+            move |mut menu, _, _| {
+                for item in Theme::ALL
+                    .into_iter()
+                    .filter(|t| t.light() == theme.light())
+                {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(item.name())
+                            .checked(item == theme)
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.change(
+                                        |s| {
+                                            if item.light() {
+                                                s.light_theme = item
+                                            } else {
+                                                s.dark_theme = item
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                })
+                            }),
+                    );
+                }
+                menu.scrollable(true)
+            },
+        )
+    }
+
     fn appearance(&self, cx: &Context<Self>) -> Div {
         let colors = self.colors();
-        let light = self.settings.theme == Theme::Light;
-        let theme = group(colors)
-            .child(self.choice("theme-dark", "Dark", !light, |s| s.theme = Theme::Dark, cx))
-            .child(self.choice(
-                "theme-light",
-                "Light",
-                light,
-                |s| s.theme = Theme::Light,
-                cx,
-            ));
-        let mut scheme = group(colors);
+        let mut mode = div().flex().flex_wrap().gap(px(space::ACTION_GAP));
         for (id, label, value) in [
-            ("follow", "Follow theme", Scheme::FollowTheme),
-            ("scheme-dark", "Dark", Scheme::Dark),
-            ("scheme-light", "Light", Scheme::Light),
+            ("theme-system", "System", ColorMode::System),
+            ("theme-light", "Light", ColorMode::Light),
+            ("theme-dark", "Dark", ColorMode::Dark),
         ] {
-            scheme = scheme.child(self.choice(
-                id,
-                label,
-                self.settings.scheme == value,
-                move |s| s.scheme = value,
-                cx,
-            ));
+            let active = self.settings.color_mode == value;
+            let thumb = div()
+                .flex()
+                .w(px(88.))
+                .h(px(60.))
+                .overflow_hidden()
+                .rounded(px(radius::ROW))
+                .border_1()
+                .border_color(rgb(colors.edge))
+                .when(value != ColorMode::Dark, |el| {
+                    el.child(preview(self.settings.light_theme))
+                })
+                .when(value != ColorMode::Light, |el| {
+                    el.child(preview(self.settings.dark_theme))
+                });
+            mode =
+                mode.child(
+                    div()
+                        .id(id)
+                        .keyboard(colors)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .cursor_pointer()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(space::XS))
+                        .text_size(px(type_size::LABEL))
+                        .text_color(rgb(if active { colors.ink } else { colors.muted }))
+                        .hover(move |el| el.text_color(rgb(colors.ink)))
+                        .child(
+                            div()
+                                .p(px(space::TIGHT))
+                                .border_2()
+                                .border_color(rgb(if active { colors.done } else { colors.pane }))
+                                .rounded(px(radius::POPOVER))
+                                .child(thumb),
+                        )
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change(|s| s.color_mode = value, cx)
+                        })),
+                );
         }
         let size = group(colors)
             .child(self.choice(
@@ -467,8 +614,17 @@ impl Desktop {
                 cx,
             ));
         div()
-            .child(row(colors, "Theme", theme))
-            .child(row(colors, "Color scheme", scheme))
+            .child(row(colors, "Color mode", mode))
+            .child(row(
+                colors,
+                "Dark theme",
+                self.theme_picker(self.settings.dark_theme, cx),
+            ))
+            .child(row(
+                colors,
+                "Light theme",
+                self.theme_picker(self.settings.light_theme, cx),
+            ))
             .child(row(colors, "Font", self.font_picker(cx)))
             .child(row(colors, "Font size", size))
     }

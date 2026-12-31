@@ -38,6 +38,9 @@ pub fn terminal(
     canvas(
         move |bounds, _, _| origin.set(bounds.origin),
         move |bounds, _, window, cx| {
+            let ui = component::Theme::global(cx);
+            let selection = u32::from(Rgba::from(ui.primary)) >> 8;
+            let selected_text = u32::from(Rgba::from(ui.primary_foreground)) >> 8;
             let paint_images = |window: &mut Window, above: bool| {
                 for (image, texture) in frame.images.iter().zip(&textures) {
                     if (image.z >= 0) == above {
@@ -64,8 +67,8 @@ pub fn terminal(
                     };
                     let mut fg = cell.foreground;
                     if cell.selected {
-                        rect(0., 0., width, height, 0x46566d);
-                        fg = 0xffffff;
+                        rect(0., 0., width, height, selection);
+                        fg = selected_text;
                     } else if cell.background != frame.background {
                         rect(0., 0., width, height, cell.background);
                     }

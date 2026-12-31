@@ -12,6 +12,8 @@ function Invoke-Window([string[]]$Steps) {
     foreach ($key in @($start.Environment.Keys)) {
         if ($key -like 'HC_*') { $start.Environment.Remove($key) | Out-Null }
     }
+    $start.Environment['PI_CODING_AGENT_DIR'] = "$fixture/pi"
+    $start.Environment['PI_CODING_AGENT_SESSION_DIR'] = "$fixture/pi/sessions"
     $start.Environment['GSP_HERDR'] = "$fixture/herdr/herdr-core.exe"
     $start.Environment['GSP_SMOKE'] = $screenshots
     $start.Environment['PATH'] = "$PSHOME;$env:PATH"
