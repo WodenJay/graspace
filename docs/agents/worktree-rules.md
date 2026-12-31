@@ -16,6 +16,12 @@ Run Cargo and UI checks from the worktree root through `pwsh -File scripts/cargo
 
 If sccache reports `os error 206`, check `sccache --version`. Version 0.23.0 uses response files for long Rust commands. Short directories alone do not keep GPUI builds below the Windows limit.
 
+## Pushing and CI
+
+- Push only the branch that will go into `main`. Keep branches that merge into it local.
+- Fix failing CI before adding more work.
+- When done, merge in the latest `main` and get CI green. Merge into `main` only when the user says so.
+
 ## Windows cleanup
 
 Before removing a worktree, run `pwsh -File scripts/cargo-worktree.ps1 -Isolated clean` from its root. This also removes its intermediate files under `target/<8-digit hex ID>/` in the main checkout. Avoid running `cargo clean` in the main checkout while worktrees are building: it clears all of those directories.
