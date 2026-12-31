@@ -5,6 +5,10 @@ permissions:
 
 jobs:
   workspace:
+    env:
+      # The matrix builds GPUI for build, Clippy and tests on the same runner.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
     strategy:
       fail-fast: false
       matrix:
