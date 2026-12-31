@@ -23,6 +23,7 @@ jobs:
       # The matrix builds GPUI for build, Clippy and tests on the same runner.
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
+      ZIG_VERSION: '0.17.0'
     strategy:
       fail-fast: false
       matrix:
@@ -41,7 +42,14 @@ jobs:
           components: rustfmt, clippy
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: ${{ env.ZIG_VERSION }}
+          # setup-zig saves a new snapshot even on a cache hit.
+          use-cache: false
+      - uses: actions/cache/restore@v5
+        id: zig-cache
+        with:
+          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: graspace-${{ matrix.os }}
@@ -65,6 +73,7 @@ jobs:
         if: inputs.package
         env:
           RELEASE_TAG: ${{ inputs.tag }}
+          WORKSPACE_TESTED: ${{ inputs.check }}
           # Older tags lack the Cargo setting isolating Ghostty from the app's Git tag.
           GIT_CEILING_DIRECTORIES: ${{ github.workspace }}
         shell: pwsh
@@ -104,6 +113,12 @@ jobs:
           path: target/dist/*
           if-no-files-found: error
           retention-days: 1
+
+      - uses: actions/cache/save@v5
+        if: github.ref == 'refs/heads/main' && !inputs.tag && steps.zig-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.ZIG_GLOBAL_CACHE_DIR }}
+          key: ${{ steps.zig-cache.outputs.cache-primary-key }}
 
       # Don't put staged files or their empty directories in the Cargo cache.
       - if: github.ref == 'refs/heads/main'

@@ -4,8 +4,10 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $null = New-Item -ItemType Directory -Force target/upgrade
 $suffix = $IsWindows ? '.exe' : ''
-# Send the existing background harness to the fresh runner, not a Rust toolchain.
-$probe = cargo test --locked -p gsp-daemon --test background --no-run --message-format=json |
+# Match the earlier test selection: filtering to background changes Cargo's dependency
+# features and rebuilds Ghostty. Releases that skipped tests need only the harness.
+$tests = $env:WORKSPACE_TESTED -eq 'true' ? @('--workspace') : @('-p', 'gsp-daemon', '--test', 'background')
+$probe = cargo test --locked @tests --no-run --message-format=json |
     ForEach-Object { $_ | ConvertFrom-Json } |
     Where-Object { $_.target.name -eq 'background' -and $_.executable }
 Copy-Item $probe.executable "target/upgrade/background$suffix"
