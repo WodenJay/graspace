@@ -1,7 +1,9 @@
 mod browse;
+mod chrome;
 mod dropdown;
 mod menus;
 mod projects;
+mod resize;
 mod selection;
 mod settings;
 mod settings_controls;
@@ -48,6 +50,7 @@ fn user_message(error: io::Error) -> String {
 enum Command {
     Create(PathBuf, Kind),
     Reopen(u64, bool),
+    Restore(u64),
     Activity(u64),
     Viewing(Option<u64>),
     Organize(Organize),
@@ -76,6 +79,10 @@ impl Command {
                     Some(row) => Outcome::Select(row.id),
                     None => Outcome::ConfirmDefaults(id),
                 })
+            }
+            Self::Restore(id) => {
+                client.organize(Organize::Unarchive(id))?;
+                Ok(Outcome::Select(id))
             }
             Self::Organize(change) => {
                 client.organize(change)?;
@@ -129,6 +136,7 @@ pub struct Desktop {
     leaving_menu: Option<menus::Menu>,
     leaving_quick: Option<browse::Quick>,
     hidden: bool,
+    split: resize::Split,
     scroll: UniformListScrollHandle,
 }
 
@@ -138,6 +146,7 @@ impl Desktop {
         sidebar: Sidebar,
         settings: gsp_core::Settings,
         shells: Vec<PathBuf>,
+        sidebar_path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -187,6 +196,7 @@ impl Desktop {
             leaving_menu: None,
             leaving_quick: None,
             hidden: false,
+            split: resize::Split::load(sidebar_path),
             scroll: Default::default(),
         };
         desktop.show_updates(client.updates().ok(), cx);
@@ -214,8 +224,10 @@ impl Desktop {
                     .background_executor()
                     .spawn(async move {
                         let command = rx.recv_timeout(Duration::from_millis(500)).ok();
-                        let starting =
-                            matches!(command, Some(Command::Create(..) | Command::Reopen(..)));
+                        let starting = matches!(
+                            command,
+                            Some(Command::Create(..) | Command::Reopen(..) | Command::Restore(_))
+                        );
                         let result = match command {
                             Some(cmd) => cmd.execute(&client, &mut viewing),
                             None => client
@@ -334,7 +346,7 @@ impl Desktop {
         found
     }
 
-    /// Attaches the current session's terminal, or starts one if it is dormant.
+    /// Selecting a session is read-only, even after a fresh core or unarchive.
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page = None;
         self.remember_selection();
@@ -343,15 +355,16 @@ impl Desktop {
         let Some(row) = self.sidebar.current() else {
             return;
         };
-        self.pane = if row.live {
+        self.pane = {
             let shell = Shell {
+                live: row.live,
                 session: row.session.clone(),
                 socket: self.socket.clone(),
             };
             let pane = cx.new(|cx| {
                 Pane::new(
                     shell,
-                    self.width(),
+                    self.width(window),
                     &self.settings,
                     self.settings.active_theme(self.system_light),
                     window,
@@ -367,11 +380,6 @@ impl Desktop {
             })
             .detach();
             Some(pane)
-        } else {
-            if row.session.is_dormant() {
-                self.start(Command::Reopen(row.session.id, false), cx);
-            }
-            None
         };
         // A background refresh can replace the pane while Settings owns focus.
         if self.settings_page.is_none() {
@@ -385,8 +393,9 @@ impl Desktop {
         let id = self
             .sidebar
             .current()
-            .filter(|_| {
-                window.is_window_active()
+            .filter(|row| {
+                row.live
+                    && window.is_window_active()
                     && self.pane.is_some()
                     && self.page.is_none()
                     && self.settings_page.is_none()
@@ -395,20 +404,18 @@ impl Desktop {
         let _ = self.commands.send(Command::Viewing(id));
     }
 
-    fn width(&self) -> f32 {
-        if self.hidden { 0. } else { WIDTH }
+    fn width(&self, window: &Window) -> f32 {
+        if self.hidden {
+            0.
+        } else {
+            self.split.width(window)
+        }
     }
 
     fn toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.hidden = !self.hidden;
         if !self.toggle_focus.is_focused(w) || !w.last_input_was_keyboard() {
             self.pane_focus(cx).focus(w, cx);
-        }
-        if let Some(pane) = &self.pane {
-            pane.update(cx, |pane, cx| {
-                pane.sidebar_width = self.width();
-                cx.notify();
-            });
         }
         cx.notify();
     }
@@ -437,23 +444,19 @@ impl Desktop {
     #[cfg(all(debug_assertions, feature = "ui-smoke"))]
     pub fn dormant_selection(&self) -> Option<(u64, usize)> {
         let row = self.sidebar.current()?;
-        (!row.live && self.pane.is_none() && !self.pending && self.error.is_none())
+        (!row.live && self.pane.is_some() && !self.pending && self.error.is_none())
             .then_some((row.session.id, self.sidebar.rows.len()))
     }
 
     pub fn ended(&self) -> &'static str {
-        let Some(row) = self.sidebar.current() else {
+        let Some(_) = self.sidebar.current() else {
             return if self.sidebar.rows.is_empty() {
                 "No active sessions"
             } else {
                 "No session open"
             };
         };
-        if row.session.agent.is_some() {
-            "Session ended. Press Enter to resume."
-        } else {
-            "Shell closed. Press Enter to open a new one."
-        }
+        "Session ended"
     }
 
     fn new_button(&self) -> Kind {
@@ -504,10 +507,14 @@ impl Desktop {
             }
         } else if key.key == "enter"
             && mods == Modifiers::default()
-            && self.focus.is_focused(window)
+            && self.pane_focus(cx).is_focused(window)
             && self.page.is_none()
-            && self.pane.is_none()
+            && self
+                .pane
+                .as_ref()
+                .is_none_or(|pane| pane.read(cx).reading.query.is_none())
             && let Some(row) = self.sidebar.current()
+            && !row.live
         {
             self.start(Command::Reopen(row.session.id, false), cx);
         } else {

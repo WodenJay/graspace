@@ -76,6 +76,9 @@ impl Pane {
             cx.stop_propagation();
             return;
         }
+        if !self.live {
+            return;
+        }
         let key = &event.keystroke;
         let name = key.key.as_str();
         let mods = key.modifiers;

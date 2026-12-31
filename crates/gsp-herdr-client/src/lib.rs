@@ -14,7 +14,17 @@ pub use viewer::{Output, Viewer};
 
 const VERSION: &str = include_str!("../version.txt").trim_ascii();
 
+// Override an existing variable where possible so terminal.run can restore it.
+pub fn config_variable() -> &'static str {
+    #[cfg(windows)]
+    if std::env::var_os("XDG_CONFIG_HOME").is_none() {
+        return "APPDATA";
+    }
+    "XDG_CONFIG_HOME"
+}
+
 pub struct LiveTerminal {
+    pub size: (u16, u16),
     pub command: Option<String>,
     pub at_root: Option<bool>,
     pub foreground_pid: Option<u32>,
@@ -30,7 +40,19 @@ pub struct Connection {
 impl Connection {
     pub fn connect(socket: &Path) -> io::Result<Self> {
         #[cfg(windows)]
-        let stream = Transport::options().read(true).write(true).open(socket)?;
+        let stream = {
+            let mut remaining = 20;
+            loop {
+                match Transport::options().read(true).write(true).open(socket) {
+                    // Viewers may still be detaching when the window reopens.
+                    Err(e) if e.raw_os_error() == Some(231) && remaining > 0 => {
+                        remaining -= 1;
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    result => break result?,
+                }
+            }
+        };
         #[cfg(unix)]
         let stream = Transport::connect(socket)?;
         Ok(Self {
@@ -102,9 +124,19 @@ impl Connection {
     }
 
     pub fn run_with_args(&mut self, shell: &Path, args: &[&str], cwd: &Path) -> io::Result<String> {
-        let mut argv = vec![json!(shell)];
+        let key = config_variable();
+        let mut env = serde_json::Map::new();
+        let mut argv = Vec::new();
+        if let Some(value) = std::env::var_os(key) {
+            env.insert(key.to_owned(), json!(Path::new(&value)));
+        } else {
+            // The RPC can set but not unset variables. env execs in place.
+            #[cfg(unix)]
+            argv.extend([json!("/usr/bin/env"), json!("-u"), json!(key)]);
+        }
+        argv.push(json!(shell));
         argv.extend(args.iter().map(|arg| json!(arg)));
-        let result = self.call("terminal.run", json!({"argv":argv,"cwd":cwd}))?;
+        let result = self.call("terminal.run", json!({"argv":argv,"cwd":cwd,"env":env}))?;
         Ok(serde_json::from_value(result["address"].clone())?)
     }
 
@@ -131,6 +163,10 @@ impl Connection {
                 Ok((
                     serde_json::from_value(t["address"].clone())?,
                     LiveTerminal {
+                        size: (
+                            serde_json::from_value(t["cols"].clone()).unwrap_or(80),
+                            serde_json::from_value(t["rows"].clone()).unwrap_or(24),
+                        ),
                         command,
                         at_root,
                         foreground_pid: foreground["pid"]

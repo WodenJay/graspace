@@ -1,5 +1,5 @@
 use crate::sidebar::Desktop;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use gpui_kit::{test::TestWindowExt, *};
 use std::{
     io::{self, BufRead},
@@ -195,6 +195,74 @@ async fn measure_switches(
     Ok(())
 }
 
+// Only query the hidden HWND. Dispatch the pointer inside GPUI, never to the desktop.
+#[cfg(windows)]
+fn check_caption(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    for (id, expected) in [
+        ("minimize", HTMINBUTTON),
+        ("maximize", HTMAXBUTTON),
+        ("close", HTCLOSE),
+        ("caption", HTCAPTION),
+        ("quick-search", HTCLIENT),
+        ("toggle-sidebar", HTCLIENT),
+        ("brand", HTCLIENT),
+        ("sidebar-edge", HTCLIENT),
+        ("top-edge", HTTOP),
+        ("left-edge", HTLEFT),
+        ("right-edge", HTRIGHT),
+        ("bottom-edge", HTBOTTOM),
+    ] {
+        let (hwnd, scale, pos) = handle.update(cx, |_, w, cx| {
+            w.render_frame(cx);
+            let id = SharedString::from(id);
+            let position = if id.ends_with("-edge") && id != "sidebar-edge" {
+                point(px(500.), px(300.))
+            } else {
+                let target = w
+                    .try_find(id.clone())
+                    .with_context(|| format!("missing {id}"))?;
+                w.hover(id, cx);
+                target.bounds().center()
+            };
+            let RawWindowHandle::Win32(raw) = w.window_handle().unwrap().as_raw() else {
+                unreachable!()
+            };
+            anyhow::Ok((raw.hwnd.get() as _, w.scale_factor(), position))
+        })??;
+        // SAFETY: still on the GUI thread, with the window alive. Query outside
+        // handle.update so the native hit test can re-enter GPUI.
+        unsafe {
+            ensure!(IsWindowVisible(hwnd) == 0, "smoke window became visible");
+            let mut rect = std::mem::zeroed();
+            ensure!(GetWindowRect(hwnd, &mut rect) != 0, "window bounds");
+            let mut point = windows_sys::Win32::Foundation::POINT {
+                x: (f32::from(pos.x) * scale) as i32,
+                y: (f32::from(pos.y) * scale) as i32,
+            };
+            ensure!(
+                windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut point) != 0,
+                "client origin"
+            );
+            let (x, y) = match id {
+                "left-edge" => (rect.left + 1, point.y),
+                "right-edge" => (rect.right - 2, point.y),
+                "bottom-edge" => (point.x, rect.bottom - 2),
+                "top-edge" => (point.x, rect.top + 1),
+                _ => (point.x, point.y),
+            };
+            let coords = (y << 16) | (x & 0xffff);
+            let hit = SendMessageW(hwnd, WM_NCHITTEST, 0, coords as isize);
+            ensure!(
+                hit == expected as isize,
+                "{id}: got hit {hit}, expected {expected}"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub async fn drive(
     steps: Vec<String>,
     handle: AnyWindowHandle,
@@ -219,6 +287,52 @@ pub async fn drive(
                     _ => w.click(id, cx),
                 }
             })?,
+            "drag-sidebar" | "reset-sidebar" | "sidebar-width" => {
+                handle.update(cx, |_, w, cx| {
+                    w.render_frame(cx);
+                    let edge = w
+                        .try_find("sidebar-edge")
+                        .context("missing sidebar edge")?
+                        .bounds()
+                        .center();
+                    match op {
+                        "reset-sidebar" => w.double_click("sidebar-edge", cx),
+                        "drag-sidebar" => w.drag(edge, point(px(value.parse()?), edge.y), cx),
+                        _ => ensure!(
+                            f32::from(edge.x).round() == value.parse::<f32>()?,
+                            "sidebar edge at {:?}, expected {value}",
+                            edge.x
+                        ),
+                    }
+                    Ok(())
+                })??
+            }
+            "terminal-fits" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                let area = w.find("terminal-surface").bounds().size;
+                let pane = desktop
+                    .read(cx)
+                    .pane
+                    .as_ref()
+                    .context("missing terminal")?
+                    .read(cx);
+                let rows = &pane.frame.rows;
+                for (count, cell, available) in [
+                    (rows.len(), pane.metrics.height, area.height),
+                    (
+                        rows.first().context("empty screen")?.len(),
+                        pane.metrics.width,
+                        area.width,
+                    ),
+                ] {
+                    let gap = f32::from(available) - count as f32 * cell;
+                    ensure!(
+                        (0. ..cell).contains(&gap),
+                        "{count} cells of {cell} do not fit {available:?}"
+                    );
+                }
+                Ok(())
+            })??,
             "focused" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 let element = w.try_find(SharedString::from(value.to_owned()));
@@ -228,6 +342,8 @@ pub async fn drive(
                 );
                 Ok(())
             })??,
+            #[cfg(windows)]
+            "check-caption" => check_caption(handle, cx)?,
             "type" => handle.update(cx, |_, w, cx| w.input(value, cx))?,
             "key" => handle.update(cx, |_, w, cx| w.press(value, cx))?,
             "save-font" => {
@@ -337,6 +453,14 @@ pub async fn drive(
                             return (desktop.error.clone(), desktop.ended().to_owned());
                         };
                         let pane = pane.read(cx);
+                        if !pane.live {
+                            if pane.error.is_some() {
+                                return (desktop.error.clone(), "No saved output".to_owned());
+                            }
+                            if value == "Session ended" && !pane.frame.rows.is_empty() {
+                                return (desktop.error.clone(), desktop.ended().to_owned());
+                            }
+                        }
                         (
                             desktop.error.clone().or_else(|| pane.error.clone()),
                             pane.frame

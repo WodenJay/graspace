@@ -21,7 +21,7 @@ pub mod space {
     pub const SECTION: f32 = 32.;
     pub const INDENT: f32 = 38.;
     pub const PAGE_X: f32 = 44.;
-    pub const HEADER: f32 = 52.;
+    pub const HEADER: f32 = 42.;
     pub const PAGE_Y: f32 = 64.;
     pub const SEARCH_TOP: f32 = 100.;
 }
@@ -34,7 +34,7 @@ pub mod radius {
 }
 pub mod type_size {
     pub const LABEL: f32 = 12.;
-    pub const BRAND: f32 = 15.;
+    pub const BRAND: f32 = 14.;
     pub const TITLE: f32 = 24.;
     pub const DETAIL: f32 = 12.5;
     pub const BODY: f32 = 13.5;

@@ -2,6 +2,7 @@
 use crate::{
     backend::Backend,
     conversations::{Observers, View},
+    output::Output,
     records::{Store, relaunch},
 };
 use gsp_core::{Notification, Organize, Session, SessionRow, Sidebar, Status};
@@ -12,6 +13,7 @@ use std::{
 
 pub struct Sessions {
     backend: Backend,
+    output: Output,
     records: Store,
     observers: Observers,
 }
@@ -19,7 +21,16 @@ pub struct Sessions {
 impl Sessions {
     pub fn start(home: &Path) -> io::Result<Self> {
         let mut records = Store::load(home)?;
-        let backend = Backend::start(home, || records.change(|r| r.forget_terminals()))?;
+        let backend = Backend::start(home, |previous| {
+            // The daemon may have been offline when the old core exited.
+            if let Some(instance) = previous {
+                let mut old = Output::new(home, instance);
+                for row in records.rows() {
+                    old.keep(row);
+                }
+            }
+            records.change(|r| r.forget_terminals())
+        })?;
         #[cfg(all(debug_assertions, feature = "ui-smoke"))]
         if std::env::var_os("GSP_SMOKE").is_some()
             && records.rows().is_empty()
@@ -28,6 +39,7 @@ impl Sessions {
             records.change(|r| r.add_ended_sessions(home))?;
         }
         Ok(Self {
+            output: Output::new(home, backend.instance()),
             backend,
             records,
             observers: Observers::default(),
@@ -57,10 +69,13 @@ impl Sessions {
         self.records.rows().iter().rev().cloned().collect()
     }
 
-    pub fn sidebar(&self) -> io::Result<Sidebar> {
+    pub fn sidebar(&mut self) -> io::Result<Sidebar> {
         let mut live = self.backend.live()?;
         let rows = self.records.rows().iter().rev().map(|session| {
             let terminal = live.remove(&session.terminal);
+            if terminal.is_none() {
+                self.output.keep(session);
+            }
             SessionRow {
                 session: session.clone(),
                 live: terminal.is_some(),
@@ -116,9 +131,14 @@ impl Sessions {
             }
             agent.restricted = false;
         }
+        self.output.keep(&session);
         // Keep the restored row available for retry even if its workspace is missing.
         self.records.change(|r| r.unarchive(id))?;
-        self.launch(session, shell).map(Some)
+        let session = self.launch(session, shell)?;
+        if session.agent.is_none() {
+            let _ = self.output.continue_shell(id);
+        }
+        Ok(Some(session))
     }
 
     fn launch(&mut self, mut session: Session, shell: Option<&Path>) -> io::Result<Session> {
@@ -146,6 +166,7 @@ impl Sessions {
         {
             return Ok(false);
         }
+        self.output.keep(self.records.get(id)?);
         self.records.change(|r| r.archive(id))?;
         Ok(true)
     }
@@ -166,6 +187,7 @@ impl Sessions {
     }
 
     pub fn observe(&mut self) -> io::Result<Vec<Notification>> {
+        self.output.tick(self.records.rows(), &self.backend);
         self.observers.drain(&self.backend, &mut self.records)
     }
 
@@ -174,6 +196,10 @@ impl Sessions {
     }
 
     pub fn stop(&mut self) -> io::Result<()> {
-        self.backend.stop(self.records.rows())
+        self.backend.stop(self.records.rows())?;
+        for row in self.records.rows() {
+            self.output.keep(row);
+        }
+        self.records.change(|r| r.forget_terminals())
     }
 }

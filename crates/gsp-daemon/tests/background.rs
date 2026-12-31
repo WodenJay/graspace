@@ -12,6 +12,7 @@ use std::{
 use gsp_herdr_client::Connection;
 
 mod common;
+mod endings;
 mod updates;
 mod upgrade;
 
@@ -64,6 +65,9 @@ fn daemon_command(home: &Path, binary: &Path) -> io::Result<Command> {
     ] {
         command.env(key, home);
     }
+    command
+        .env("PI_CODING_AGENT_DIR", home.join("adapter"))
+        .env_remove("PI_CODING_AGENT_SESSION_DIR");
     if binary == env::current_exe()? {
         let path = env::var_os("PATH").unwrap_or_default();
         command.env(
@@ -71,8 +75,6 @@ fn daemon_command(home: &Path, binary: &Path) -> io::Result<Command> {
             env::join_paths(std::iter::once(home.to_owned()).chain(env::split_paths(&path)))
                 .unwrap(),
         );
-        command.env("PI_CODING_AGENT_DIR", home.join("adapter"));
-        command.env_remove("PI_CODING_AGENT_SESSION_DIR");
     }
     command
         .env_remove("GSP_TEST_RELEASE_ADDR")
@@ -121,6 +123,7 @@ fn main() -> io::Result<()> {
     }
     if let Some(file) = env::var_os("GSP_TEST_HERDR") {
         real(Path::new(&file))?;
+        endings::check(Path::new(&file))?;
     }
     updates::run()?;
     upgrade::cleanup()?;
@@ -128,6 +131,7 @@ fn main() -> io::Result<()> {
     upgrade::rollback("fail-start")?;
     upgrade::rollback("fail-core")?;
     failed_observation()?;
+    kept_output()?;
     archive()?;
     recovery()?;
     message_activity()?;
@@ -354,6 +358,49 @@ fn failed_observation() -> io::Result<()> {
     assert!(client.create(home.path()).is_err());
     assert!(client.sessions()?.is_empty());
     assert!(home.path().join("killed").exists());
+    client.quit_all()
+}
+
+fn kept_output() -> io::Result<()> {
+    let home = Home::new()?;
+    let root = home.path();
+    let mut daemon = start(root, &env::current_exe()?)?;
+    let client = connect(root)?;
+    let shell = client.create(root)?;
+    let (_, _, instance): (std::path::PathBuf, u32, String) =
+        postcard::from_bytes(&std::fs::read(root.join("owner"))?).unwrap();
+    let screens = root.join("herdr-core").join(instance).join("screens");
+    std::fs::create_dir_all(&screens)?;
+    let bytes = b"synthetic history".repeat(10000);
+    let original = screens.join(format!("{}.snap", shell.terminal));
+    std::fs::write(&original, &bytes)?;
+    std::fs::write(root.join("exit"), [])?;
+    // No window or sidebar poll while the terminal exits.
+    for _ in 0..100 {
+        if gsp_daemon::saved_output(root, shell.id).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let copy = std::fs::read_dir(root.join("output"))?
+        .next()
+        .unwrap()?
+        .metadata()?;
+    assert!(copy.len() < bytes.len() as u64);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(copy.permissions().mode() & 0o777, 0o600);
+    }
+    std::fs::remove_file(original)?;
+    assert_eq!(gsp_daemon::saved_output(root, shell.id)?, bytes);
+    assert!(client.archive(shell.id, false)?);
+    client.quit_all()?;
+    assert!(daemon.0.wait()?.success());
+    let _restart = start(root, &env::current_exe()?)?;
+    let client = connect(root)?;
+    assert!(!client.sidebar()?.archived[0].live);
+    assert_eq!(gsp_daemon::saved_output(root, shell.id)?, bytes);
     client.quit_all()
 }
 
@@ -907,16 +954,19 @@ fn real(binary: &Path) -> io::Result<()> {
     let home = Home::new()?;
     let config = home.path().join("herdr-core");
     std::fs::create_dir(&config)?;
-    std::fs::write(config.join("config.toml"), "socket = 'unrelated.sock'\n")?;
+    std::fs::write(
+        config.join("config.toml"),
+        "socket = 'unrelated.sock'\nhistory_mb = 'invalid'\n",
+    )?;
     let mut daemon = start(home.path(), binary)?;
     let client = connect(home.path())?;
-    let check = (|| -> io::Result<()> {
+    let check = (|| -> io::Result<u64> {
         let session = client.create(home.path())?;
         let mut rpc = Connection::connect(&client.socket)?;
         let command = if cfg!(windows) {
-            "Write-Output (3100 + 27)\r"
+            "if ($env:XDG_CONFIG_HOME -eq $env:GSP_DATA_DIR) { Write-Output (3100 + 27) }\r"
         } else {
-            "echo $((3100 + 27))\r"
+            "[ \"$XDG_CONFIG_HOME\" = \"$GSP_DATA_DIR\" ] && echo $((3100 + 27))\r"
         };
         rpc.send(&session.terminal, command)?;
         for _ in 0..200 {
@@ -938,7 +988,18 @@ fn real(binary: &Path) -> io::Result<()> {
         rpc.send(&session.terminal, &command.replace("3100", "4100"))?;
         for _ in 0..200 {
             if rpc.read(&session.terminal)?.contains("4127") {
-                return Ok(());
+                rpc.send(&session.terminal, "exit\r")?;
+                wait_for(&next, |rows| !rows[0].live)?;
+                endings::assert_output(home.path(), session.id, "4127")?;
+                let shell = next.reopen(session.id)?;
+                rpc.send(&shell.terminal, &command.replace("3100", "5100"))?;
+                for _ in 0..200 {
+                    if rpc.read(&shell.terminal)?.contains("5127") {
+                        return Ok(shell.id);
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -948,7 +1009,7 @@ fn real(binary: &Path) -> io::Result<()> {
     })();
     Client::connect(home.path())?.quit_all()?;
     assert!(daemon.0.wait()?.success());
-    check
+    endings::assert_output(home.path(), check?, "5127")
 }
 
 fn output(mut stream: interprocess::local_socket::Stream) -> io::Result<()> {
@@ -961,15 +1022,27 @@ fn output(mut stream: interprocess::local_socket::Stream) -> io::Result<()> {
     let request: Value = serde_json::from_slice(&data)?;
     assert_eq!(request["method"], "terminal.attach");
     let params = &request["params"];
-    assert_eq!(params["observe"], true);
+    let observer = params["observe"] == true;
     let file =
         Path::new(&env::var_os("GSP_DATA_DIR").unwrap()).join(params["terminal"].as_str().unwrap());
     if file.with_file_name("reject").exists() {
         return Ok(());
     }
     let mut credits = interprocess::TryClone::try_clone(&stream)?;
+    let agent = file.clone();
     std::thread::spawn(move || {
-        let _ = io::copy(&mut credits, &mut io::sink());
+        if observer {
+            let _ = io::copy(&mut credits, &mut io::sink());
+            return;
+        }
+        for _ in 0..2 {
+            let mut frame = [0; 10];
+            if credits.read_exact(&mut frame).is_err() || frame != [1, 0, 0, 0, 0, 1, 0, 0, 0, 3] {
+                return;
+            }
+        }
+        std::fs::write(agent.with_file_name("agent-exit"), []).unwrap();
+        std::fs::write(agent.with_file_name("shell-exit"), []).unwrap();
     });
     let mut send = |channel: u32, bytes: &[u8]| {
         stream.write_all(&channel.to_le_bytes())?;
@@ -1053,12 +1126,7 @@ fn stub() -> io::Result<()> {
                     json!({"address":format!("t{number}")})
                 }
                 "terminal.send" => {
-                    if request["params"]["text"] == "\x03\x03" {
-                        if request["params"]["terminal"] == "t8" {
-                            std::fs::write(old.with_file_name("agent-exit"), [])?;
-                        }
-                        std::fs::write(old.with_file_name("shell-exit"), [])?;
-                    } else if request["params"]["terminal"] == "t8" {
+                    if request["params"]["terminal"] == "t8" {
                         assert_eq!(request["params"]["text"], "\x03\x04");
                         std::fs::write(old.with_file_name("shell-exit"), [])?;
                     } else {

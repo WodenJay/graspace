@@ -20,6 +20,9 @@ impl Connection {
     pub fn attach(self, terminal: &str, cols: u16, rows: u16) -> io::Result<Viewer> {
         self.viewer(json!({"terminal":terminal,"cols":cols,"rows":rows,"history":10000}))
     }
+    pub fn keyboard(self, terminal: &str, (cols, rows): (u16, u16)) -> io::Result<Viewer> {
+        self.viewer(json!({"terminal":terminal,"cols":cols,"rows":rows,"history":0}))
+    }
     pub fn observe(self, terminal: &str) -> io::Result<Viewer> {
         self.viewer(json!({"terminal":terminal,"observe":true,"cols":80,"rows":24,"history":0}))
     }

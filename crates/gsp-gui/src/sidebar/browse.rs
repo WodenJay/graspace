@@ -146,7 +146,7 @@ impl Desktop {
     fn open_row(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
         self.leaving_quick = self.quick.take();
         if !self.open(id, w, cx) {
-            self.start(Command::Reopen(id, false), cx);
+            self.start(Command::Restore(id), cx);
         }
     }
 
@@ -513,7 +513,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .px(px(space::PAGE_X))
-            .pt(px(space::PAGE_Y))
+            .pt(px(space::PAGE_Y - space::HEADER))
             .items_center()
             .gap(px(space::LG))
             .child(
@@ -521,7 +521,6 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap(px(space::SM))
-                    .when(self.hidden, |el| el.child(self.toggle_button(colors, cx)))
                     .w_full()
                     .max_w(px(756.))
                     .text_size(px(type_size::TITLE))

@@ -1,4 +1,6 @@
 mod backend;
+mod output;
+pub use output::{previous_shells, saved_output};
 mod cleanup;
 mod conversations;
 mod records;
@@ -62,7 +64,23 @@ impl Client {
         Ok((response?, stream))
     }
     fn exchange_bytes(&self, request: Request) -> io::Result<(Vec<u8>, Stream)> {
-        let mut stream = Stream::connect(self.address.as_path().to_fs_name::<GenericFilePath>()?)?;
+        let connect = || Stream::connect(self.address.as_path().to_fs_name::<GenericFilePath>()?);
+        let connection = connect();
+        // On immediate reopen, the old window may still own the last pipe
+        // instance. Retry only the connection, never an issued command.
+        #[cfg(windows)]
+        let connection = {
+            let mut result = connection;
+            for _ in 0..20 {
+                if !matches!(&result, Err(err) if err.raw_os_error() == Some(231)) {
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(5));
+                result = connect();
+            }
+            result
+        };
+        let mut stream = connection?;
         send(
             &mut stream,
             postcard::to_stdvec(&request).map_err(io::Error::other)?,
