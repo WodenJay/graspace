@@ -28,6 +28,7 @@ pub fn run() -> anyhow::Result<()> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            input::init(cx);
             cx.spawn(async move |cx| {
                 while !lease.closing() {
                     cx.background_executor()
