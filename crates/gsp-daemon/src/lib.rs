@@ -1,6 +1,7 @@
 mod backend;
 use backend::Backend;
-use gsp_core::{Reply, Request, Response, Session};
+use gsp_core::{Reply, Request, Response, Session, SessionRow};
+use gsp_herdr_client::Connection;
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, Stream, prelude::*};
 use std::{
     fs,
@@ -56,6 +57,24 @@ impl Client {
     pub fn create(&self, workspace: &Path) -> io::Result<Session> {
         match self.request(Request::Create(workspace.to_owned()))? {
             Reply::Created(row) => Ok(row),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn sidebar(&self) -> io::Result<Vec<SessionRow>> {
+        match self.request(Request::Sidebar)? {
+            Reply::Sidebar(rows) => Ok(rows),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn reopen(&self, id: u64) -> io::Result<Session> {
+        match self.request(Request::Reopen(id))? {
+            Reply::Created(row) => Ok(row),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn activity(&self, id: u64) -> io::Result<()> {
+        match self.request(Request::Activity(id))? {
+            Reply::Updated => Ok(()),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
@@ -131,7 +150,60 @@ pub fn run(home: &Path) -> io::Result<()> {
     });
     for (mut stream, request) in rx {
         let result: io::Result<Reply> = (|| match request {
-            Request::Sessions => Ok(Reply::Sessions(sessions.clone())),
+            Request::Sessions => Ok(Reply::Sessions(sessions.iter().rev().cloned().collect())),
+            Request::Sidebar => {
+                let mut live = Connection::connect(&backend.socket)?.live_terminals()?;
+                let rows = sessions
+                    .iter()
+                    .rev()
+                    .map(|session| {
+                        let command = live.remove(&session.terminal);
+                        SessionRow {
+                            session: session.clone(),
+                            live: command.is_some(),
+                            command: command.flatten(),
+                        }
+                    })
+                    .collect();
+                Ok(Reply::Sidebar(rows))
+            }
+            Request::Reopen(id) => {
+                let mut next = sessions.clone();
+                let session = next
+                    .iter_mut()
+                    .find(|s| s.id == id)
+                    .ok_or(io::ErrorKind::NotFound)?;
+                if Connection::connect(&backend.socket)?
+                    .live_terminals()?
+                    .contains_key(&session.terminal)
+                {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                session.terminal = backend.create(&session.workspace)?;
+                let reply = Reply::Created(session.clone());
+                save(
+                    &records,
+                    postcard::to_stdvec(&next).map_err(io::Error::other)?,
+                )?;
+                sessions = next;
+                Ok(reply)
+            }
+            Request::Activity(id) => {
+                let index = sessions
+                    .iter()
+                    .position(|s| s.id == id)
+                    .ok_or(io::ErrorKind::NotFound)?;
+                if index + 1 != sessions.len() {
+                    let mut next = sessions.clone();
+                    next[index..].rotate_left(1);
+                    save(
+                        &records,
+                        postcard::to_stdvec(&next).map_err(io::Error::other)?,
+                    )?;
+                    sessions = next;
+                }
+                Ok(Reply::Updated)
+            }
             Request::Create(workspace) => {
                 let terminal = backend.create(&workspace)?;
                 let session = Session {

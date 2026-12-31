@@ -73,7 +73,9 @@ impl Connection {
         Ok(serde_json::from_value(result["address"].clone())?)
     }
 
-    pub fn live_terminals(&mut self) -> io::Result<Vec<String>> {
+    pub fn live_terminals(
+        &mut self,
+    ) -> io::Result<std::collections::HashMap<String, Option<String>>> {
         let list = self.call("terminal.list", json!({}))?;
         let terminals = list["terminals"]
             .as_array()
@@ -81,7 +83,14 @@ impl Connection {
         terminals
             .iter()
             .filter(|terminal| terminal["state"] == "live")
-            .map(|t| Ok(serde_json::from_value(t["address"].clone())?))
+            .map(|t| {
+                let foreground = &t["foreground"];
+                let command = foreground["name"]
+                    .as_str()
+                    .filter(|name| !name.is_empty() && foreground["pid"] != t["pid"])
+                    .map(str::to_owned);
+                Ok((serde_json::from_value(t["address"].clone())?, command))
+            })
             .collect()
     }
 

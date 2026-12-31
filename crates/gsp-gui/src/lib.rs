@@ -3,6 +3,7 @@ mod input;
 mod pane;
 mod render;
 mod shell;
+mod sidebar;
 #[cfg(all(debug_assertions, feature = "ui-smoke"))]
 mod smoke;
 use gpui_kit::*;
@@ -21,13 +22,14 @@ pub fn run() -> anyhow::Result<()> {
     } else {
         None
     };
-    let shell = shell::Shell::open()?;
+    let (client, rows) = shell::Shell::open()?;
     let failure = Rc::new(RefCell::new(None));
     let result = failure.clone();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            component::Theme::change(component::ThemeMode::Dark, None, cx);
             if let Err(e) = render::fonts(cx) {
                 *failure.borrow_mut() = Some(e);
                 cx.quit();
@@ -42,7 +44,7 @@ pub fn run() -> anyhow::Result<()> {
                 }),
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(1012.), px(800.)),
+                    size(px(1280.), px(800.)),
                     cx,
                 ))),
                 ..Default::default()
@@ -52,7 +54,7 @@ pub fn run() -> anyhow::Result<()> {
                 if hidden {
                     smoke::initialize_size(window, cx);
                 }
-                cx.new(|cx| pane::Pane::new(shell, window, cx))
+                cx.new(|cx| sidebar::Desktop::new(client, rows, window, cx))
             });
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {

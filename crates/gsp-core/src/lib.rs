@@ -8,11 +8,33 @@ pub struct Session {
     pub terminal: String,
 }
 
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
+pub struct SessionRow {
+    pub session: Session,
+    pub live: bool,
+    pub command: Option<String>,
+}
+
+impl SessionRow {
+    pub fn title(&self) -> std::borrow::Cow<'_, str> {
+        if let Some(name) = &self.command {
+            return name.as_str().into();
+        }
+        let path = &self.session.workspace;
+        path.file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     Sessions,
     Create(PathBuf),
     QuitAll,
+    Activity(u64),
+    Sidebar,
+    Reopen(u64),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -20,6 +42,8 @@ pub enum Reply {
     Sessions(Vec<Session>),
     Created(Session),
     Stopped,
+    Updated,
+    Sidebar(Vec<SessionRow>),
 }
 
 pub type Response = Result<Reply, String>;

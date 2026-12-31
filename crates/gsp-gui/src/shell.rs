@@ -1,6 +1,6 @@
 use crate::render::{HEIGHT, WIDTH};
 use anyhow::{Context, Result, bail};
-use gsp_core::Session;
+use gsp_core::{Session, SessionRow};
 use gsp_daemon::Client;
 use gsp_herdr_client::{Connection, Output};
 use gsp_terminal::{Frame, Screen};
@@ -18,10 +18,10 @@ use std::{
 
 pub struct Shell {
     pub session: Session,
-    socket: PathBuf,
+    pub socket: PathBuf,
 }
 impl Shell {
-    pub fn open() -> Result<Self> {
+    pub fn open() -> Result<(Client, Vec<SessionRow>)> {
         let home = env::var_os("GSP_DATA_DIR").map(PathBuf::from).unwrap_or(
             env::home_dir()
                 .context("missing home directory")?
@@ -29,10 +29,10 @@ impl Shell {
         );
         let connect = || {
             let client = Client::connect(&home).ok()?;
-            let sessions = client.sessions().ok()?;
+            let sessions = client.sidebar().ok()?;
             Some((client, sessions))
         };
-        let (client, sessions) = if let Some(pair) = connect() {
+        let (client, mut sessions) = if let Some(pair) = connect() {
             pair
         } else {
             let mut command = Command::new(
@@ -62,19 +62,11 @@ impl Shell {
                 thread::sleep(Duration::from_millis(25));
             }
         };
-        let live = Connection::connect(&client.socket)?.live_terminals()?;
-        let session = match sessions
-            .into_iter()
-            .rev()
-            .find(|s| live.contains(&s.terminal))
-        {
-            Some(session) => session,
-            None => client.create(&env::current_dir()?)?,
-        };
-        Ok(Self {
-            session,
-            socket: client.socket,
-        })
+        if sessions.is_empty() {
+            client.create(&env::current_dir()?)?;
+            sessions = client.sidebar()?;
+        }
+        Ok((client, sessions))
     }
     pub fn start(self, grid: Grid) -> (Sender<Input>, Latest) {
         let (tx, rx) = mpsc::channel();
@@ -98,7 +90,7 @@ impl Shell {
             for _ in 0..64 {
                 match viewer.poll()? {
                     Some(Output::Bytes(bytes)) => screen.write(&bytes),
-                    Some(Output::Closed) => bail!("Shell exited"),
+                    Some(Output::Closed) => return Ok(()),
                     None => {
                         idle = true;
                         break;

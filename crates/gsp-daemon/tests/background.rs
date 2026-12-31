@@ -95,6 +95,23 @@ fn main() -> io::Result<()> {
     let session = client.create(home.path())?;
     assert_eq!(session.workspace, home.path());
     assert_eq!(session.terminal, "t7");
+    let second = client.create(home.path())?;
+    assert_eq!(client.sessions()?, [second.clone(), session.clone()]);
+    client.activity(session.id)?;
+    assert!(client.activity(999).is_err());
+    let rows = client.sidebar()?;
+    assert_eq!(rows[0].title(), "vim");
+    assert_eq!(
+        rows[1].title(),
+        home.path().file_name().unwrap().to_str().unwrap()
+    );
+    assert!(client.reopen(session.id).is_err());
+    std::fs::write(home.path().join("exit"), [])?;
+    assert!(!client.sidebar()?[0].live);
+    let resumed = client.reopen(session.id)?;
+    assert_eq!(resumed.id, session.id);
+    assert_eq!(resumed.workspace, session.workspace);
+    assert_ne!(resumed.terminal, session.terminal);
     let mut duplicate = start(home.path(), &binary)?;
     assert!(duplicate.0.wait()?.success());
     drop(daemon);
@@ -108,7 +125,7 @@ fn main() -> io::Result<()> {
     next.quit_all()?;
     assert!(daemon.0.wait()?.success());
     assert_eq!(next.socket, client.socket);
-    assert_eq!(records, [session]);
+    assert_eq!(records, [resumed, second]);
     Ok(())
 }
 
@@ -170,6 +187,7 @@ fn stub() -> io::Result<()> {
     let listener = ListenerOptions::new()
         .name(socket.as_str().to_fs_name::<GenericFilePath>()?)
         .create_sync()?;
+    let mut number = 6;
     for stream in listener.incoming() {
         let stream = stream?;
         for line in BufReader::new(&stream).lines() {
@@ -186,7 +204,17 @@ fn stub() -> io::Result<()> {
                     assert!(params.get("keep").is_none());
                     assert!(Path::new(params["argv"][0].as_str().unwrap()).is_absolute());
                     assert_eq!(params["cwd"], env::var("GSP_DATA_DIR").unwrap());
-                    json!({"address":"t7"})
+                    number += 1;
+                    json!({"address":format!("t{number}")})
+                }
+                "terminal.list" => {
+                    let exited = Path::new(&env::var_os("GSP_DATA_DIR").unwrap())
+                        .join("exit")
+                        .exists();
+                    json!({"terminals":[
+                        {"address":"t7","state":if exited {"finished"} else {"live"},"pid":7,"foreground":{"pid":30,"name":"vim"}},
+                        {"address":"t8","state":"live","pid":8,"foreground":{"pid":8,"name":"sh"}}
+                    ]})
                 }
                 "server.stop" => json!({}),
                 other => panic!("unexpected {other}"),

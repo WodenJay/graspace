@@ -13,31 +13,28 @@ pub struct Pane {
     pub frame: Arc<Frame>,
     pub focus: FocusHandle,
     pub error: Option<String>,
-    title: String,
-    workspace: String,
+    pub sidebar_width: f32,
     tx: Sender<Input>,
     grid: Grid,
     blink_on: bool,
 }
-fn grid(window: &Window) -> Grid {
+fn grid(window: &Window, sidebar_width: f32) -> Grid {
     let viewport = window.viewport_size();
     (
-        ((f32::from(viewport.width) - 48.) / render::WIDTH).max(1.) as u16,
+        ((f32::from(viewport.width) - sidebar_width - 48.) / render::WIDTH).max(1.) as u16,
         ((f32::from(viewport.height) - 84.) / render::HEIGHT).max(1.) as u16,
     )
 }
 impl Pane {
-    pub fn new(shell: Shell, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        shell: Shell,
+        sidebar_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let path = &shell.session.workspace;
-        let title = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned();
-        let workspace = path.display().to_string();
-        let grid = grid(window);
+        let grid = grid(window, sidebar_width);
         let (tx, latest) = shell.start(grid);
         cx.spawn(async move |pane, cx| {
             let mut blink = Instant::now();
@@ -72,8 +69,7 @@ impl Pane {
         })
         .detach();
         Self {
-            title,
-            workspace,
+            sidebar_width,
             focus,
             tx,
             grid,
@@ -88,7 +84,7 @@ impl Pane {
 }
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let next = grid(window);
+        let next = grid(window, self.sidebar_width);
         if self.grid != next {
             self.grid = next;
             let _ = self.tx.send(Input::Resize(next));
@@ -103,6 +99,7 @@ impl Render for Pane {
             .font_family("Geist")
             .text_size(px(13.5))
             .px(px(24.))
+            .pt(px(8.))
             .pb(px(24.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|pane, event, _, cx| {
@@ -111,29 +108,6 @@ impl Render for Pane {
                     cx.stop_propagation();
                 }
             }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(52.))
-                    .flex_none()
-                    .gap(px(10.))
-                    .mb(px(8.))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(self.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(0x8a8d95))
-                            .text_size(px(12.5))
-                            .truncate()
-                            .child(self.workspace.clone()),
-                    ),
-            )
             .child(render::terminal(self.frame.clone(), self.blink_on))
             .when(self.error.is_some(), |el| {
                 el.child("Shell disconnected. Reopen Graspace to reconnect.")

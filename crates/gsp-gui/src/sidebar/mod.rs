@@ -1,0 +1,223 @@
+mod view;
+
+use crate::{pane::Pane, shell::Shell};
+use gpui_kit::*;
+use gsp_core::SessionRow;
+use gsp_daemon::Client;
+use std::{io, path::PathBuf, sync::mpsc, time::Duration};
+
+const WIDTH: f32 = 269.;
+pub const ENDED: &str = "Shell closed. Press Enter to open a new one.";
+
+enum Command {
+    Create(PathBuf),
+    Reopen(u64),
+    Activity(u64),
+}
+
+impl Command {
+    fn execute(self, client: &Client) -> io::Result<Option<u64>> {
+        match self {
+            Self::Create(path) => Ok(Some(client.create(&path)?.id)),
+            Self::Reopen(id) => Ok(Some(client.reopen(id)?.id)),
+            Self::Activity(id) => {
+                client.activity(id)?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+pub struct Desktop {
+    rows: Vec<SessionRow>,
+    selected: usize,
+    socket: PathBuf,
+    commands: mpsc::Sender<Command>,
+    pub pane: Option<Entity<Pane>>,
+    pub pending: bool,
+    pub error: Option<String>,
+    focus: FocusHandle,
+    hidden: bool,
+    scroll: UniformListScrollHandle,
+}
+
+impl Desktop {
+    pub fn new(
+        client: Client,
+        rows: Vec<SessionRow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (commands, rx) = mpsc::channel();
+        let mut desktop = Self {
+            socket: client.socket.clone(),
+            commands,
+            rows,
+            selected: 0,
+            pane: None,
+            pending: false,
+            error: None,
+            focus: cx.focus_handle(),
+            hidden: false,
+            scroll: Default::default(),
+        };
+        desktop.select(0, window, cx);
+        // Serialize writes with snapshots so an older poll can't undo a new selection.
+        cx.spawn_in(window, async move |desktop, cx| {
+            let mut worker = (client, rx);
+            loop {
+                let (client, rx) = worker;
+                let (state, result, starting) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let command = rx.recv_timeout(Duration::from_millis(500)).ok();
+                        let starting =
+                            matches!(command, Some(Command::Create(_) | Command::Reopen(_)));
+                        let result = command
+                            .map_or(Ok(None), |cmd| cmd.execute(&client))
+                            .and_then(|select| Ok((client.sidebar()?, select)));
+                        ((client, rx), result, starting)
+                    })
+                    .await;
+                worker = state;
+                if desktop
+                    .update_in(cx, |this, window, cx| {
+                        if starting {
+                            this.pending = false;
+                        }
+                        match result {
+                            Ok((rows, select)) => this.refresh(rows, select, window, cx),
+                            Err(e) => {
+                                this.error = Some(e.to_string());
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        desktop
+    }
+
+    fn refresh(
+        &mut self,
+        rows: Vec<SessionRow>,
+        select: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if select.is_none() && rows == self.rows {
+            return;
+        }
+        let old = &self.rows[self.selected];
+        let id = select.unwrap_or(old.session.id);
+        let Some(index) = rows.iter().position(|row| row.session.id == id) else {
+            return;
+        };
+        let next = &rows[index];
+        let switch = old.session != next.session || old.live != next.live;
+        if self.selected != index {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+        self.rows = rows;
+        self.selected = index;
+        if switch {
+            self.select(index, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = index;
+        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        self.error = None;
+        let row = &self.rows[index];
+        self.pane = if row.live {
+            let shell = Shell {
+                session: row.session.clone(),
+                socket: self.socket.clone(),
+            };
+            Some(cx.new(|cx| Pane::new(shell, self.width(), window, cx)))
+        } else {
+            self.focus.focus(window, cx);
+            None
+        };
+        cx.notify();
+    }
+
+    fn width(&self) -> f32 {
+        if self.hidden { 0. } else { WIDTH }
+    }
+
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.hidden = !self.hidden;
+        if let Some(pane) = &self.pane {
+            pane.update(cx, |pane, cx| {
+                pane.sidebar_width = self.width();
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    fn start(&mut self, command: Command, cx: &mut Context<Self>) {
+        if !self.pending {
+            self.pending = self.commands.send(command).is_ok();
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    fn last_workspace(&self) -> &std::path::Path {
+        &self
+            .rows
+            .iter()
+            .max_by_key(|r| r.session.id)
+            .unwrap()
+            .session
+            .workspace
+    }
+
+    fn new_terminal(&mut self, cx: &mut Context<Self>) {
+        self.start(Command::Create(self.last_workspace().to_owned()), cx);
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        let primary = if cfg!(target_os = "macos") {
+            mods.platform && !mods.control
+        } else {
+            mods.control && !mods.platform
+        };
+        if primary && !mods.alt {
+            match key.key.to_ascii_lowercase().as_str() {
+                "n" if mods.shift => self.new_terminal(cx),
+                "b" if mods.shift => self.toggle(cx),
+                "tab" => {
+                    let count = self.rows.len();
+                    let step = if mods.shift { count - 1 } else { 1 };
+                    if count > 1 {
+                        self.select((self.selected + step) % count, window, cx);
+                    }
+                }
+                _ => return,
+            }
+        } else if key.key == "enter" && mods == Modifiers::default() {
+            let id = self.rows[self.selected].session.id;
+            if self.pane.is_some() {
+                let _ = self.commands.send(Command::Activity(id));
+                return;
+            }
+            self.start(Command::Reopen(id), cx);
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+    }
+}

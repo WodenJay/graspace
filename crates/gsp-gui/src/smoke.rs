@@ -1,4 +1,4 @@
-use crate::pane::Pane;
+use crate::sidebar::{Desktop, ENDED};
 use anyhow::{Result, bail, ensure};
 use gpui_kit::{test::TestWindowExt, *};
 use std::{
@@ -26,7 +26,7 @@ pub fn initialize_size(window: &mut Window, cx: &mut App) {
             std::ptr::null_mut(),
             0,
             0,
-            (1012. * scale) as i32,
+            (1280. * scale) as i32,
             (800. * scale) as i32,
             SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER,
         )
@@ -45,25 +45,38 @@ pub fn commands() -> Result<Vec<String>> {
 pub async fn drive(
     steps: Vec<String>,
     handle: AnyWindowHandle,
-    pane: Entity<Pane>,
+    desktop: Entity<Desktop>,
     cx: &mut AsyncApp,
 ) -> Result<()> {
     handle.update(cx, |_, window, cx| {
-        pane.read(cx).focus.clone().focus(window, cx);
+        if let Some(pane) = &desktop.read(cx).pane {
+            pane.read(cx).focus.clone().focus(window, cx);
+        }
         window.render_frame(cx);
     })?;
     for step in steps {
         let (op, value) = step.split_once(' ').unwrap_or((&step, ""));
         match op {
+            "click" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                w.click(SharedString::from(value.to_owned()), cx);
+            })?,
             "type" => handle.update(cx, |_, w, cx| w.input(value, cx))?,
             "key" => handle.update(cx, |_, w, cx| w.press(value, cx))?,
             "wait" => {
                 let deadline = Instant::now() + Duration::from_secs(15);
                 loop {
                     let (error, screen) = cx.update(|cx| {
+                        let desktop = desktop.read(cx);
+                        if desktop.pending {
+                            return (None, String::new());
+                        }
+                        let Some(pane) = &desktop.pane else {
+                            return (desktop.error.clone(), ENDED.to_owned());
+                        };
                         let pane = pane.read(cx);
                         (
-                            pane.error.clone(),
+                            desktop.error.clone().or_else(|| pane.error.clone()),
                             pane.frame
                                 .rows
                                 .iter()
