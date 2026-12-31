@@ -410,6 +410,7 @@ impl Desktop {
 
     fn general(&self, cx: &Context<Self>) -> Div {
         let colors = self.colors();
+        let path = super::workspace_label(&self.sidebar.workspace(gsp_core::PLAYGROUND).directory);
         let buttons = group(colors)
             .when(self.has_agent, |group| {
                 group.child(self.choice(
@@ -447,6 +448,38 @@ impl Desktop {
                 "Shell",
                 "The program to run in new terminals",
                 self.shell_picker(cx),
+            ))
+            .child(row(
+                colors,
+                "Playground folder",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::TIGHT))
+                    .child("Only new Playground sessions start here")
+                    .child(
+                        div()
+                            .id("playground-path")
+                            .truncate()
+                            .child(path.clone())
+                            .tooltip(move |w, cx| {
+                                component::tooltip::Tooltip::new(path.clone()).build(w, cx)
+                            }),
+                    ),
+                div().id("change-playground").test_support().child(
+                    action("choose-folder", "Change folder…").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.choose_folder(
+                                |path| {
+                                    super::Command::Organize(
+                                        gsp_core::Organize::SetPlaygroundDirectory(path),
+                                    )
+                                },
+                                cx,
+                            );
+                        },
+                    )),
+                ),
             ))
             .child(heading(colors, "Application"))
             .child(row(

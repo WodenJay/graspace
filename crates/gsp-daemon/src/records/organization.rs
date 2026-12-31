@@ -17,8 +17,10 @@ pub struct Organization {
     labels: BTreeMap<u64, Label>,
     workspaces: Vec<Workspace>,
     selected_workspace: Option<u64>,
-    archived_workspaces: std::collections::BTreeSet<u64>,
-    archived: std::collections::BTreeSet<u64>,
+    archived_workspaces: BTreeSet<u64>,
+    playground_folded: bool,
+    playground_directory: Option<std::path::PathBuf>,
+    archived: BTreeSet<u64>,
     updated: BTreeMap<u64, u64>,
     selected: Option<u64>,
     pub completed: BTreeMap<u64, Completion>,
@@ -32,13 +34,28 @@ fn name(text: &str) -> Result<String, Failure> {
     Ok(text.to_owned())
 }
 
+fn directory_key(path: &std::path::Path) -> Result<std::path::PathBuf, Failure> {
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(Failure::WorkspaceNotFound(path.to_owned()));
+    }
+    let key = path
+        .canonicalize()
+        .map_err(|_| Failure::WorkspaceNotFound(path.to_owned()))?;
+    #[cfg(windows)]
+    let key = std::path::PathBuf::from(key.to_string_lossy().to_lowercase());
+    Ok(key)
+}
+
 impl Organization {
     pub fn workspace(&self, id: u64) -> Result<Workspace, Failure> {
         if id == PLAYGROUND {
             return Ok(Workspace {
                 id,
                 name: "Playground".into(),
-                directory: std::env::temp_dir().join("graspace-playground"),
+                directory: self
+                    .playground_directory
+                    .clone()
+                    .unwrap_or_else(|| std::env::temp_dir().join("graspace-playground")),
             });
         }
         self.workspaces
@@ -60,22 +77,11 @@ impl Organization {
     }
 
     pub fn add_workspace(&mut self, directory: std::path::PathBuf) -> Result<Workspace, Failure> {
-        if !directory.is_absolute() || !directory.is_dir() {
-            return Err(Failure::WorkspaceNotFound(directory));
-        }
-        let key = |path: &std::path::Path| {
-            #[cfg(windows)]
-            return path
-                .canonicalize()
-                .map(|p| std::path::PathBuf::from(p.to_string_lossy().to_lowercase()));
-            #[cfg(not(windows))]
-            path.canonicalize()
-        };
-        let target = key(&directory).map_err(|_| Failure::WorkspaceNotFound(directory.clone()))?;
+        let target = directory_key(&directory)?;
         let workspace = self
             .all()
             .into_iter()
-            .find(|w| key(&w.directory).ok().as_ref() == Some(&target))
+            .find(|w| directory_key(&w.directory).ok().as_ref() == Some(&target))
             .unwrap_or_else(|| {
                 self.last_workspace += 1;
                 let workspace = Workspace {
@@ -188,6 +194,7 @@ impl Organization {
             .into_iter()
             .partition(|w| !self.archived_workspaces.contains(&w.id));
         Sidebar {
+            playground_folded: self.playground_folded,
             selected: self.selected,
             selected_workspace: self.selected_workspace,
             rows,
@@ -206,6 +213,18 @@ impl Organization {
             }
         };
         match change {
+            Organize::TogglePlayground => self.playground_folded = !self.playground_folded,
+            Organize::SetPlaygroundDirectory(directory) => {
+                let target = directory_key(&directory)?;
+                if self
+                    .workspaces
+                    .iter()
+                    .any(|w| directory_key(&w.directory).as_ref() == Ok(&target))
+                {
+                    return Err(Failure::WorkspaceConflict);
+                }
+                self.playground_directory = Some(directory);
+            }
             Organize::Select(id) => {
                 self.selected = Some(session_id(id)?);
                 self.selected_workspace = None;

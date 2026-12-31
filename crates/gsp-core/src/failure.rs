@@ -10,6 +10,7 @@ pub enum Failure {
     WorkspaceNotFound(PathBuf),
     ConversationNotFound,
     Other(String),
+    WorkspaceConflict,
 }
 
 impl fmt::Display for Failure {
@@ -25,6 +26,7 @@ impl fmt::Display for Failure {
             Self::ConversationNotFound => f.write_str(
                 "Cannot find this conversation. Restore its history and retry, or start a new session.",
             ),
+            Self::WorkspaceConflict => f.write_str("This folder already belongs to a workspace. Choose another folder."),
             Self::Other(detail) => f.write_str(detail),
         }
     }
