@@ -49,14 +49,35 @@ impl Desktop {
         let _ = self.commands.send(Command::Archive(id, confirmed));
     }
 
-    pub(super) fn confirm_archive(&self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_action(
+        &self,
+        id: u64,
+        resume: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(row) = self.sidebar.rows.iter().find(|r| r.session.id == id) else {
             return;
         };
-        let text = format!(
-            "“{}” is still running. Archiving stops it. You can restore it from Sessions.",
-            row.title()
-        );
+        let (title, text, action) = if resume {
+            (
+                "Resume with default settings?",
+                format!(
+                    "“{}” used custom options. Resuming without them may give the agent access to more tools.",
+                    row.title()
+                ),
+                "Resume with defaults",
+            )
+        } else {
+            (
+                "Archive this session?",
+                format!(
+                    "“{}” is still running. Archiving stops it. You can restore it from Sessions.",
+                    row.title()
+                ),
+                "Stop and archive",
+            )
+        };
         let view = cx.weak_entity();
         w.open_alert_dialog(cx, move |dialog, _, cx| {
             let view = view.clone();
@@ -67,12 +88,18 @@ impl Desktop {
                 .entrance(component::dialog::DialogEntrance::FadeSlide)
                 .centered()
                 .width(px(402.))
-                .title("Archive this session?")
+                .title(title)
                 .close_button(false)
                 .child(text.clone())
-                .ok_text("Stop and archive")
+                .ok_text(action)
                 .on_ok(move |_, _, cx| {
-                    let _ = view.update(cx, |this, _| this.archive(id, true));
+                    let _ = view.update(cx, |this, cx| {
+                        if resume {
+                            this.start(Command::Reopen(id, true), cx);
+                        } else {
+                            this.archive(id, true);
+                        }
+                    });
                     true
                 })
         });
@@ -115,7 +142,7 @@ impl Desktop {
         if let Some(i) = self.sidebar.rows.iter().position(|r| r.session.id == id) {
             self.select(i, w, cx);
         } else {
-            self.start(Command::Reopen(id), cx);
+            self.start(Command::Reopen(id, false), cx);
         }
     }
 

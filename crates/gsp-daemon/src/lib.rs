@@ -90,8 +90,13 @@ impl Client {
         }
     }
     pub fn reopen(&self, id: u64) -> io::Result<Session> {
-        match self.request(Request::Reopen(id))? {
-            Reply::Created(row) => Ok(row),
+        self.reopen_with_defaults(id, false)?
+            .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+    }
+    pub fn reopen_with_defaults(&self, id: u64, confirmed: bool) -> io::Result<Option<Session>> {
+        match self.request(Request::Reopen { id, confirmed })? {
+            Reply::Created(row) => Ok(Some(row)),
+            Reply::ConfirmDefaults => Ok(None),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
@@ -365,7 +370,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                 organization = labels;
                 Ok(Reply::Updated)
             }
-            Request::Reopen(id) => {
+            Request::Reopen { id, confirmed } => {
                 let mut next = sessions.clone();
                 let session = next
                     .iter_mut()
@@ -376,6 +381,15 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                     .contains_key(&session.terminal)
                 {
                     return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                // Dropping launch restrictions can grant additional tools.
+                if let Some(agent) = &mut session.agent
+                    && agent.restricted
+                {
+                    if !confirmed {
+                        return Ok(Reply::ConfirmDefaults);
+                    }
+                    agent.restricted = false;
                 }
                 // Keep the restored row available for retry even if its workspace is missing.
                 let mut labels = organization.clone();

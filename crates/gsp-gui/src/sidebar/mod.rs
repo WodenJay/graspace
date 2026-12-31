@@ -36,7 +36,7 @@ fn user_message(error: io::Error) -> String {
 
 enum Command {
     Create(PathBuf, Kind),
-    Reopen(u64),
+    Reopen(u64, bool),
     Activity(u64),
     Viewing(Option<u64>),
     Organize(Organize),
@@ -46,6 +46,7 @@ enum Command {
 enum Outcome {
     Select(u64),
     Confirm(u64),
+    ConfirmDefaults(u64),
     Activate(Activation),
     Updated,
 }
@@ -59,7 +60,12 @@ impl Command {
         match self {
             Self::Create(path, Kind::Agent) => Ok(Outcome::Select(client.create_agent(&path)?.id)),
             Self::Create(path, Kind::Terminal) => Ok(Outcome::Select(client.create(&path)?.id)),
-            Self::Reopen(id) => Ok(Outcome::Select(client.reopen(id)?.id)),
+            Self::Reopen(id, confirmed) => {
+                Ok(match client.reopen_with_defaults(id, confirmed)? {
+                    Some(row) => Outcome::Select(row.id),
+                    None => Outcome::ConfirmDefaults(id),
+                })
+            }
             Self::Organize(change) => {
                 client.organize(change)?;
                 Ok(Outcome::Updated)
@@ -192,7 +198,7 @@ impl Desktop {
                     .spawn(async move {
                         let command = rx.recv_timeout(Duration::from_millis(500)).ok();
                         let starting =
-                            matches!(command, Some(Command::Create(..) | Command::Reopen(_)));
+                            matches!(command, Some(Command::Create(..) | Command::Reopen(..)));
                         let result = match command {
                             Some(cmd) => cmd.execute(&client, &mut viewing),
                             None => client
@@ -213,8 +219,12 @@ impl Desktop {
                             Ok((rows, outcome)) => {
                                 let select = match outcome {
                                     Outcome::Select(id) => Some(id),
+                                    Outcome::ConfirmDefaults(id) => {
+                                        this.confirm_action(id, true, window, cx);
+                                        None
+                                    }
                                     Outcome::Confirm(id) => {
-                                        this.confirm_archive(id, window, cx);
+                                        this.confirm_action(id, false, window, cx);
                                         None
                                     }
                                     Outcome::Activate(action) => {
@@ -359,7 +369,7 @@ impl Desktop {
         } else {
             self.focus.focus(window, cx);
             if row.session.terminal.is_empty() {
-                self.start(Command::Reopen(row.session.id), cx);
+                self.start(Command::Reopen(row.session.id, false), cx);
             }
             None
         };
@@ -493,7 +503,10 @@ impl Desktop {
             && self.pane.is_none()
             && let Some(index) = self.selected
         {
-            self.start(Command::Reopen(self.sidebar.rows[index].session.id), cx);
+            self.start(
+                Command::Reopen(self.sidebar.rows[index].session.id, false),
+                cx,
+            );
         } else {
             return;
         }

@@ -642,7 +642,11 @@ fn conversations() -> io::Result<()> {
         .append(true)
         .open(directory.join("2026-12-30_ext.jsonl"))?
         .write_all(b"{\"type\":\"session_info\",\"name\":\"Outside\"}\n")?;
-    emit(home, &shell.terminal, &resume.replace("YWJj", "ZXh0"))?;
+    emit(
+        home,
+        &shell.terminal,
+        &resume.replace("YWJj", "ZXh0,LS1uby10b29scw=="),
+    )?;
     wait_for(&client, |rows| {
         rows.len() == 4 && rows[0].title() == "Outside"
     })?;
@@ -673,6 +677,22 @@ fn conversations() -> io::Result<()> {
     let client = connect(home)?;
     assert_eq!(titles(&client)?, before);
     assert!(!home.join("argv").exists());
+    let external = client
+        .sidebar()?
+        .rows
+        .into_iter()
+        .find(|r| r.title() == "Outside")
+        .unwrap();
+    assert!(client.reopen(external.session.id).is_err());
+    assert!(!home.join("argv").exists());
+    client
+        .reopen_with_defaults(external.session.id, true)?
+        .unwrap();
+    assert_eq!(
+        std::fs::read(home.join("argv"))?,
+        serde_json::to_vec(&serde_json::json!([program, "--session", "ext"]))?
+    );
+    std::fs::remove_file(home.join("argv"))?;
     std::fs::remove_file(directory.join("2026-12-30_abc.jsonl"))?;
     let error = client.reopen(session.id).unwrap_err().to_string();
     assert!(
