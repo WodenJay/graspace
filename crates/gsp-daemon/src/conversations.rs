@@ -237,6 +237,11 @@ fn identify(rows: &mut Vec<Session>, index: usize, mut incoming: Agent, live: &L
         let mut matched = rows[target].clone();
         incoming.title = matched.agent.and_then(|a| a.title).or(incoming.title);
         matched.agent = Some(incoming);
+        // Confirming the resumed identity is not new activity.
+        if target == index {
+            rows[index] = matched;
+            return;
+        }
         matched.terminal = std::mem::take(&mut rows[index].terminal);
         let source = rows[index].id;
         rows.retain(|r| r.id != matched.id && (!provisional || r.id != source));

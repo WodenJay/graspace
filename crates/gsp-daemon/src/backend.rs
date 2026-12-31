@@ -13,7 +13,10 @@ pub struct Backend {
 }
 
 impl Backend {
-    pub fn start(home: &Path) -> io::Result<Self> {
+    pub fn start(
+        home: &Path,
+        before_fresh_start: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Self> {
         let owner = home.join("owner");
         match fs::read(&owner) {
             Ok(bytes) => {
@@ -41,6 +44,8 @@ impl Backend {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
         }
+        // A new server may reuse terminal addresses. Invalidate them before publishing its owner.
+        before_fresh_start()?;
         let name = tempfile::Builder::new()
             .prefix("graspace-")
             .rand_bytes(20)
@@ -109,7 +114,13 @@ impl Backend {
         selected: Option<&Path>,
     ) -> io::Result<String> {
         if !workspace.is_absolute() || !workspace.is_dir() {
-            return Err(io::ErrorKind::InvalidInput.into());
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "Cannot open workspace: {}. Restore the folder and retry, or choose another workspace for a new session.",
+                    workspace.display()
+                ),
+            ));
         }
         let mut rpc = Connection::connect(&self.socket)?;
         if rpc.pid()? != self.pid {

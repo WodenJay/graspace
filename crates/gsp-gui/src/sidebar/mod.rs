@@ -63,7 +63,7 @@ pub struct Desktop {
     shells: Vec<PathBuf>,
     preferences: Client,
     save_error: bool,
-    selected: usize,
+    selected: Option<usize>,
     socket: PathBuf,
     commands: mpsc::Sender<Command>,
     pub pane: Option<Entity<Pane>>,
@@ -99,7 +99,7 @@ impl Desktop {
             quick: None,
             menu: None,
             rename: None,
-            selected: 0,
+            selected: None,
             pane: None,
             pending: false,
             error: None,
@@ -107,7 +107,16 @@ impl Desktop {
             hidden: false,
             scroll: Default::default(),
         };
-        desktop.select(0, window, cx);
+        if let Some(index) = desktop
+            .sidebar
+            .rows
+            .iter()
+            .position(|row| !row.session.terminal.is_empty())
+        {
+            desktop.select(index, window, cx);
+        } else {
+            desktop.focus.focus(window, cx);
+        }
         // Serialize writes with snapshots so an older poll can't undo a new selection.
         cx.spawn_in(window, async move |desktop, cx| {
             let mut worker = (client, rx);
@@ -169,7 +178,7 @@ impl Desktop {
         if select.is_none() && sidebar == self.sidebar {
             return;
         }
-        let old = self.sidebar.rows.get(self.selected);
+        let old = self.selected.map(|i| &self.sidebar.rows[i]);
         let rows = &sidebar.rows;
         // Follow the terminal across conversation switches, even if its provisional row vanished.
         let index = select
@@ -184,13 +193,16 @@ impl Desktop {
                 rows.iter().position(|r| r.session.id == old.session.id)
             })
             .or_else(|| {
+                old?;
+                if self.page.is_some() {
+                    return None;
+                }
                 rows.iter()
                     .enumerate()
                     .max_by_key(|(_, r)| r.updated)
                     .map(|(i, _)| i)
-            })
-            .unwrap_or(0);
-        let next = rows.get(index);
+            });
+        let next = index.map(|i| &rows[i]);
         let switch = select.is_some()
             || old.zip(next).is_none_or(|(a, b)| {
                 a.session.terminal != b.session.terminal
@@ -200,29 +212,25 @@ impl Desktop {
         let moved = self.selected != index || old.map(|r| r.group()) != next.map(|r| r.group());
         self.items = projects::items(&sidebar);
         self.sidebar = sidebar;
-        if moved {
-            self.reveal(index);
-        }
         self.selected = index;
-        if switch && select.is_none() && self.page.is_some() {
+        if let Some(index) = index {
+            if switch && (select.is_some() || self.page.is_none()) {
+                self.select(index, window, cx);
+            } else if moved {
+                self.reveal(index);
+            }
+        } else {
             self.pane = None;
-        } else if switch {
-            self.select(index, window, cx);
         }
         cx.notify();
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.page = None;
-        self.selected = index;
+        self.selected = Some(index);
         self.reveal(index);
         self.error = None;
-        let Some(row) = self.sidebar.rows.get(index) else {
-            self.pane = None;
-            self.focus.focus(window, cx);
-            cx.notify();
-            return;
-        };
+        let row = &self.sidebar.rows[index];
         self.pane = if row.live {
             let shell = Shell {
                 session: row.session.clone(),
@@ -230,8 +238,11 @@ impl Desktop {
             };
             let pane = cx.new(|cx| Pane::new(shell, self.width(), &self.settings, window, cx));
             cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
-                let id = this.sidebar.rows[this.selected].session.id;
-                let _ = this.commands.send(Command::Activity(id));
+                if let Some(index) = this.selected {
+                    let _ = this
+                        .commands
+                        .send(Command::Activity(this.sidebar.rows[index].session.id));
+                }
             })
             .detach();
             Some(pane)
@@ -281,10 +292,10 @@ impl Desktop {
     }
 
     pub fn ended(&self) -> &'static str {
-        if self.sidebar.rows.is_empty() {
-            return "No active sessions";
-        }
-        if self.sidebar.rows[self.selected].session.agent.is_some() {
+        let Some(index) = self.selected else {
+            return "No session open";
+        };
+        if self.sidebar.rows[index].session.agent.is_some() {
             "Session ended. Press Enter to resume."
         } else {
             "Shell closed. Press Enter to open a new one."
@@ -329,9 +340,14 @@ impl Desktop {
                 "b" if mods.shift => self.toggle(cx),
                 "tab" => {
                     let count = self.sidebar.rows.len();
-                    if count > 1 {
+                    if count > 0 && (count > 1 || self.selected.is_none() || self.page.is_some()) {
                         let step = if mods.shift { count - 1 } else { 1 };
-                        self.select((self.selected + step) % count, window, cx);
+                        let index = self
+                            .selected
+                            .map_or(if mods.shift { count - 1 } else { 0 }, |i| {
+                                (i + step) % count
+                            });
+                        self.select(index, window, cx);
                     }
                 }
                 _ => return,
@@ -340,13 +356,10 @@ impl Desktop {
             && mods == Modifiers::default()
             && self.focus.is_focused(window)
             && self.page.is_none()
-            && !self.sidebar.rows.is_empty()
             && self.pane.is_none()
+            && let Some(index) = self.selected
         {
-            self.start(
-                Command::Reopen(self.sidebar.rows[self.selected].session.id),
-                cx,
-            );
+            self.start(Command::Reopen(self.sidebar.rows[index].session.id), cx);
         } else {
             return;
         }

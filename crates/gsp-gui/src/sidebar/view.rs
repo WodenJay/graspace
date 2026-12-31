@@ -16,10 +16,10 @@ pub(super) struct Colors {
     pub(super) secondary: u32,
     pub(super) muted: u32,
     pub(super) side: u32,
-    pub(super) pane: u32,
+    pane: u32,
     pub(super) hover: u32,
     pub(super) selected: u32,
-    pub(super) edge: u32,
+    edge: u32,
 }
 impl Desktop {
     pub(super) fn colors(&self) -> Colors {
@@ -299,7 +299,7 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.colors();
-        let row = self.sidebar.rows.get(self.selected);
+        let row = self.selected.map(|index| &self.sidebar.rows[index]);
         let header = div()
             .flex()
             .items_center()
@@ -311,20 +311,21 @@ impl Render for Desktop {
             .when(self.hidden, |el| {
                 el.pl(px(14.)).child(Self::toggle_button(colors, cx))
             })
-            .when_some(row, |el, row| {
-                el.child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate()
-                        .child(row.title().into_owned()),
-                )
-                .child(
-                    div()
-                        .text_color(rgb(colors.muted))
-                        .text_size(px(12.5))
-                        .truncate()
-                        .child(row.session.workspace.display().to_string()),
-                )
+            .when_some(row, |header, row| {
+                header
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(row.title().into_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(colors.muted))
+                            .text_size(px(12.5))
+                            .truncate()
+                            .child(row.session.workspace.display().to_string()),
+                    )
             });
         div()
             .size_full()
@@ -371,21 +372,51 @@ impl Render for Desktop {
                                 )
                             },
                         )
-                        .when(self.error.is_some(), |el| {
-                            el.child("Could not update sessions. Try again.")
+                        .when_some(self.error.clone(), |el, message| {
+                            el.child(div().px(px(24.)).child(message))
                         })
                         .when_some(self.pane.clone(), |el, pane| {
                             el.child(div().flex_1().min_h_0().child(pane))
                         })
-                        .when(self.pane.is_none(), |el| {
+                        .when(row.is_none(), |el| {
                             el.child(
                                 div()
-                                    .px(px(24.))
-                                    .pt(px(8.))
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .pb(px(52.))
+                                    .gap(px(14.))
                                     .text_color(rgb(colors.muted))
-                                    .child(self.ended()),
+                                    .child(self.ended())
+                                    .child(
+                                        Button::new("start-session")
+                                            .label(match self.new_button() {
+                                                Kind::Agent => "New session",
+                                                Kind::Terminal => "New terminal",
+                                            })
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.new_session(cx)),
+                                            ),
+                                    ),
                             )
-                        }),
+                        })
+                        .when(
+                            row.is_some()
+                                && self.pane.is_none()
+                                && !self.pending
+                                && self.error.is_none(),
+                            |el| {
+                                el.child(
+                                    div()
+                                        .px(px(24.))
+                                        .pt(px(8.))
+                                        .text_color(rgb(colors.muted))
+                                        .child(self.ended()),
+                                )
+                            },
+                        ),
                 )
             })
             .when_some(self.quick.as_ref(), |el, quick| {
