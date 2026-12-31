@@ -59,11 +59,12 @@ pub fn lookup(workspace: &Path, id: &str) -> Option<Option<String>> {
 }
 
 fn lookup_title(reader: impl BufRead) -> Option<String> {
-    let lines = reader.take(1024 * 1024).lines();
+    let mut reader = reader;
+    let mut line = Vec::new();
     let mut name = None;
     let mut first = None;
-    for line in lines.map_while(Result::ok) {
-        let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+    while next_line(&mut reader, &mut line).unwrap_or(false) {
+        let Ok(entry) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
         if entry["type"] == "session_info" {
@@ -75,6 +76,19 @@ fn lookup_title(reader: impl BufRead) -> Option<String> {
         }
     }
     name.or(first)
+}
+
+// Bound each entry, not the file: a rename can follow a large tool result.
+fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<bool> {
+    const LIMIT: u64 = 32 << 20;
+    loop {
+        line.clear();
+        let n = reader.by_ref().take(LIMIT).read_until(b'\n', line)?;
+        if n as u64 != LIMIT || line.ends_with(b"\n") {
+            return Ok(n != 0);
+        }
+        reader.skip_until(b'\n')?;
+    }
 }
 
 // Decode content only for assistant messages, never screenshots or tool results.
@@ -238,6 +252,15 @@ pub fn conversation_name(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lookup_uses_the_latest_rename_in_long_history() {
+        let first = r#"{"type":"session_info","name":"Original"}"#;
+        let response = serde_json::json!({"type":"message","message":{"role":"assistant","content":"x".repeat(1024*1024)}});
+        let last = r#"{"type":"session_info","name":"Renamed"}"#;
+        let lines = format!("{first}\n{response}\n{last}\n");
+        assert_eq!(lookup_title(lines.as_bytes()).as_deref(), Some("Renamed"));
+    }
 
     #[test]
     fn lookup_uses_the_first_prompt_without_skill_instructions() {
