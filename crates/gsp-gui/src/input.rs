@@ -1,8 +1,4 @@
-use crate::{
-    pane::Pane,
-    render::{HEIGHT, WIDTH},
-    shell::Input,
-};
+use crate::{pane::Pane, shell::Input};
 use gpui_kit::*;
 use gsp_terminal::KeyPress;
 use std::ops::Range;
@@ -58,6 +54,10 @@ impl Pane {
         {
             return;
         }
+        if self.reading_key(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let key = &event.keystroke;
         let name = key.key.as_str();
         let mods = key.modifiers;
@@ -75,13 +75,6 @@ impl Pane {
                     cx.stop_propagation();
                     return;
                 }
-                "c" if !mods.shift => {
-                    if let Some(text) = (self.selected_text)(self) {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        cx.stop_propagation();
-                        return;
-                    }
-                }
                 "tab" | "+" | "-" | "=" => return,
                 "n" | "p" | "f" | "b" if mods.shift => return,
                 _ => (),
@@ -95,6 +88,9 @@ impl Pane {
         {
             return;
         }
+        if name == "enter" && mods == Modifiers::default() {
+            cx.emit(crate::pane::Submitted);
+        }
         let _ = self.tx.send(Input::Key(KeyPress {
             key: name.into(),
             shift: mods.shift,
@@ -106,7 +102,10 @@ impl Pane {
 
     fn input_offset(&self) -> Point<Pixels> {
         let (x, y) = self.frame.input_position.unwrap_or_default();
-        point(px(x as f32 * WIDTH), px(y as f32 * HEIGHT))
+        point(
+            px(x as f32 * self.metrics.width),
+            px(y as f32 * self.metrics.height),
+        )
     }
 
     pub fn input_layer(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -130,7 +129,8 @@ impl Pane {
                     .top(offset.y)
                     .bg(rgb(self.frame.background))
                     .underline()
-                    .line_height(px(HEIGHT))
+                    .line_height(px(self.metrics.height))
+                    .text_size(px(self.metrics.font))
                     .child(self.composition.text.clone()),
             );
         }
@@ -139,7 +139,13 @@ impl Pane {
 }
 
 impl EntityInputHandler for Pane {
-    fn paste(&mut self, item: ClipboardItem, _: &mut Window, _: &mut Context<Self>) {
+    fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+        if self.reading.query.is_some() {
+            if let Some(text) = item.text() {
+                self.find_text(&text, cx);
+            }
+            return;
+        }
         // pi reads the image itself, even when the clipboard also advertises text.
         if item
             .entries()
@@ -160,7 +166,7 @@ impl EntityInputHandler for Pane {
         cx: &mut Context<Self>,
     ) {
         self.unmark_text(window, cx);
-        if self.focus.is_focused(window) && !text.is_empty() {
+        if self.focus.is_focused(window) && !text.is_empty() && !self.find_text(text, cx) {
             let _ = self.tx.send(Input::Bytes(text.as_bytes().to_vec()));
         }
     }
@@ -224,7 +230,7 @@ impl EntityInputHandler for Pane {
     ) -> Option<Bounds<Pixels>> {
         Some(Bounds::new(
             bounds.origin + self.input_offset(),
-            size(px(WIDTH), px(HEIGHT)),
+            size(px(self.metrics.width), px(self.metrics.height)),
         ))
     }
 

@@ -3377,6 +3377,7 @@ dependencies = [
  "gsp-daemon",
  "gsp-herdr-client",
  "gsp-terminal",
+ "image",
  "raw-window-handle",
  "windows-sys 0.61.2",
 ]
@@ -4270,6 +4271,7 @@ dependencies = [
  "bitflags 2.13.3",
  "int-enum",
  "libghostty-vt-sys",
+ "png",
 ]
 
 [[package]]

@@ -1,5 +1,7 @@
 use crate::{
-    input, render,
+    input,
+    reading::{Metrics, Reading, Response},
+    render,
     shell::{Grid, Input, Shell},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -15,16 +17,22 @@ pub struct Pane {
     pub error: Option<String>,
     pub sidebar_width: f32,
     pub(crate) tx: Sender<Input>,
+    pub(super) reading: Reading,
+    pub(super) metrics: Metrics,
+    images: render::Textures,
+    last_font: f32,
     pub(crate) composition: input::Composition,
-    pub(crate) selected_text: fn(&Pane) -> Option<String>,
     grid: Grid,
     blink_on: bool,
 }
-fn grid(window: &Window, sidebar_width: f32) -> Grid {
+pub struct Submitted;
+impl EventEmitter<Submitted> for Pane {}
+
+fn grid(window: &Window, sidebar_width: f32, metrics: Metrics) -> Grid {
     let viewport = window.viewport_size();
     (
-        ((f32::from(viewport.width) - sidebar_width - 48.) / render::WIDTH).max(1.) as u16,
-        ((f32::from(viewport.height) - 84.) / render::HEIGHT).max(1.) as u16,
+        ((f32::from(viewport.width) - sidebar_width - 48.) / metrics.width).max(1.) as u16,
+        ((f32::from(viewport.height) - 84.) / metrics.height).max(1.) as u16,
     )
 }
 impl Pane {
@@ -43,8 +51,10 @@ impl Pane {
             }
         })
         .detach();
-        let grid = grid(window, sidebar_width);
-        let (tx, latest) = shell.start(grid);
+        let metrics = Metrics::new(13.);
+        let grid = grid(window, sidebar_width, metrics);
+        let (tx, latest, responses) = shell.start(grid, metrics);
+        let hidden = std::env::var_os("GSP_SMOKE").is_some();
         cx.spawn(async move |pane, cx| {
             let mut blink = Instant::now();
             loop {
@@ -52,11 +62,25 @@ impl Pane {
                     .timer(Duration::from_millis(16))
                     .await;
                 let frame = latest.lock().unwrap().take();
-                if frame.is_none() && blink.elapsed() < Duration::from_millis(550) {
+                let mut events = responses.try_iter().peekable();
+                if frame.is_none()
+                    && events.peek().is_none()
+                    && blink.elapsed() < Duration::from_millis(550)
+                {
                     continue;
                 }
                 if pane
                     .update(cx, |pane, cx| {
+                        for event in events {
+                            match event {
+                                Response::Copy(text) if !hidden => {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text))
+                                }
+                                Response::Open(url) if !hidden => cx.open_url(&url),
+                                Response::Matches(result) => pane.reading.matches = result,
+                                _ => (),
+                            }
+                        }
                         match frame {
                             Some(Ok(frame)) => {
                                 pane.frame = frame;
@@ -79,6 +103,10 @@ impl Pane {
         .detach();
         Self {
             sidebar_width,
+            metrics,
+            last_font: metrics.font,
+            images: Default::default(),
+            reading: Reading::default(),
             focus,
             tx,
             grid,
@@ -87,7 +115,6 @@ impl Pane {
                 ..Default::default()
             }),
             composition: Default::default(),
-            selected_text: |_| None,
             blink_on: true,
             error: None,
         }
@@ -95,16 +122,17 @@ impl Pane {
 }
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let next = grid(window, self.sidebar_width);
-        if self.grid != next {
+        let next = grid(window, self.sidebar_width, self.metrics);
+        if self.grid != next || self.last_font != self.metrics.font {
+            self.last_font = self.metrics.font;
             self.grid = next;
-            let _ = self.tx.send(Input::Resize(next));
+            let _ = self.tx.send(Input::Resize(next, self.metrics));
         }
         div()
             .size_full()
             .flex()
             .flex_col()
-            .overflow_hidden()
+            .relative()
             .bg(rgb(self.frame.background))
             .text_color(rgb(0xededef))
             .font_family("Geist")
@@ -115,13 +143,46 @@ impl Render for Pane {
             .track_focus(&self.focus)
             .key_context("Terminal")
             .on_key_down(cx.listener(Self::key_down))
+            .when_some(self.reading.query.as_ref(), |el, query| {
+                let count = self
+                    .reading
+                    .matches
+                    .map(|(i, n)| format!("{i} of {n}"))
+                    .unwrap_or_else(|| {
+                        if query.is_empty() {
+                            "Enter to step".into()
+                        } else {
+                            "No matches".into()
+                        }
+                    });
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(-44.))
+                        .right(px(24.))
+                        .max_w(relative(0.7))
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .gap(px(16.))
+                        .bg(rgb(0x25272b))
+                        .rounded_md()
+                        .px(px(12.))
+                        .py(px(6.))
+                        .child(format!("Find  {query}│"))
+                        .child(div().text_color(rgb(0xb4b7bd)).child(count)),
+                )
+            })
             .child(
-                div()
+                self.surface(cx)
                     .relative()
-                    .flex()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(render::terminal(self.frame.clone(), self.blink_on))
+                    .child(render::terminal(
+                        self.frame.clone(),
+                        self.blink_on,
+                        self.metrics,
+                        self.reading.origin.clone(),
+                        self.images.update(&self.frame, window),
+                    ))
                     .child(self.input_layer(cx)),
             )
             .when(self.error.is_some(), |el| {

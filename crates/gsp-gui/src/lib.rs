@@ -1,6 +1,8 @@
 //! The desktop client of the Graspace daemon.
+mod images;
 mod input;
 mod pane;
+mod reading;
 mod render;
 mod shell;
 mod sidebar;

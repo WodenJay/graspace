@@ -141,7 +141,13 @@ impl Desktop {
                 session: row.session.clone(),
                 socket: self.socket.clone(),
             };
-            Some(cx.new(|cx| Pane::new(shell, self.width(), window, cx)))
+            let pane = cx.new(|cx| Pane::new(shell, self.width(), window, cx));
+            let id = row.session.id;
+            cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
+                let _ = this.commands.send(Command::Activity(id));
+            })
+            .detach();
+            Some(pane)
         } else {
             self.focus.focus(window, cx);
             None
@@ -207,13 +213,12 @@ impl Desktop {
                 }
                 _ => return,
             }
-        } else if key.key == "enter" && mods == Modifiers::default() {
-            let id = self.rows[self.selected].session.id;
-            if self.pane.is_some() {
-                let _ = self.commands.send(Command::Activity(id));
-                return;
-            }
-            self.start(Command::Reopen(id), cx);
+        } else if key.key == "enter"
+            && mods == Modifiers::default()
+            && self.focus.is_focused(window)
+            && self.pane.is_none()
+        {
+            self.start(Command::Reopen(self.rows[self.selected].session.id), cx);
         } else {
             return;
         }

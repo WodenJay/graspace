@@ -11,6 +11,7 @@ gsp-herdr-client = { path = "../gsp-herdr-client" }
 gsp-terminal = { path = "../gsp-terminal" }
 gsp-core = { path = "../gsp-core" }
 anyhow = "1"
+image = { version = "0.25", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"

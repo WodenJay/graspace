@@ -1,4 +1,4 @@
-use crate::render::{HEIGHT, WIDTH};
+use crate::reading::{Metrics, Request, Response};
 use anyhow::{Context, Result, bail};
 use gsp_core::{Session, SessionRow};
 use gsp_daemon::Client;
@@ -72,21 +72,36 @@ impl Shell {
             gsp_daemon::upgrade::WindowLease::acquire(&home)?,
         ))
     }
-    pub fn start(self, grid: Grid) -> (Sender<Input>, Latest) {
+    pub fn start(
+        self,
+        grid: Grid,
+        metrics: Metrics,
+    ) -> (Sender<Input>, Latest, Receiver<Response>) {
+        let (responses, events) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let latest = Latest::default();
         let slot = latest.clone();
         thread::spawn(move || {
-            if let Err(error) = self.stream(grid, rx, &slot) {
+            if let Err(error) = self.stream(grid, metrics, rx, &slot, responses) {
                 *slot.lock().unwrap() = Some(Err(error));
             }
         });
-        (tx, latest)
+        (tx, latest, events)
     }
-    fn stream(self, grid: Grid, rx: Receiver<Input>, slot: &Latest) -> Result<()> {
+    fn stream(
+        self,
+        grid: Grid,
+        metrics: Metrics,
+        rx: Receiver<Input>,
+        slot: &Latest,
+        responses: Sender<Response>,
+    ) -> Result<()> {
         let mut viewer =
             Connection::connect(&self.socket)?.attach(&self.session.terminal, grid.0, grid.1)?;
         let mut screen = Screen::new(grid.0, grid.1).map_err(anyhow::Error::from_boxed)?;
+        screen
+            .resize(grid.0, grid.1, metrics.width as u32, metrics.height as u32)
+            .map_err(anyhow::Error::from_boxed)?;
         let mut next = Instant::now();
         loop {
             // Drain output independently of the UI. Only complete frames can be skipped.
@@ -113,20 +128,35 @@ impl Shell {
                 Duration::ZERO
             };
             match rx.recv_timeout(timeout) {
-                Ok(Input::Bytes(bytes)) => viewer.input(&bytes)?,
+                Ok(Input::Bytes(bytes)) => {
+                    screen.follow_input().map_err(anyhow::Error::from_boxed)?;
+                    viewer.input(&bytes)?;
+                }
+                Ok(Input::Read(request)) => {
+                    if let Some(bytes) = request
+                        .handle(&mut screen, &responses)
+                        .map_err(anyhow::Error::from_boxed)?
+                        && !bytes.is_empty()
+                    {
+                        viewer.input(&bytes)?;
+                    }
+                }
+
                 Ok(Input::Key(key)) => {
                     let bytes = screen.key(key).map_err(anyhow::Error::from_boxed)?;
                     if !bytes.is_empty() {
+                        screen.follow_input().map_err(anyhow::Error::from_boxed)?;
                         viewer.input(&bytes)?;
                     }
                 }
                 Ok(Input::Paste(text)) => {
+                    screen.follow_input().map_err(anyhow::Error::from_boxed)?;
                     viewer.input(&screen.paste(text).map_err(anyhow::Error::from_boxed)?)?
                 }
-                Ok(Input::Resize((cols, rows))) => {
+                Ok(Input::Resize((cols, rows), metrics)) => {
                     viewer.resize(cols, rows)?;
                     screen
-                        .resize(cols, rows, WIDTH as u32, HEIGHT as u32)
+                        .resize(cols, rows, metrics.width as u32, metrics.height as u32)
                         .map_err(anyhow::Error::from_boxed)?;
                 }
                 Err(RecvTimeoutError::Disconnected) => return Ok(viewer.detach()?),
@@ -139,7 +169,8 @@ pub type Grid = (u16, u16);
 pub type Latest = Arc<Mutex<Option<Result<Arc<Frame>>>>>;
 pub enum Input {
     Bytes(Vec<u8>),
+    Resize(Grid, Metrics),
+    Read(Request),
     Key(KeyPress),
     Paste(String),
-    Resize(Grid),
 }
