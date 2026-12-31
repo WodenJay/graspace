@@ -1,4 +1,5 @@
 mod browse;
+mod chrome;
 mod dropdown;
 mod menus;
 mod projects;

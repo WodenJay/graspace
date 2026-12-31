@@ -195,6 +195,58 @@ async fn measure_switches(
     Ok(())
 }
 
+// Only query the hidden HWND. Dispatch the pointer inside GPUI, never to the desktop.
+#[cfg(windows)]
+fn check_caption(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    for (id, expected) in [
+        ("minimize", HTMINBUTTON),
+        ("maximize", HTMAXBUTTON),
+        ("close", HTCLOSE),
+        ("caption", HTCAPTION),
+        ("quick-search", HTCLIENT),
+        ("toggle-sidebar", HTCLIENT),
+        ("brand", HTCLIENT),
+        ("sidebar-edge", HTCLIENT),
+        ("top-edge", HTTOP),
+    ] {
+        let (hwnd, scale, pos) = handle.update(cx, |_, w, cx| {
+            w.render_frame(cx);
+            let id = SharedString::from(id);
+            let position = if id.as_ref() == "top-edge" {
+                point(px(500.), px(1.))
+            } else {
+                let target = w
+                    .try_find(id.clone())
+                    .with_context(|| format!("missing {id}"))?;
+                w.hover(id, cx);
+                target.bounds().center()
+            };
+            let RawWindowHandle::Win32(raw) = w.window_handle().unwrap().as_raw() else {
+                unreachable!()
+            };
+            anyhow::Ok((raw.hwnd.get() as _, w.scale_factor(), position))
+        })??;
+        // SAFETY: still on the GUI thread, with the window alive. Query outside
+        // handle.update so the native hit test can re-enter GPUI.
+        unsafe {
+            ensure!(IsWindowVisible(hwnd) == 0, "smoke window became visible");
+            let mut rect = std::mem::zeroed();
+            ensure!(GetWindowRect(hwnd, &mut rect) != 0, "window bounds");
+            let x = rect.left + (f32::from(pos.x) * scale) as i32;
+            let y = rect.top + (f32::from(pos.y) * scale) as i32;
+            let coords = (y << 16) | (x & 0xffff);
+            let hit = SendMessageW(hwnd, WM_NCHITTEST, 0, coords as isize);
+            ensure!(
+                hit == expected as isize,
+                "{id}: got hit {hit}, expected {expected}"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub async fn drive(
     steps: Vec<String>,
     handle: AnyWindowHandle,
@@ -248,6 +300,8 @@ pub async fn drive(
                 );
                 Ok(())
             })??,
+            #[cfg(windows)]
+            "check-caption" => check_caption(handle, cx)?,
             "type" => handle.update(cx, |_, w, cx| w.input(value, cx))?,
             "key" => handle.update(cx, |_, w, cx| w.press(value, cx))?,
             "measure-switches" => measure_switches(handle, &desktop, cx).await?,

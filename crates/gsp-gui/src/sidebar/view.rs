@@ -141,6 +141,7 @@ impl Desktop {
             .id("toggle-sidebar")
             .track_focus(&self.toggle_focus)
             .keyboard(colors)
+            .test_support()
             .size(px(28.))
             .flex()
             .items_center()
@@ -356,40 +357,6 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .flex_none()
-                    .h(px(52.))
-                    .pl(px(space::MD))
-                    .pr(px(space::TIGHT))
-                    .gap(px(space::TIGHT))
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(type_size::BRAND))
-                            .child("Graspace"),
-                    )
-                    .child(
-                        div()
-                            .size(px(28.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .id("quick-search")
-                            .track_focus(&self.search_focus)
-                            .keyboard(colors)
-                            .test_support()
-                            .cursor_pointer()
-                            .rounded(px(radius::CONTROL))
-                            .hover(move |el| el.bg(rgba(colors.hover)))
-                            .on_click(cx.listener(|this, _, w, cx| this.open_quick(w, cx)))
-                            .child(icon("search", colors.muted)),
-                    )
-                    .when(!self.hidden, |el| el.child(self.toggle_button(colors, cx))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_none()
                     .rounded(px(radius::ROW))
                     .group("new")
                     .pr(px(space::INSET))
@@ -445,7 +412,7 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.colors();
-        let mut layer = div().size_full();
+        let mut layer = div().size_full().flex().flex_col();
         let mut opacity = 1.;
         if let Some((old, started)) = self.theme_fade {
             let t = started.elapsed().as_secs_f32() / crate::tokens::FADE.as_secs_f32();
@@ -459,7 +426,9 @@ impl Render for Desktop {
         }
         let root = div()
             .opacity(opacity)
-            .size_full()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .flex()
             .bg(rgb(colors.pane))
             .font_family(crate::tokens::FONT)
@@ -467,7 +436,14 @@ impl Render for Desktop {
             .text_size(px(type_size::BODY))
             .track_focus(&self.focus);
         if let Some(page) = &self.settings_page {
-            return layer.child(self.render_settings(root, page, window, cx));
+            let width = if window.viewport_size().width < px(800.) {
+                168.
+            } else {
+                super::WIDTH
+            };
+            return layer
+                .child(self.title_bar(width, window, cx))
+                .child(self.render_settings(root, page, window, cx));
         }
         let reveal = base::transition(
             "sidebar-reveal",
@@ -499,35 +475,7 @@ impl Render for Desktop {
             self.leaving_quick = None;
         }
         let row = self.sidebar.current();
-        let header = div()
-            .flex()
-            .items_center()
-            .h(px(52.))
-            .flex_none()
-            .gap(px(space::ICON_GAP))
-            .px(px(space::XL))
-            .overflow_hidden()
-            .when(self.hidden, |el| {
-                el.pl(px(space::ACTION_GAP))
-                    .child(self.toggle_button(colors, cx))
-            })
-            .when_some(row, |header, row| {
-                header
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(row.title().into_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(colors.muted))
-                            .text_size(px(type_size::DETAIL))
-                            .truncate()
-                            .child(super::workspace_label(&row.session.workspace)),
-                    )
-            });
-        layer.child(
+        layer.child(self.title_bar(width, window, cx)).child(
             root.capture_key_down(cx.listener(Self::key))
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                     if event.keystroke.key == "escape"
@@ -562,7 +510,6 @@ impl Render for Desktop {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(header)
                             .when_some(
                                 row.and_then(|r| r.jump_to()).filter(|id| {
                                     let rows = &self.sidebar.rows;

@@ -35,7 +35,8 @@ fn grid(window: &Window, sidebar_width: f32, metrics: Metrics) -> Grid {
     let viewport = window.viewport_size();
     (
         ((f32::from(viewport.width) - sidebar_width - 48.) / metrics.width).max(1.) as u16,
-        ((f32::from(viewport.height) - 84.) / metrics.height).max(1.) as u16,
+        ((f32::from(viewport.height) - space::HEADER - space::SM - space::XL) / metrics.height)
+            .max(1.) as u16,
     )
 }
 impl Pane {
@@ -180,8 +181,8 @@ impl Render for Pane {
                 el.child(
                     div()
                         .absolute()
-                        .top(px(-44.))
-                        .right(px(24.))
+                        .top(px(-space::HEADER + space::CONTROL_Y))
+                        .right(px(116.))
                         .max_w(relative(0.7))
                         .overflow_hidden()
                         .flex()
