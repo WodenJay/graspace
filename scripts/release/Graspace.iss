@@ -22,7 +22,8 @@ UninstallDisplayIcon={#GuiPath}
 
 ; A running core and its ConPTY workers can still have the old images mapped.
 [Files]
-Source: "..\..\target\package\*"; Excludes: "gsp-daemon.exe"; DestDir: "{app}\{#Version}"; Flags: recursesubdirs ignoreversion
+Source: "..\..\target\package\*"; Excludes: "gsp-daemon.exe,graspace-files.txt"; DestDir: "{app}\{#Version}"; Flags: recursesubdirs ignoreversion
+Source: "..\..\target\package\graspace-files.txt"; DestDir: "{app}\{#Version}"; Flags: ignoreversion; BeforeInstall: StageManifest
 ; Finish the handoff after extraction but before Setup resolves shortcut and uninstall targets.
 Source: "..\..\target\package\gsp-daemon.exe"; DestDir: "{app}\{#Version}"; Flags: ignoreversion; AfterInstall: Upgrade
 
@@ -33,6 +34,11 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; Flags: unchecked
 [Icons]
 Name: "{userprograms}\Graspace"; Filename: "{#GuiPath}"; WorkingDir: "{%USERPROFILE}"; Tasks: startmenuicon
 Name: "{userdesktop}\Graspace"; Filename: "{#GuiPath}"; WorkingDir: "{%USERPROFILE}"; Tasks: desktopicon
+
+[UninstallDelete]
+Type: files; Name: "{app}\{#Version}\.graspace-installed"
+Type: dirifempty; Name: "{app}\{#Version}"
+Type: dirifempty; Name: "{app}"
 
 [Code]
 var
@@ -49,6 +55,13 @@ begin
   Result := (PageID = wpSelectTasks) and (WizardForm.PrevAppDir <> '');
 end;
 
+// A reinstall must pass the same readiness check as a first upgrade.
+procedure StageManifest;
+begin
+  RenameFile(ExpandConstant('{app}\{#Version}\.graspace-installed'),
+             ExpandConstant('{app}\{#Version}\graspace-files.txt'));
+end;
+
 procedure Upgrade;
 var
   Status: Integer;
@@ -60,6 +73,13 @@ begin
   if not FileExists(Daemon) then Exit;
   Failed := not Exec(ExpandConstant('{app}\{#Version}\gsp-daemon.exe'), '--upgrade "' + Daemon + '"',
                      ExpandConstant('{%USERPROFILE}'), SW_HIDE, ewWaitUntilTerminated, Status) or (Status <> 0);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and not Failed then
+    RenameFile(ExpandConstant('{app}\{#Version}\graspace-files.txt'),
+               ExpandConstant('{app}\{#Version}\.graspace-installed'));
 end;
 
 procedure CurPageChanged(CurPageID: Integer);

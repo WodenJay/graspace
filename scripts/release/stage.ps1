@@ -26,6 +26,10 @@ if ($IsWindows) {
     chmod +x "$package/install.sh" "$bin/gsp-gui" "$bin/gsp-daemon" "$bin/herdr/herdr-core"
     if ($LASTEXITCODE) { throw 'Cannot set package permissions' }
 }
+# Use the package tag, which also determines the installed directory name.
+$base = (Resolve-Path $package).Path
+$files = Get-ChildItem $base -Force -Recurse | ForEach-Object { [IO.Path]::GetRelativePath($base, $_.FullName) }
+@("Graspace $($Tag.Substring(1))") + $files | Set-Content "$package/graspace-files.txt" -Encoding utf8NoBOM
 & "$PSScriptRoot/check.ps1" $package
 
 if (!$OutputDir) { return }

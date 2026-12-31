@@ -123,6 +123,7 @@ fn main() -> io::Result<()> {
         real(Path::new(&file))?;
     }
     updates::run()?;
+    upgrade::cleanup()?;
     upgrade::rollback("fail-start")?;
     upgrade::rollback("fail-core")?;
     failed_observation()?;

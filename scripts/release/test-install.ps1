@@ -31,12 +31,29 @@ function Test-Upgrade($case, $oldBin, $newBin, $installer) {
     $env:GSP_TEST_OLD_DAEMON = "$oldBin/gsp-daemon$suffix"
     $env:GSP_TEST_NEW_DAEMON = "$newBin/gsp-daemon$suffix"
     $env:GSP_TEST_INSTALLER = (Resolve-Path $installer).Path
+    $env:GSP_TEST_UPGRADE = $case
+    if ($case -eq 'dormant') {
+        $release = $IsMacOS ? (Get-Item $oldBin).Parent.Parent.Parent.FullName : $oldBin
+        $decoy = New-Item -ItemType Directory "$release.1"
+        'personal' | Set-Content "$decoy/notes.txt"
+        # Only following the link would make this look like its own installation.
+        @('Graspace 0.0.0-0.2', 'notes.txt') | Set-Content "$decoy/.graspace-installed"
+        $type = $IsWindows ? 'Junction' : 'SymbolicLink'
+        $alias = New-Item -ItemType $type -Path "$release.2" -Target $decoy.FullName
+    }
     if ($IsWindows) {
         $p = Start-Process ./upgrade/background.exe -NoNewWindow -Wait -PassThru
         if ($p.ExitCode) { throw "Live upgrade failed: $($p.ExitCode)" }
     } else {
         chmod +x ./upgrade/background
         & ./upgrade/background
+    }
+    if ($case -eq 'dormant') {
+        if (!(Test-Path $alias.FullName) -or (Get-Content "$decoy/notes.txt") -ne 'personal') {
+            throw 'Cleanup changed an unrelated release directory or link'
+        }
+        Remove-Item -LiteralPath $alias.FullName
+        Remove-Item -LiteralPath $decoy.FullName -Recurse -Force
     }
 }
 
@@ -57,7 +74,7 @@ function Test-WindowsInstall($app, $options, [string[]]$shortcuts, $case) {
         foreach ($pass in 1, 2) {
             if ($case -and $pass -eq 1) {
                 $bin = "$app\$($oldTag.Substring(1))"
-                $fixture = $case -eq 'failed' ? 'changed' : $case
+                $fixture = $case -eq 'same' ? 'same' : 'changed'
                 Invoke-Setup "upgrade/$fixture/Graspace-$oldTag-windows-x64.exe" $options
             } elseif ($case -eq 'failed') {
                 Test-Upgrade $case $bin $bin "upgrade/failed/Graspace-$failedTag-windows-x64.exe"
@@ -108,6 +125,7 @@ try {
         Test-WindowsInstall $custom "$dir /TASKS=desktopicon" 'Desktop'
         Test-WindowsInstall $custom "$dir /TASKS=startmenuicon,desktopicon" @('Programs', 'Desktop')
         Test-WindowsInstall $custom "$dir /MERGETASKS=!startmenuicon,!desktopicon" @()
+        Test-WindowsInstall $custom "$dir /TASKS=desktopicon" 'Desktop' dormant
         Test-WindowsInstall $custom "$dir /TASKS=desktopicon" 'Desktop' same
         Test-WindowsInstall $custom "$dir /MERGETASKS=!startmenuicon,!desktopicon" @() changed
         Test-WindowsInstall $custom "$dir /TASKS=startmenuicon,desktopicon" @('Programs', 'Desktop') failed
@@ -115,7 +133,7 @@ try {
         $platform = $IsMacOS ? 'macos-arm64' : 'linux-x64'
         $name = "Graspace-$tag-$platform"
         tar -xzf "dist/$name.tar.gz" -C $root
-        foreach ($case in 'fresh', 'same', 'changed', 'failed') {
+        foreach ($case in 'fresh', 'dormant', 'same', 'changed', 'failed') {
             $active = $case -eq 'failed' ? $oldTag : $tag
             $env:HOME = (New-Item -ItemType Directory "$root/$case").FullName
             $env:XDG_DATA_HOME = "$env:HOME/.local/share"
@@ -126,7 +144,7 @@ try {
                 & "$root/$name/install.sh"
             } else {
                 $old = "Graspace-$oldTag-$platform"
-                $fixture = $case -eq 'failed' ? 'changed' : $case
+                $fixture = $case -eq 'same' ? 'same' : 'changed'
                 tar -xzf "upgrade/$fixture/$old.tar.gz" -C $env:HOME
                 & "$env:HOME/$old/install.sh"
                 $installer = "$root/$name/install.sh"

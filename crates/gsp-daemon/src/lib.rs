@@ -1,4 +1,5 @@
 mod backend;
+mod cleanup;
 mod conversations;
 mod settings;
 mod updates;
@@ -296,6 +297,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         }
     }
 
+    cleanup::start();
     loop {
         updates.tick();
         observers.drain(&backend, &mut sessions, &mut organization, &persist)?;

@@ -40,6 +40,102 @@ fn command(file: &Path, home: &Path) -> Command {
     command
 }
 
+pub fn cleanup() -> io::Result<()> {
+    let home = Home::new()?;
+    let root = home.path().join("Custom Apps");
+    let prefix = if cfg!(windows) { "" } else { "v" };
+    let release = |version: &str| root.join(format!("{prefix}{version}"));
+    let old = release("0.0.0-0");
+    let active = release("0.0.0");
+    let daemon = format!("gsp-daemon{}", env::consts::EXE_SUFFIX);
+    let bin = if cfg!(target_os = "macos") {
+        "Graspace.app/Contents/MacOS/"
+    } else {
+        ""
+    };
+    let package = |version: &str| -> io::Result<_> {
+        let dir = release(version);
+        fs::create_dir_all(dir.join(bin))?;
+        let dirs = if bin.is_empty() {
+            ""
+        } else {
+            "Graspace.app\nGraspace.app/Contents\nGraspace.app/Contents/MacOS\n"
+        };
+        fs::write(
+            dir.join("graspace-files.txt"),
+            format!("Graspace {version}\n{dirs}{bin}{daemon}\n"),
+        )?;
+        Ok(dir)
+    };
+    let activate = |dir: &Path| {
+        fs::rename(
+            dir.join("graspace-files.txt"),
+            dir.join(".graspace-installed"),
+        )
+    };
+    package("0.0.0")?;
+    activate(&package("0.0.0-0")?)?;
+    let extracted = package("0.0.0-1")?;
+    let helper = package("0.0.0-2")?;
+    activate(&helper)?;
+    let stub = helper.join(format!("{bin}{daemon}"));
+    fs::copy(env::current_exe()?, &stub)?;
+    let unrelated = release("0.0.0-3");
+    fs::create_dir(&unrelated)?;
+    fs::write(unrelated.join(&daemon), b"user file")?;
+    #[cfg(windows)]
+    let (blocked, handle) = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let blocked = package("0.0.0-4")?;
+        activate(&blocked)?;
+        let file = blocked.join(&daemon);
+        fs::write(&file, b"locked")?;
+        let handle = fs::OpenOptions::new().read(true).share_mode(0).open(file)?;
+        (blocked, handle)
+    };
+    let exe = active.join(format!("{bin}{daemon}"));
+    fs::copy(env!("CARGO_BIN_EXE_gsp-daemon"), &exe)?;
+    let mut running = Daemon(command(&exe, home.path()).env("GSP_HERDR", &stub).spawn()?);
+    let client = connect(home.path())?;
+    assert!(old.is_dir());
+    activate(&active)?;
+    wait_removed(&old)?;
+    #[cfg(windows)]
+    {
+        assert!(blocked.is_dir());
+        drop(handle);
+        wait_removed(&blocked)?;
+    }
+    assert!(stub.is_file());
+    client.quit_all()?;
+    assert!(running.0.wait()?.success());
+    let mut restarted = Daemon(
+        command(&exe, home.path())
+            .env("GSP_HERDR", env::current_exe()?)
+            .spawn()?,
+    );
+    let client = connect(home.path())?;
+    wait_removed(&helper)?;
+    assert!(extracted.is_dir(), "uninstalled archive deleted");
+    assert_eq!(fs::read(unrelated.join(&daemon))?, b"user file");
+    client.quit_all()?;
+    assert!(restarted.0.wait()?.success());
+    Ok(())
+}
+
+fn wait_removed(path: &Path) -> io::Result<()> {
+    for _ in 0..200 {
+        if !path.try_exists()? {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(io::Error::other(format!(
+        "obsolete release: {}",
+        path.display()
+    )))
+}
+
 pub fn rollback(fault: &str) -> io::Result<()> {
     let home = Home::new()?;
     let home = home.path();
@@ -73,6 +169,15 @@ pub fn rollback(fault: &str) -> io::Result<()> {
     connect(home)?.quit_all()
 }
 
+fn cold_start(home: &Path, executable: &Path, old: &Path) -> io::Result<()> {
+    let mut restarted = Daemon(command(executable, home).spawn()?);
+    let client = connect(home)?;
+    wait_removed(old)?;
+    client.quit_all()?;
+    assert!(restarted.0.wait()?.success());
+    Ok(())
+}
+
 pub fn run(installer: &Path) -> io::Result<()> {
     if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
         || env::var("INSTALL_RUNNER").as_deref() != Ok("github-hosted")
@@ -85,6 +190,17 @@ pub fn run(installer: &Path) -> io::Result<()> {
     // Drop Home before Daemon so the old daemon can stop its own core on failure.
     let mut daemon;
     let home = Home::new()?;
+    let depth = if cfg!(target_os = "macos") { 4 } else { 1 };
+    let old_release = Path::new(&old).ancestors().nth(depth).unwrap();
+    let case = env::var("GSP_TEST_UPGRADE").unwrap_or_default();
+    let mut setup = command(installer, home.path());
+    #[cfg(windows)]
+    setup.args(["/VERYSILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART"]);
+    if case == "dormant" {
+        assert!(setup.status()?.success());
+        assert!(Path::new(&old).is_file());
+        return cold_start(home.path(), Path::new(&expected), old_release);
+    }
     daemon = Daemon(command(Path::new(&old), home.path()).spawn()?);
     let client = connect(home.path())?;
     let mut settings = client.settings()?;
@@ -102,10 +218,15 @@ pub fn run(installer: &Path) -> io::Result<()> {
     Connection::connect(&client.socket)?
         .send(&session.terminal, "pwsh -NoProfile -File ./pulse.ps1\r")?;
     let id = pulse(&client.socket, &session.terminal, "before:")?;
+    let original_pid = Connection::connect(&client.socket)?.identity()?.0;
+    // An interrupted cleanup left only the receipt. Its disappearance proves
+    // the new daemon ran a sweep while the live command still needed the old core.
+    let idle = old_release.with_added_extension("1");
+    if case == "same" {
+        fs::create_dir(&idle)?;
+        fs::write(idle.join(".graspace-installed"), "Graspace 0.0.0-0.1\n")?;
+    }
 
-    let mut setup = command(installer, home.path());
-    #[cfg(windows)]
-    setup.args(["/VERYSILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART"]);
     let status = setup.status()?;
     assert_eq!(
         status.success(),
@@ -126,6 +247,7 @@ pub fn run(installer: &Path) -> io::Result<()> {
         "no daemon running from {}",
         executable.display()
     );
+    drop(system);
     let mut core = Connection::connect(&next.socket)?;
     if rollback {
         assert!(home.path().join("adopted-core").exists());
@@ -134,7 +256,18 @@ pub fn run(installer: &Path) -> io::Result<()> {
         assert_eq!(failure.version, "0.0.0-1");
         assert!(!failure.reason.is_empty());
     } else {
-        core.pid()?;
+        let pid = core.pid()?;
+        if case == "same" {
+            wait_removed(&idle)?;
+            assert_eq!(pid, original_pid);
+            let old_bin = Path::new(&old).parent().unwrap();
+            assert!(
+                old_bin
+                    .join(format!("gsp-gui{}", env::consts::EXE_SUFFIX))
+                    .is_file()
+            );
+            assert!(Path::new(&old).is_file());
+        }
     }
     drop(core);
     fs::write(home.path().join("upgraded"), [])?;
@@ -145,5 +278,11 @@ pub fn run(installer: &Path) -> io::Result<()> {
     assert_eq!(after.projects, before.projects);
     assert!(after.rows[0].live);
     assert_eq!(after.rows[0].label, before.rows[0].label);
-    next.quit_all()
+    next.quit_all()?;
+    if !rollback {
+        // Quit replies just before the old daemon releases its startup lock.
+        fs::File::open(home.path().join("daemon.lock"))?.lock_shared()?;
+        cold_start(home.path(), &executable, old_release)?;
+    }
+    Ok(())
 }
