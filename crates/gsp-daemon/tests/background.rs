@@ -500,6 +500,12 @@ fn conversations() -> io::Result<()> {
     let view = client.viewing(shell.id)?;
     assert_eq!(client.sidebar()?.rows[1].status, Status::None);
     drop(view);
+    let acknowledged = client.sidebar()?;
+    drop(daemon);
+    daemon = start(home, &env::current_exe()?)?;
+    let client = connect(home)?;
+    assert_eq!(client.sidebar()?, acknowledged);
+    assert!(client.take_notification()?.is_none());
     std::fs::write(&status, "working")?;
     wait_for(&client, |rows| rows[1].status == Status::Working)?;
     let mut settings = client.settings()?;

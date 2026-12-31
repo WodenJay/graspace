@@ -197,13 +197,16 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
     let records = home.join("sessions");
     let mut organization = Organization::default();
     let mut sessions: Vec<Session> = match fs::read(&records) {
-        Ok(mut bytes) if matches!(bytes.get(..4), Some(b"GSP2" | b"GSP3" | b"GSP4")) => {
+        Ok(mut bytes) if matches!(bytes.get(..4), Some(b"GSP2" | b"GSP3" | b"GSP4" | b"GSP5")) => {
             if bytes.starts_with(b"GSP2") {
                 // GSP2 had neither the archive set nor activity timestamps.
                 bytes.extend([0, 0]);
             }
-            if !bytes.starts_with(b"GSP4") {
+            if matches!(&bytes[..4], b"GSP2" | b"GSP3") {
                 bytes.push(0); // No remembered selection.
+            }
+            if !bytes.starts_with(b"GSP5") {
+                bytes.push(0); // No acknowledged turns.
             }
             let (rows, labels) = postcard::from_bytes(&bytes[4..]).map_err(io::Error::other)?;
             organization = labels;
@@ -227,11 +230,12 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
     };
     let persist = |rows: &[Session], labels: &Organization| {
         let bytes = postcard::to_stdvec(&(rows, labels)).map_err(io::Error::other)?;
-        save(&records, [b"GSP4".as_slice(), &bytes].concat())
+        save(&records, [b"GSP5".as_slice(), &bytes].concat())
     };
     let mut settings = settings::load(home)?;
     let mut backend = Backend::start(home, || {
         if sessions.iter().any(|s| !s.terminal.is_empty()) {
+            organization.completed.clear();
             for session in &mut sessions {
                 session.terminal.clear();
                 if let Some(agent) = &mut session.agent {
@@ -376,7 +380,10 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                 }
                 observers.attach(&backend.socket, &session.terminal)?;
                 let reply = Reply::Created(session.clone());
-                persist(&next, &organization)?;
+                let mut labels = organization.clone();
+                labels.completed.remove(&id);
+                persist(&next, &labels)?;
+                organization = labels;
                 sessions = next;
                 Ok(reply)
             }
@@ -385,6 +392,14 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                     .iter()
                     .find(|s| s.id == id)
                     .ok_or(io::ErrorKind::NotFound)?;
+                if let Some(done) = organization.completed.get(&id)
+                    && done.unread
+                {
+                    let mut labels = organization.clone();
+                    labels.completed.get_mut(&id).unwrap().unread = false;
+                    persist(&sessions, &labels)?;
+                    organization = labels;
+                }
                 viewing = Some(observers.viewing(session)?);
                 Ok(Reply::Updated)
             }

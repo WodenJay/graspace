@@ -60,6 +60,12 @@ impl Sidebar {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Completion {
+    pub turn: u64,
+    pub unread: bool,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Organization {
     labels: BTreeMap<u64, Label>,
@@ -68,6 +74,7 @@ pub struct Organization {
     archived: std::collections::BTreeSet<u64>,
     updated: BTreeMap<u64, u64>,
     pub selected: Option<u64>,
+    pub completed: BTreeMap<u64, Completion>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

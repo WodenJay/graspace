@@ -16,7 +16,6 @@ struct Observer {
     clear: Option<Instant>,
     child_seen: bool,
     status: Status,
-    finished: Option<u64>,
     viewed: Weak<()>,
 }
 #[derive(Default)]
@@ -53,7 +52,6 @@ impl Observers {
                 clear: None,
                 child_seen: false,
                 status: Status::None,
-                finished: None,
                 viewed: Weak::new(),
             },
         );
@@ -121,7 +119,7 @@ impl Observers {
                     };
                     let row = &next[index];
                     let previous = observer.status;
-                    finished = observer.update(row, terminal);
+                    finished = observer.update(row, terminal, organization);
                     if observer.viewed.strong_count() == 0
                         && (finished
                             || (observer.status == Status::Blocked && previous != Status::Blocked))
@@ -163,7 +161,12 @@ impl Observers {
     }
 }
 impl Observer {
-    fn update(&mut self, row: &Session, live: Option<&LiveTerminal>) -> bool {
+    fn update(
+        &mut self,
+        row: &Session,
+        live: Option<&LiveTerminal>,
+        organization: &mut Organization,
+    ) -> bool {
         let state = live
             .filter(|_| {
                 row.agent
@@ -172,17 +175,28 @@ impl Observer {
             })
             .and_then(|t| t.status.as_deref())
             .map_or(Status::None, |state| gsp_agents::DEFAULT.status(state));
-        let finished = live.filter(|_| state == Status::Done).map(|t| t.turn);
-        if finished.is_some() && self.finished == finished {
+        self.status = state;
+        let Some(terminal) = live.filter(|_| state == Status::Done) else {
+            return false;
+        };
+        // A reattached viewer sees the current turn, not necessarily a new one.
+        let turn = terminal.turn;
+        if let Some(done) = organization.completed.get(&row.id)
+            && done.turn == turn
+        {
+            if !done.unread {
+                self.status = Status::None;
+            }
             return false;
         }
-        self.finished = finished;
-        self.status = if state == Status::Done && self.viewed.strong_count() > 0 {
-            Status::None
-        } else {
-            state
-        };
-        finished.is_some()
+        let unread = self.viewed.strong_count() == 0;
+        if !unread {
+            self.status = Status::None;
+        }
+        organization
+            .completed
+            .insert(row.id, gsp_core::Completion { turn, unread });
+        true
     }
     fn apply(&mut self, rows: &mut Vec<Session>, mut index: usize, report: Report, live: &Live) {
         if let Report::Clear(pid) = report {
