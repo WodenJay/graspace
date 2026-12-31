@@ -1,4 +1,6 @@
+mod settings;
 mod view;
+pub use settings::set_theme;
 
 use crate::{pane::Pane, shell::Shell};
 use gpui_kit::*;
@@ -7,11 +9,7 @@ use gsp_daemon::Client;
 use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 
 const WIDTH: f32 = 269.;
-#[derive(Clone, Copy)]
-enum Kind {
-    Agent,
-    Terminal,
-}
+use gsp_core::NewButton as Kind;
 
 enum Command {
     Create(PathBuf, Kind),
@@ -34,6 +32,11 @@ impl Command {
 }
 
 pub struct Desktop {
+    settings: gsp_core::Settings,
+    has_agent: bool,
+    shells: Vec<PathBuf>,
+    preferences: Client,
+    save_error: bool,
     rows: Vec<SessionRow>,
     selected: usize,
     socket: PathBuf,
@@ -50,11 +53,19 @@ impl Desktop {
     pub fn new(
         client: Client,
         rows: Vec<SessionRow>,
+        settings: gsp_core::Settings,
+        shells: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let (commands, rx) = mpsc::channel();
         let mut desktop = Self {
+            settings,
+            has_agent: std::env::var_os("GSP_SMOKE").is_some()
+                || gsp_agents::DEFAULT.launcher().is_ok(),
+            shells,
+            preferences: client.clone(),
+            save_error: false,
             socket: client.socket.clone(),
             commands,
             rows,
@@ -151,7 +162,7 @@ impl Desktop {
                 session: row.session.clone(),
                 socket: self.socket.clone(),
             };
-            let pane = cx.new(|cx| Pane::new(shell, self.width(), window, cx));
+            let pane = cx.new(|cx| Pane::new(shell, self.width(), &self.settings, window, cx));
             cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
                 let id = this.rows[this.selected].session.id;
                 let _ = this.commands.send(Command::Activity(id));
@@ -209,9 +220,17 @@ impl Desktop {
         }
     }
 
+    fn new_button(&self) -> Kind {
+        if self.has_agent {
+            self.settings.new_button
+        } else {
+            Kind::Terminal
+        }
+    }
+
     fn new_session(&mut self, cx: &mut Context<Self>) {
         self.start(
-            Command::Create(self.last_workspace().to_owned(), Kind::Agent),
+            Command::Create(self.last_workspace().to_owned(), self.new_button()),
             cx,
         );
     }

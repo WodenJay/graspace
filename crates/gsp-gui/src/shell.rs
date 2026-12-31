@@ -128,6 +128,9 @@ impl Shell {
                 Duration::ZERO
             };
             match rx.recv_timeout(timeout) {
+                Ok(Input::Light(light)) => {
+                    screen.set_light(light).map_err(anyhow::Error::from_boxed)?
+                }
                 Ok(Input::Bytes(bytes)) => {
                     screen.follow_input().map_err(anyhow::Error::from_boxed)?;
                     viewer.input(&bytes)?;
@@ -168,6 +171,7 @@ impl Shell {
 pub type Grid = (u16, u16);
 pub type Latest = Arc<Mutex<Option<Result<Arc<Frame>>>>>;
 pub enum Input {
+    Light(bool),
     Bytes(Vec<u8>),
     Resize(Grid, Metrics),
     Read(Request),

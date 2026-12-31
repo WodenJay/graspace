@@ -106,10 +106,29 @@ fn main() -> io::Result<()> {
     let mut daemon = start(home.path(), &binary)?;
     let client = connect(home.path())?;
     assert!(client.sessions()?.is_empty());
+    let mut settings = client.settings()?;
+    assert_eq!(settings.scheme, gsp_core::Scheme::FollowTheme);
+    assert_eq!(settings.new_button, gsp_core::NewButton::Agent);
+    settings.new_button = gsp_core::NewButton::Terminal;
+    settings.theme = gsp_core::Theme::Light;
+    settings.font_size = 18;
+    settings.font = "Consolas".into();
+    settings.scheme = gsp_core::Scheme::Dark;
+    client.set_settings(&settings)?;
+    assert_eq!(connect(home.path())?.settings()?, settings);
     let session = client.create(home.path())?;
     assert_eq!(session.workspace, home.path());
     assert_eq!(session.terminal, "t7");
+    assert!(!client.shells()?.is_empty());
+    settings.shell = Some(home.path().join("missing"));
+    assert!(client.set_settings(&settings).is_err());
+    settings.shell = Some(binary.clone());
+    client.set_settings(&settings)?;
     let second = client.create(home.path())?;
+    assert_eq!(
+        std::fs::read(home.path().join("argv"))?,
+        serde_json::to_vec(&[&binary])?
+    );
     assert_eq!(client.sessions()?, [second.clone(), session.clone()]);
     client.activity(session.id)?;
     assert!(client.activity(999).is_err());
@@ -123,6 +142,10 @@ fn main() -> io::Result<()> {
     std::fs::write(home.path().join("exit"), [])?;
     assert!(!client.sidebar()?[0].live);
     let resumed = client.reopen(session.id)?;
+    assert_eq!(
+        std::fs::read(home.path().join("argv"))?,
+        serde_json::to_vec(&[&binary])?
+    );
     assert_eq!(resumed.id, session.id);
     assert_eq!(resumed.workspace, session.workspace);
     assert_ne!(resumed.terminal, session.terminal);
@@ -134,6 +157,7 @@ fn main() -> io::Result<()> {
         connect(home.path())?.sessions()?,
         [resumed.clone(), second.clone()]
     );
+    assert_eq!(connect(home.path())?.settings()?, settings);
     let old = home.path().join("old-core");
     std::fs::write(&old, [])?;
     let mut upgrade = Command::new(env!("CARGO_BIN_EXE_gsp-daemon"));
@@ -480,6 +504,7 @@ fn stub() -> io::Result<()> {
                         old.with_file_name("argv"),
                         serde_json::to_vec(&params["argv"])?,
                     )?;
+
                     number += 1;
                     json!({"address":format!("t{number}")})
                 }

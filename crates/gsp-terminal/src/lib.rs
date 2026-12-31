@@ -148,6 +148,38 @@ impl Screen {
             dirty: true,
         })
     }
+    pub fn set_light(&mut self, light: bool) -> Result<()> {
+        let (fg, bg) = if light {
+            ("#1b1c1f", "#ffffff")
+        } else {
+            ("#ededef", "#111214")
+        };
+        self.terminal.set_default_fg_color(Some(Rgb::parse(fg)?))?;
+        self.terminal.set_default_bg_color(Some(Rgb::parse(bg)?))?;
+        let palette = if light {
+            let mut palette = self.terminal.default_color_palette()?;
+            for (i, color) in [
+                "#1b1c1f", "#b42318", "#167141", "#906000", "#1f66d6", "#8330a8", "#006e79",
+                "#676b73", "#50535b", "#cf372b", "#1f7a46", "#a36d00", "#2357ac", "#9847b3",
+                "#157886", "#82858b",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                palette.set(
+                    libghostty_vt::color::PaletteIndex(i as u8),
+                    Rgb::parse(color)?,
+                );
+            }
+            Some(palette)
+        } else {
+            None
+        };
+        self.terminal.set_default_color_palette(palette)?;
+        self.renderer.borrow_mut().state = RenderState::new()?;
+        self.dirty = true;
+        Ok(())
+    }
     pub fn scroll(&mut self, lines: isize) -> Result<()> {
         self.terminal
             .scroll_viewport(ScrollViewport::Delta(lines))?;

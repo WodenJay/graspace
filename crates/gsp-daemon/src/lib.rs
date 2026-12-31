@@ -1,5 +1,6 @@
 mod backend;
 mod conversations;
+mod settings;
 pub mod upgrade;
 use backend::Backend;
 use gsp_core::{Reply, Request, Response, Session, SessionRow};
@@ -30,6 +31,7 @@ fn send(stream: &mut Stream, bytes: Vec<u8>) -> io::Result<()> {
     stream.write_all(&bytes)
 }
 
+#[derive(Clone)]
 pub struct Client {
     address: PathBuf,
     pub socket: PathBuf,
@@ -154,6 +156,7 @@ pub fn run(home: &Path) -> io::Result<()> {
         let bytes = postcard::to_stdvec(rows).map_err(io::Error::other)?;
         save(&records, [b"GSP1".as_slice(), &bytes].concat())
     };
+    let mut settings = settings::load(home)?;
     let mut backend = Backend::start(home)?;
     save(
         &home.join("daemon.addr"),
@@ -190,6 +193,13 @@ pub fn run(home: &Path) -> io::Result<()> {
         };
         let result: io::Result<Reply> = (|| match request {
             Request::Sessions => Ok(Reply::Sessions(sessions.iter().rev().cloned().collect())),
+            Request::Shells => Ok(Reply::Shells(settings::shells())),
+            Request::Settings => Ok(Reply::Settings(settings.clone())),
+            Request::SetSettings(next) => {
+                settings::store(home, &next)?;
+                settings = next;
+                Ok(Reply::Updated)
+            }
             Request::Sidebar => {
                 let mut live = Connection::connect(&backend.socket)?.live_terminals()?;
                 let rows = sessions
@@ -218,7 +228,11 @@ pub fn run(home: &Path) -> io::Result<()> {
                 {
                     return Err(io::ErrorKind::AlreadyExists.into());
                 }
-                session.terminal = backend.create(&session.workspace, session.agent.as_ref())?;
+                session.terminal = backend.create(
+                    &session.workspace,
+                    session.agent.as_ref(),
+                    settings.shell.as_deref(),
+                )?;
                 if let Some(agent) = &mut session.agent {
                     agent.launch = gsp_core::Launch::Direct;
                     agent.reporter = None;
@@ -245,7 +259,8 @@ pub fn run(home: &Path) -> io::Result<()> {
             }
             Request::Create(ref workspace) | Request::CreateAgent(ref workspace) => {
                 let agent = matches!(request, Request::CreateAgent(_)).then(Default::default);
-                let terminal = backend.create(workspace, agent.as_ref())?;
+                let terminal =
+                    backend.create(workspace, agent.as_ref(), settings.shell.as_deref())?;
                 observers.attach(&backend.socket, &terminal)?;
                 let session = Session {
                     id: conversations::next_id(&sessions),

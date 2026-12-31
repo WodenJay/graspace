@@ -38,11 +38,13 @@ pub fn run() -> anyhow::Result<()> {
         None
     };
     let (client, rows, lease) = shell::Shell::open()?;
+    let settings = client.settings()?;
+    let shells = client.shells()?;
     let failure = Rc::new(RefCell::new(None));
     let result = failure.clone();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
-        component::Theme::change(component::ThemeMode::Dark, None, cx);
+        sidebar::set_theme(settings.theme, cx);
         input::init(cx);
         cx.spawn(async move |cx| {
             while !lease.closing() {
@@ -77,7 +79,7 @@ pub fn run() -> anyhow::Result<()> {
             if hidden {
                 smoke::initialize_size(window, cx);
             }
-            cx.new(|cx| sidebar::Desktop::new(client, rows, window, cx))
+            cx.new(|cx| sidebar::Desktop::new(client, rows, settings, shells, window, cx))
         });
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

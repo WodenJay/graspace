@@ -130,6 +130,12 @@ impl Pane {
                     .bg(rgb(self.frame.background))
                     .underline()
                     .line_height(px(self.metrics.height))
+                    .font_family(self.family.clone())
+                    .text_color(rgb(if self.frame.background == 0xffffff {
+                        0x1b1c1f
+                    } else {
+                        0xededef
+                    }))
                     .text_size(px(self.metrics.font))
                     .child(self.composition.text.clone()),
             );

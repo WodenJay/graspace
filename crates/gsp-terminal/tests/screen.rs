@@ -1,6 +1,24 @@
 use gsp_terminal::Screen;
 
 #[test]
+fn switching_scheme_recolors_existing_text_but_keeps_truecolor() {
+    let mut screen = Screen::new(12, 3).unwrap();
+    screen.write(b"A\x1b[31mB\x1b[38;2;1;2;3mC");
+    let dark = screen.frame().unwrap().unwrap();
+    screen.set_light(true).unwrap();
+    let light = screen.frame().unwrap().unwrap();
+    assert_eq!(light.background, 0xffffff);
+    assert_eq!(light.rows[0][0].foreground, 0x1b1c1f);
+    assert_ne!(light.rows[0][1].foreground, dark.rows[0][1].foreground);
+    assert_eq!(light.rows[0][2].foreground, 0x010203);
+    screen.set_light(false).unwrap();
+    assert_eq!(
+        screen.frame().unwrap().unwrap().rows[0][1].foreground,
+        dark.rows[0][1].foreground
+    );
+}
+
+#[test]
 fn resizing_reflows_without_resetting_the_shell_screen() {
     let mut screen = Screen::new(12, 3).unwrap();
     screen.write(b"hello world");

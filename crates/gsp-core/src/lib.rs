@@ -1,4 +1,6 @@
+mod settings;
 use serde::{Deserialize, Serialize};
+pub use settings::{NewButton, Scheme, Settings, Theme};
 use std::path::PathBuf;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
@@ -62,6 +64,9 @@ pub enum Request {
     Activity(u64),
     Sidebar,
     Reopen(u64),
+    Settings,
+    SetSettings(Settings),
+    Shells,
     CreateAgent(PathBuf),
 }
 
@@ -72,6 +77,8 @@ pub enum Reply {
     Stopped,
     Updated,
     Sidebar(Vec<SessionRow>),
+    Settings(Settings),
+    Shells(Vec<PathBuf>),
 }
 
 pub type Response = Result<Reply, String>;

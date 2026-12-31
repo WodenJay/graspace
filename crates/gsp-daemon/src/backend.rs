@@ -102,7 +102,12 @@ impl Backend {
         })
     }
 
-    pub fn create(&self, workspace: &Path, agent: Option<&gsp_core::Agent>) -> io::Result<String> {
+    pub fn create(
+        &self,
+        workspace: &Path,
+        agent: Option<&gsp_core::Agent>,
+        selected: Option<&Path>,
+    ) -> io::Result<String> {
         if !workspace.is_absolute() || !workspace.is_dir() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -131,12 +136,13 @@ impl Backend {
             }
             return rpc.run(&program, workspace);
         }
+        let program = selected.map_or_else(shell, |path| Ok(path.to_owned()))?;
         #[cfg(unix)]
         {
-            rpc.run_with_args(&shell()?, &["-l"], workspace)
+            rpc.run_with_args(&program, &["-l"], workspace)
         }
         #[cfg(windows)]
-        rpc.run(&shell()?, workspace)
+        rpc.run(&program, workspace)
     }
 
     pub fn stop(&mut self) -> io::Result<()> {
