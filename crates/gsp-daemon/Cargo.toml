@@ -6,6 +6,7 @@ publish.workspace = true
 
 [features]
 ui-smoke = []
+upgrade-fixture = []
 
 [dependencies]
 gsp-agents = { path = "../gsp-agents" }

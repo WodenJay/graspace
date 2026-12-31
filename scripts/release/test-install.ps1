@@ -50,6 +50,7 @@ function Test-Upgrade($case, $oldBin, $newBin, $installer) {
     $env:GSP_TEST_INSTALLER = (Resolve-Path $installer).Path
     $env:GSP_TEST_UPGRADE = $case.Mode
     $env:GSP_TEST_FIXTURE = $case.Fixture
+    $env:GSP_TEST_FAIL_AFTER_HANDOFF = $case.Failed ? '1' : '0'
     if ($case.Mode -eq 'dormant') {
         $release = $IsMacOS ? (Get-Item $oldBin).Parent.Parent.Parent.FullName : $oldBin
         $decoy = New-Item -ItemType Directory "$release.1"

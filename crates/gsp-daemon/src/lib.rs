@@ -234,6 +234,13 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         }
     });
     ready();
+    // Exercise rollback after adopting the new core, before answering any RPC.
+    #[cfg(feature = "upgrade-fixture")]
+    if std::env::var("GSP_TEST_FAIL_AFTER_HANDOFF").as_deref() == Ok("1") {
+        gsp_herdr_client::Connection::connect(sessions.socket())?.pid()?;
+        fs::write(home.join("adopted-core"), [])?;
+        return Err(io::Error::other("fixture failed after core handoff"));
+    }
     let mut activation = None;
     let mut notifications = VecDeque::new();
     sessions.resume()?;
