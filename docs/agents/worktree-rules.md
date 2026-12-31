@@ -16,11 +16,9 @@ Run Cargo and UI checks from the worktree root through `pwsh -File scripts/cargo
 
 If sccache reports `os error 206`, check `sccache --version`. Version 0.23.0 uses response files for long Rust commands. Short directories alone do not keep GPUI builds below the Windows limit.
 
-## Pushing and CI
+## Linux and macOS checks
 
-- Push only the branch that will go into `main`. Keep branches that merge into it local.
-- Fix failing CI before adding more work.
-- When done, merge in the latest `main` and get CI green. Merge into `main` only when the user says so.
+Push every worktree's branch to GitHub under its own name. CI tests it on Linux and macOS. Fix any failure and push again until CI passes, then merge the branch.
 
 ## Windows cleanup
 
