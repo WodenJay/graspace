@@ -49,7 +49,11 @@ impl Request {
                 }
                 None => {
                     screen.follow_input()?;
-                    return Ok(Some(vec![3]));
+                    return Ok(Some(screen.key(gsp_terminal::KeyPress {
+                        key: "c".into(),
+                        control: true,
+                        ..Default::default()
+                    })?));
                 }
             },
             Self::Find(query, reverse) => {
@@ -97,6 +101,17 @@ impl Pane {
         self.request(Request::CopyOrInterrupt);
     }
 
+    pub fn find_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(query) = &mut self.reading.query else {
+            return false;
+        };
+        query.push_str(text);
+        let query = query.clone();
+        self.request(Request::Find(query, false));
+        cx.notify();
+        true
+    }
+
     pub fn reading_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let k = &event.keystroke;
         let key = k.key.as_str();
@@ -131,13 +146,12 @@ impl Pane {
             "backspace" => {
                 query.pop();
             }
-            "space" => query.push(' '),
-            _ if !m.control && !m.platform && !m.alt => {
-                if let Some(text) = &k.key_char {
-                    query.push_str(text)
-                } else {
-                    return true;
-                }
+            "v" if command(m) => return false,
+            _ if !m.control
+                && !m.platform
+                && (k.key_char.is_some() || key == "space" || key.chars().count() == 1) =>
+            {
+                return false;
             }
             _ => return true,
         }

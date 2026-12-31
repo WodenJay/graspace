@@ -30,6 +30,7 @@ pub fn run() -> anyhow::Result<()> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            input::init(cx);
             if let Err(e) = render::fonts(cx) {
                 *failure.borrow_mut() = Some(e);
                 cx.quit();
