@@ -429,9 +429,25 @@ fn message_activity() -> io::Result<()> {
     let client = connect(home)?;
     let other = client.create(home)?;
     let agent = client.create(home)?;
-    std::fs::write(home.join("child"), [])?;
     let cwd = STANDARD.encode(home.to_str().unwrap());
     let resume = report(&format!("argv=cGk=,LS1zZXNzaW9u,YWJj:cwd={cwd}"));
+    // Even a matching shell PID and a real local history aren't an agent.
+    let dir = home.file_name().unwrap().to_string_lossy();
+    let imitation = resume.replace("pid=30:", "pid=8:");
+    emit(
+        home,
+        &agent.terminal,
+        &format!("\x1b]0;π - Fake - {dir}\x07{imitation}"),
+    )?;
+    for _ in 0..100 {
+        if home.join("checked-root").exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(home.join("checked-root").exists());
+    assert_eq!(client.sessions()?[0], agent);
+    std::fs::write(home.join("child"), [])?;
     emit(home, &agent.terminal, &resume)?;
     wait_for(&client, |rows| rows[0].title() == "Previous message")?;
     client.activity(other.id)?;
@@ -739,6 +755,7 @@ fn conversations() -> io::Result<()> {
     assert!(daemon.0.wait()?.success());
     std::fs::remove_file(home.join("argv"))?;
     std::fs::remove_file(home.join("exit"))?;
+    std::fs::remove_file(home.join("shell-exit"))?;
     let _daemon = start(home, &env::current_exe()?)?;
     let client = connect(home)?;
     assert_eq!(titles(&client)?, before);
@@ -966,6 +983,9 @@ fn stub() -> io::Result<()> {
                         .join("exit")
                         .exists();
                     let child = old.with_file_name("child").exists();
+                    if !child && old.with_file_name("t8").exists() {
+                        std::fs::write(old.with_file_name("checked-root"), [])?;
+                    }
                     let turn = if old.with_file_name("turn").exists() {
                         2
                     } else {

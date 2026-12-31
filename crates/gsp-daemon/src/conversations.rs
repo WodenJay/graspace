@@ -202,10 +202,22 @@ impl Observer {
         true
     }
     fn apply(&mut self, rows: &mut Vec<Session>, mut index: usize, report: Report, live: &Live) {
-        if let Report::Identity { pid, .. } = &report
-            && !live
-                .get(&rows[index].terminal)
-                .and_then(|t| t.foreground_pid)
+        let row = &rows[index];
+        let Some(terminal) = live.get(&row.terminal) else {
+            return;
+        };
+        // A shell can echo agent titles and reports, even with its own PID.
+        if !row
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.launch == Launch::Direct)
+            && terminal.at_root != Some(false)
+        {
+            return;
+        }
+        if let Report::Identity { pid, .. } | Report::Clear(pid) = &report
+            && !terminal
+                .foreground_pid
                 .is_some_and(|foreground| belongs_to(*pid, foreground))
         {
             return;
