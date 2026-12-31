@@ -15,6 +15,8 @@ const VERSION: &str = include_str!("../version.txt").trim_ascii();
 pub struct LiveTerminal {
     pub command: Option<String>,
     pub at_root: Option<bool>,
+    pub status: Option<String>,
+    pub turn: u64,
 }
 
 pub struct Connection {
@@ -125,7 +127,12 @@ impl Connection {
                     .map(|(pid, root)| pid == root);
                 Ok((
                     serde_json::from_value(t["address"].clone())?,
-                    LiveTerminal { command, at_root },
+                    LiveTerminal {
+                        command,
+                        at_root,
+                        status: t["status"]["state"].as_str().map(str::to_owned),
+                        turn: t["turn"].as_u64().unwrap_or_default(),
+                    },
                 ))
             })
             .collect()
