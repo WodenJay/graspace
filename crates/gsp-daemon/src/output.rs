@@ -1,5 +1,5 @@
 //! herdr-core owns terminal addresses; only a Session id survives a fresh core.
-use crate::backend::Backend;
+use crate::backend::Live;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use gsp_core::Session;
 use std::{
@@ -51,10 +51,10 @@ pub struct Output {
 }
 
 impl Output {
-    pub fn new(home: &Path, instance: &str) -> Self {
+    pub fn new(home: &Path, screens: Option<PathBuf>) -> Self {
         Self {
             home: home.into(),
-            screens: gsp_herdr_client::Accepted::directory(instance).map(|dir| dir.join("screens")),
+            screens,
             copied: HashSet::new(),
             next: Instant::now(),
         }
@@ -88,7 +88,7 @@ impl Output {
 
     // A viewer may disconnect before the final snapshot is published. Keep
     // looking even when there are no viewers (including a closed window).
-    pub fn tick(&mut self, rows: &[Session], backend: &Backend) {
+    pub fn tick(&mut self, rows: &[Session], list: impl Fn() -> io::Result<Live>) {
         if self.next > Instant::now() {
             return;
         }
@@ -111,7 +111,7 @@ impl Output {
                 continue;
             }
             if let Some(row) = rows.iter().find(|r| r.terminal == terminal)
-                && let Ok(current) = live.get_or_insert_with(|| backend.live())
+                && let Ok(current) = live.get_or_insert_with(&list)
                 && !current.contains_key(terminal)
             {
                 self.keep(row);

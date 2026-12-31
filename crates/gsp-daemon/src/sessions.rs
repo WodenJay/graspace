@@ -11,8 +11,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub struct Sessions {
-    backend: Backend,
+mod lifecycle;
+use lifecycle::Terminals;
+
+#[cfg(test)]
+mod tests;
+
+pub struct Sessions<B = Backend> {
+    backend: B,
     output: Output,
     records: Store,
     observers: Observers,
@@ -20,34 +26,6 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    pub fn start(home: &Path) -> io::Result<Self> {
-        let mut records = Store::load(home)?;
-        let backend = Backend::start(home, |previous| {
-            // The daemon may have been offline when the old core exited.
-            if let Some(instance) = previous {
-                let mut old = Output::new(home, instance);
-                for row in records.rows() {
-                    old.keep(row);
-                }
-            }
-            records.change(|r| r.forget_terminals())
-        })?;
-        #[cfg(all(debug_assertions, feature = "ui-smoke"))]
-        if std::env::var_os("GSP_SMOKE").is_some()
-            && records.rows().is_empty()
-            && home.join("session-list").is_file()
-        {
-            records.change(|r| r.add_ended_sessions(home))?;
-        }
-        Ok(Self {
-            output: Output::new(home, backend.instance()),
-            backend,
-            records,
-            observers: Observers::default(),
-            undo_until: None,
-        })
-    }
-
     /// Follows the terminals that kept running without this daemon.
     pub fn resume(&mut self) -> io::Result<()> {
         if self.records.rows().iter().all(Session::is_dormant) {
@@ -65,19 +43,18 @@ impl Sessions {
     pub fn socket(&self) -> &Path {
         self.backend.socket()
     }
+}
 
+impl<B: Terminals> Sessions<B> {
     /// Most recently active first.
     pub fn list(&self) -> Vec<Session> {
         self.records.rows().iter().rev().cloned().collect()
     }
 
     pub fn sidebar(&mut self) -> io::Result<Sidebar> {
-        let mut live = self.backend.live()?;
+        let mut live = self.refresh()?;
         let rows = self.records.rows().iter().rev().map(|session| {
             let terminal = live.remove(&session.terminal);
-            if terminal.is_none() {
-                self.output.keep(session);
-            }
             let status = if terminal.is_some() {
                 self.observers.status(session)
             } else {
@@ -144,133 +121,6 @@ impl Sessions {
         self.launch(session, shell)
     }
 
-    /// None asks the caller to confirm dropping the launch restrictions, which
-    /// can grant additional tools.
-    pub fn reopen(
-        &mut self,
-        id: u64,
-        confirmed: bool,
-        shell: Option<&Path>,
-    ) -> io::Result<Option<Session>> {
-        let mut session = self.records.get(id)?.clone();
-        if self.backend.live()?.contains_key(&session.terminal) {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        if let Some(agent) = &mut session.agent
-            && agent.restricted
-        {
-            if !confirmed {
-                return Ok(None);
-            }
-            agent.restricted = false;
-        }
-        self.output.keep(&session);
-        // Keep the restored row available for retry even if its workspace is missing.
-        self.records.change(|r| r.unarchive(id))?;
-        let moved = if session.agent.is_none() {
-            self.output.continue_shell(id)?
-        } else {
-            None
-        };
-        let result = self.launch(session, shell);
-        if result.is_err()
-            && let Some(moved) = moved
-        {
-            self.output.restore_shell(id, moved)?;
-        }
-        result.map(Some)
-    }
-
-    fn launch(&mut self, mut session: Session, shell: Option<&Path>) -> io::Result<Session> {
-        if session.workspace_id == gsp_core::PLAYGROUND {
-            std::fs::create_dir_all(&session.workspace)?;
-        }
-        let terminal = self
-            .backend
-            .create(&session.workspace, session.agent.as_ref(), shell)?;
-        relaunch(&mut session, terminal);
-        let recorded = self
-            .observers
-            .attach(&self.backend, &session.terminal)
-            .and_then(|()| self.records.change(|r| r.launched(session.clone())));
-        if let Err(error) = recorded {
-            // Nothing would ever show or stop a terminal without a row.
-            self.backend.stop_session(&session, true)?;
-            return Err(error);
-        }
-        Ok(session)
-    }
-
-    /// False asks the caller to confirm stopping ongoing work.
-    pub fn archive(&mut self, id: u64, confirmed: bool) -> io::Result<bool> {
-        if !self
-            .backend
-            .stop_session(self.records.get(id)?, confirmed)?
-        {
-            return Ok(false);
-        }
-        self.output.keep(self.records.get(id)?);
-        self.records.change(|r| r.archive(id))?;
-        Ok(true)
-    }
-
-    fn workspace_rows(&self, id: u64) -> io::Result<Vec<Session>> {
-        if id == gsp_core::PLAYGROUND {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        self.records.workspace(id)?;
-        Ok(self
-            .records
-            .rows()
-            .iter()
-            .filter(|r| r.workspace_id == id)
-            .cloned()
-            .collect())
-    }
-
-    pub fn archive_workspace(&mut self, id: u64, confirmed: bool) -> io::Result<bool> {
-        let rows = self.workspace_rows(id)?;
-        let live = self.backend.live()?;
-        if !confirmed && rows.iter().any(|r| live.contains_key(&r.terminal)) {
-            return Ok(false);
-        }
-        for row in &rows {
-            if live.contains_key(&row.terminal) {
-                self.backend.stop_session(row, true)?;
-            }
-            self.output.keep(row);
-        }
-        self.records.change(|r| r.archive_workspace(id))?;
-        Ok(true)
-    }
-
-    pub fn remove(&mut self, target: ListTarget, confirmed: bool) -> io::Result<Removal> {
-        let rows = match target {
-            ListTarget::Workspace(id) => self.workspace_rows(id)?,
-            ListTarget::Session(id) => vec![self.records.get(id)?.clone()],
-        };
-        if let ListTarget::Session(_) = target
-            && rows[0].agent.is_some()
-            && !self.backend.live()?.contains_key(&rows[0].terminal)
-        {
-            self.output.keep(&rows[0]);
-            self.records.change(|r| r.remove(target, true))?;
-            self.undo_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(6));
-            return Ok(Removal::Undo);
-        }
-        if !confirmed {
-            return Ok(Removal::Confirm);
-        }
-        let live = self.backend.live()?;
-        for row in &rows {
-            if live.contains_key(&row.terminal) {
-                self.backend.stop_session(row, true)?;
-            }
-        }
-        self.records.change(|r| r.remove(target, false))?;
-        Ok(Removal::Done)
-    }
-
     pub fn open_conversation(
         &mut self,
         history: &crate::history::History,
@@ -302,8 +152,7 @@ impl Sessions {
             return Ok(row);
         }
 
-        // Use pi's original spelling for its directory bucket. The backend
-        // checks the current header and passes only a validated id to pi.
+        // Preserve the original directory spelling for the agent's resume lookup.
         let key = directory_key(&directory)?;
         let (workspace, row) = history.find(&key, &id).ok_or(ConversationNotFound)?;
         if directory_key(&workspace)? != key {
@@ -364,7 +213,9 @@ impl Sessions {
         }
         self.records.change(|r| r.touch(id))
     }
+}
 
+impl Sessions {
     pub fn observe(&mut self) -> io::Result<Vec<Notification>> {
         if self
             .undo_until
@@ -372,21 +223,12 @@ impl Sessions {
         {
             self.expire()?;
         }
-        self.output.tick(self.records.rows(), &self.backend);
+        self.keep_ended();
         self.observers
             .drain(&self.backend, &mut self.records, &self.output)
     }
 
     pub fn running(&self) -> io::Result<usize> {
         self.backend.running(self.records.rows())
-    }
-
-    pub fn stop(&mut self) -> io::Result<()> {
-        self.expire()?;
-        self.backend.stop(self.records.rows())?;
-        for row in self.records.rows() {
-            self.output.keep(row);
-        }
-        self.records.change(|r| r.forget_terminals())
     }
 }

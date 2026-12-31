@@ -372,18 +372,20 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                 Ok(Reply::Updated)
             }
             Request::Sidebar => Ok(Reply::Sidebar(sessions.sidebar()?)),
-            Request::ArchiveWorkspace { id, confirmed } => {
-                Ok(if sessions.archive_workspace(id, confirmed)? {
+            Request::ArchiveWorkspace { id, confirmed } => Ok(
+                if sessions.archive(gsp_core::ListTarget::Workspace(id), confirmed)? {
                     Reply::Updated
                 } else {
                     Reply::ConfirmArchive
-                })
-            }
-            Request::Archive { id, confirmed } => Ok(if sessions.archive(id, confirmed)? {
-                Reply::Updated
-            } else {
-                Reply::ConfirmArchive
-            }),
+                },
+            ),
+            Request::Archive { id, confirmed } => Ok(
+                if sessions.archive(gsp_core::ListTarget::Session(id), confirmed)? {
+                    Reply::Updated
+                } else {
+                    Reply::ConfirmArchive
+                },
+            ),
             Request::UndoRemove(id) => {
                 sessions.undo_remove(id)?;
                 Ok(Reply::Updated)
