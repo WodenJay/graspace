@@ -1,0 +1,119 @@
+use crate::pane::Pane;
+use anyhow::{Result, bail, ensure};
+use gpui_kit::{test::TestWindowExt, *};
+use std::{
+    io::{self, BufRead},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+// Hidden GPUI windows defer their placement until first show, leaving a zero
+// viewport. Size just this hidden HWND without activation or Z-order changes.
+#[cfg(windows)]
+pub fn initialize_size(window: &mut Window, cx: &mut App) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowPos,
+    };
+    let RawWindowHandle::Win32(handle) = window.window_handle().unwrap().as_raw() else {
+        unreachable!()
+    };
+    let scale = window.scale_factor();
+    // SAFETY: this window owns the HWND and we are on its GUI thread.
+    let ok = unsafe {
+        SetWindowPos(
+            handle.hwnd.get() as _,
+            std::ptr::null_mut(),
+            0,
+            0,
+            (1012. * scale) as i32,
+            (800. * scale) as i32,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+        )
+    };
+    assert_ne!(ok, 0, "hidden window setup failed");
+    window.bounds_changed(cx);
+}
+
+// The supervisor assigns this process to its private job before writing stdin.
+pub fn commands() -> Result<Vec<String>> {
+    let commands = io::stdin().lock().lines().collect::<io::Result<Vec<_>>>()?;
+    ensure!(!commands.is_empty(), "missing scenario");
+    Ok(commands)
+}
+
+pub async fn drive(
+    steps: Vec<String>,
+    handle: AnyWindowHandle,
+    pane: Entity<Pane>,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    handle.update(cx, |_, window, cx| {
+        pane.read(cx).focus.clone().focus(window, cx);
+        window.render_frame(cx);
+    })?;
+    for step in steps {
+        let (op, value) = step.split_once(' ').unwrap_or((&step, ""));
+        match op {
+            "type" => handle.update(cx, |_, w, cx| w.input(value, cx))?,
+            "key" => handle.update(cx, |_, w, cx| w.press(value, cx))?,
+            "wait" => {
+                let deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    let (error, screen) = cx.update(|cx| {
+                        let pane = pane.read(cx);
+                        (
+                            pane.error.clone(),
+                            pane.frame
+                                .rows
+                                .iter()
+                                .map(|row| {
+                                    row.iter()
+                                        .map(|cell| {
+                                            if cell.text.is_empty() && cell.width > 0 {
+                                                " "
+                                            } else {
+                                                cell.text.as_str()
+                                            }
+                                        })
+                                        .collect::<String>()
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        )
+                    });
+                    if let Some(error) = error {
+                        bail!("{error}");
+                    }
+                    if screen.contains(value) {
+                        break;
+                    }
+                    ensure!(
+                        Instant::now() < deadline,
+                        "missing {value:?}: {:?}",
+                        (screen.len(), screen.trim())
+                    );
+                    cx.background_executor()
+                        .timer(Duration::from_millis(40))
+                        .await;
+                }
+            }
+            "capture" => {
+                ensure!(
+                    value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+                    "bad image name"
+                );
+                let path = PathBuf::from(std::env::var_os("GSP_SMOKE").unwrap())
+                    .join(format!("{value}.png"));
+                let image = handle.update(cx, |_, w, cx| {
+                    w.render_frame(cx);
+                    w.render_to_image()
+                })??;
+                image.save(path)?;
+            }
+            _ => bail!("unknown command: {op}"),
+        }
+    }
+    handle.update(cx, |_, window, _| window.remove_window())?;
+    Ok(())
+}

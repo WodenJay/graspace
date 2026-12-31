@@ -106,6 +106,21 @@ impl Backend {
         if rpc.pid()? != self.pid {
             return Err(io::Error::other("foreign herdr-core"));
         }
+        #[cfg(all(windows, debug_assertions, feature = "ui-smoke"))]
+        if env::var_os("GSP_SMOKE").is_some() {
+            // Don't load a user profile or let PSReadLine persist smoke commands.
+            let init = "Remove-Module PSReadLine -ErrorAction SilentlyContinue; function prompt { 'PS > ' }";
+            return rpc.run_with_args(
+                &shell()?,
+                &["-NoProfile", "-NoLogo", "-NoExit", "-Command", init],
+                workspace,
+            );
+        }
+        #[cfg(unix)]
+        {
+            rpc.run_with_args(&shell()?, &["-l"], workspace)
+        }
+        #[cfg(windows)]
         rpc.run(&shell()?, workspace)
     }
 

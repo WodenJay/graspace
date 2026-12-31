@@ -1,1 +1,84 @@
 //! The desktop client of the Graspace daemon.
+mod input;
+mod pane;
+mod render;
+mod shell;
+#[cfg(all(debug_assertions, feature = "ui-smoke"))]
+mod smoke;
+use gpui_kit::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+pub fn run() -> anyhow::Result<()> {
+    let hidden = std::env::var_os("GSP_SMOKE").is_some();
+    anyhow::ensure!(
+        !hidden || cfg!(all(debug_assertions, feature = "ui-smoke")),
+        "smoke harness disabled"
+    );
+    #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+    let steps = if hidden {
+        Some(smoke::commands()?)
+    } else {
+        None
+    };
+    let shell = shell::Shell::open()?;
+    let failure = Rc::new(RefCell::new(None));
+    let result = failure.clone();
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            if let Err(e) = render::fonts(cx) {
+                *failure.borrow_mut() = Some(e);
+                cx.quit();
+                return;
+            }
+            let options = WindowOptions {
+                show: !hidden,
+                focus: !hidden,
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Graspace".into()),
+                    ..Default::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1012.), px(800.)),
+                    cx,
+                ))),
+                ..Default::default()
+            };
+            let open = gpui_kit::open_window(options, cx, move |window, cx| {
+                #[cfg(all(windows, debug_assertions, feature = "ui-smoke"))]
+                if hidden {
+                    smoke::initialize_size(window, cx);
+                }
+                cx.new(|cx| pane::Pane::new(shell, window, cx))
+            });
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.spawn(async move |cx| {
+                let outcome = async {
+                    let (_handle, _pane) = open.await?;
+                    #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+                    if let Some(steps) = steps {
+                        smoke::drive(steps, _handle, _pane, cx).await?;
+                    }
+                    anyhow::Ok(())
+                }
+                .await;
+                if let Err(e) = outcome {
+                    *failure.borrow_mut() = Some(e);
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        });
+    match result.take() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}

@@ -14,7 +14,7 @@ if ($isolated) { $arguments = @($args | Select-Object -Skip 1) }
 $devCommand = $arguments[0] -in 'build', 'b', 'check', 'c', 'clippy', 'run', 'r', 'test', 't', 'ui-smoke'
 $program = 'cargo.exe'
 if ($arguments[0] -eq 'ui-smoke') {
-    $program = 'powershell.exe'
+    $program = 'pwsh.exe'
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PSScriptRoot\ui-smoke.ps1") + @($arguments | Select-Object -Skip 1)
 }
 

@@ -1,3 +1,4 @@
+mod viewer;
 use serde_json::{Value, json};
 #[cfg(windows)]
 use std::fs::File as Transport;
@@ -7,6 +8,7 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     path::Path,
 };
+pub use viewer::{Output, Viewer};
 
 pub struct Connection {
     stream: BufReader<Transport>,
@@ -61,8 +63,26 @@ impl Connection {
     }
 
     pub fn run(&mut self, shell: &Path, cwd: &Path) -> io::Result<String> {
-        let result = self.call("terminal.run", json!({"argv":[shell],"cwd":cwd}))?;
+        self.run_with_args(shell, &[], cwd)
+    }
+
+    pub fn run_with_args(&mut self, shell: &Path, args: &[&str], cwd: &Path) -> io::Result<String> {
+        let mut argv = vec![json!(shell)];
+        argv.extend(args.iter().map(|arg| json!(arg)));
+        let result = self.call("terminal.run", json!({"argv":argv,"cwd":cwd}))?;
         Ok(serde_json::from_value(result["address"].clone())?)
+    }
+
+    pub fn live_terminals(&mut self) -> io::Result<Vec<String>> {
+        let list = self.call("terminal.list", json!({}))?;
+        let terminals = list["terminals"]
+            .as_array()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        terminals
+            .iter()
+            .filter(|terminal| terminal["state"] == "live")
+            .map(|t| Ok(serde_json::from_value(t["address"].clone())?))
+            .collect()
     }
 
     pub fn send(&mut self, terminal: &str, text: &str) -> io::Result<()> {
