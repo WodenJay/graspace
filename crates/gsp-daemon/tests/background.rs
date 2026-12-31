@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+use gsp_core::{Group, Organize::*};
 use gsp_daemon::Client;
 use std::{
     env, io,
@@ -98,23 +99,48 @@ fn main() -> io::Result<()> {
     let session = client.create(home.path())?;
     assert_eq!(session.workspace, home.path());
     assert_eq!(session.terminal, "t7");
-    let second = client.create(home.path())?;
+    let other = home.path().join("other");
+    std::fs::create_dir(&other)?;
+    let second = client.create(&other)?;
     assert_eq!(client.sessions()?, [second.clone(), session.clone()]);
     client.activity(session.id)?;
     assert!(client.activity(999).is_err());
-    let rows = client.sidebar()?;
+    let rows = client.sidebar()?.rows;
     assert_eq!(rows[0].title(), "vim");
-    assert_eq!(
-        rows[1].title(),
-        home.path().file_name().unwrap().to_str().unwrap()
-    );
+    assert_eq!(rows[1].title(), "other");
+    client.organize(Rename(session.id, "  My notes  ".into()))?;
+    assert_eq!(client.sidebar()?.rows[0].title(), "My notes");
+    client.organize(CreateProject("Work".into(), Some(second.id)))?;
+    client.organize(Move(session.id, Some("Work".into())))?;
+    client.organize(Pin(second.id, true))?;
+    let pinned = client.sidebar()?;
+    assert_eq!(pinned.rows.len(), 2);
+    assert_eq!(pinned.rows[0].session, second);
+    assert_eq!(pinned.rows[0].group(), Group::Pinned);
+    assert_eq!(pinned.rows[1].group(), Group::Project("Work".into()));
+    client.organize(Pin(second.id, false))?;
+    let grouped = client.sidebar()?;
+    assert_eq!(grouped.rows[0].session, session);
+    assert_eq!(grouped.rows[1].group(), Group::Project("Work".into()));
+    client.organize(CreateProject("Side".into(), None))?;
+    client.organize(Move(second.id, Some("Side".into())))?;
+    let moved = client.sidebar()?;
+    assert_eq!(moved.rows.len(), 2);
+    assert_eq!(moved.rows[1].group(), Group::Project("Side".into()));
+    client.organize(Move(second.id, None))?;
+    assert_eq!(client.sidebar()?.rows[1].group(), Group::Unsorted);
+    client.organize(RemoveProject("Side".into()))?;
+    client.organize(Move(second.id, Some("Work".into())))?;
     assert!(client.reopen(session.id).is_err());
     std::fs::write(home.path().join("exit"), [])?;
-    assert!(!client.sidebar()?[0].live);
+    assert!(!client.sidebar()?.rows[0].live);
     let resumed = client.reopen(session.id)?;
     assert_eq!(resumed.id, session.id);
     assert_eq!(resumed.workspace, session.workspace);
     assert_ne!(resumed.terminal, session.terminal);
+    client.organize(Toggle(Group::Projects))?;
+    client.organize(Toggle(Group::Project("Work".into())))?;
+    client.organize(RenameProject("Work".into(), "Research".into()))?;
     let mut duplicate = start(home.path(), &binary)?;
     assert!(duplicate.0.wait()?.success());
     drop(daemon);
@@ -123,6 +149,33 @@ fn main() -> io::Result<()> {
         connect(home.path())?.sessions()?,
         [resumed.clone(), second.clone()]
     );
+    let restored = connect(home.path())?;
+    let sidebar = restored.sidebar()?;
+    assert_eq!(sidebar.rows[0].title(), "My notes");
+    assert_eq!(sidebar.projects, ["Research"]);
+    assert!(sidebar.collapsed.contains(&Group::Projects));
+    assert!(
+        sidebar
+            .collapsed
+            .contains(&Group::Project("Research".into()))
+    );
+    assert!(
+        sidebar
+            .rows
+            .iter()
+            .all(|r| r.group() == Group::Project("Research".into()))
+    );
+    restored.organize(RemoveProject("Research".into()))?;
+    assert!(
+        restored
+            .organize(Move(second.id, Some("Research".into())))
+            .is_err()
+    );
+    let removed = restored.sidebar()?;
+    assert!(removed.projects.is_empty());
+    assert!(removed.rows.iter().all(|r| r.group() == Group::Unsorted));
+    assert_eq!(removed.rows[1].session, second);
+    assert!(removed.rows[1].live);
     let old = home.path().join("old-core");
     std::fs::write(&old, [])?;
     let mut upgrade = Command::new(env!("CARGO_BIN_EXE_gsp-daemon"));
@@ -236,7 +289,10 @@ fn stub() -> io::Result<()> {
                     let params = &request["params"];
                     assert!(params.get("keep").is_none());
                     assert!(Path::new(params["argv"][0].as_str().unwrap()).is_absolute());
-                    assert_eq!(params["cwd"], env::var("GSP_DATA_DIR").unwrap());
+                    assert!(
+                        Path::new(params["cwd"].as_str().unwrap())
+                            .starts_with(env::var("GSP_DATA_DIR").unwrap())
+                    );
                     number += 1;
                     json!({"address":format!("t{number}")})
                 }

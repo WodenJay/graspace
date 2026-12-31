@@ -1,3 +1,5 @@
+mod projects;
+pub use projects::*;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -13,11 +15,12 @@ pub struct SessionRow {
     pub session: Session,
     pub live: bool,
     pub command: Option<String>,
+    pub label: Label,
 }
 
 impl SessionRow {
     pub fn title(&self) -> std::borrow::Cow<'_, str> {
-        if let Some(name) = &self.command {
+        if let Some(name) = self.label.name.as_ref().or(self.command.as_ref()) {
             return name.as_str().into();
         }
         let path = &self.session.workspace;
@@ -37,6 +40,7 @@ pub enum Request {
     Activity(u64),
     Sidebar,
     Reopen(u64),
+    Organize(Organize),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -45,7 +49,7 @@ pub enum Reply {
     Created(Session),
     Stopped,
     Updated,
-    Sidebar(Vec<SessionRow>),
+    Sidebar(Sidebar),
 }
 
 pub type Response = Result<Reply, String>;

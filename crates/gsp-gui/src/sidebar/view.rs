@@ -10,18 +10,18 @@ use gpui_kit::{
 };
 use std::collections::HashSet;
 
-const INK: u32 = 0xededef;
-const SECONDARY: u32 = 0xb3b5bb;
-const MUTED: u32 = 0x8a8d95;
+pub(super) const INK: u32 = 0xededef;
+pub(super) const SECONDARY: u32 = 0xb3b5bb;
+pub(super) const MUTED: u32 = 0x8a8d95;
 
-fn icon(name: &'static str, color: u32) -> impl IntoElement {
+pub(super) fn icon(name: &'static str, color: u32) -> impl IntoElement {
     svg()
         .path(format!("icons/{name}.svg"))
         .size(px(16.))
         .flex_none()
         .text_color(rgb(color))
 }
-fn line(name: &'static str, label: impl Into<SharedString>, color: u32) -> Div {
+pub(super) fn line(name: &'static str, label: impl Into<SharedString>, color: u32) -> Div {
     div()
         .flex()
         .items_center()
@@ -33,7 +33,7 @@ fn line(name: &'static str, label: impl Into<SharedString>, color: u32) -> Div {
         .child(icon(name, color))
         .child(div().min_w_0().truncate().child(label.into()))
 }
-fn section(label: &'static str) -> Div {
+pub(super) fn section(label: &'static str) -> Div {
     div()
         .flex()
         .items_center()
@@ -81,7 +81,7 @@ impl Desktop {
                         };
                         let mut seen = HashSet::new();
                         let last = view.read(cx).last_workspace();
-                        for row in &view.read(cx).rows {
+                        for row in &view.read(cx).sidebar.rows {
                             let path = &row.session.workspace;
                             if !seen.insert(path) {
                                 continue;
@@ -141,30 +141,9 @@ impl Desktop {
     fn sidebar(&self, cx: &Context<Self>) -> Div {
         let rows = uniform_list(
             "sessions",
-            self.rows.len(),
+            self.items.len(),
             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .map(|i| {
-                        let row = &this.rows[i];
-                        let selected = i == this.selected;
-                        line(
-                            "terminal",
-                            row.title().into_owned(),
-                            if selected { SECONDARY } else { MUTED },
-                        )
-                        .w_full()
-                        .id(("session", row.session.id))
-                        .cursor_pointer()
-                        .text_color(rgb(SECONDARY))
-                        .when(selected, |el| el.bg(rgb(0x2b2c2e)).text_color(rgb(INK)))
-                        .when(!selected, |el| {
-                            el.hover(|el| el.bg(rgba(0xffffff0a)).text_color(rgb(INK)))
-                        })
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.select(i, window, cx)),
-                        )
-                    })
-                    .collect()
+                range.map(|i| this.item(i, cx)).collect()
             }),
         )
         .track_scroll(&self.scroll)
@@ -231,9 +210,7 @@ impl Desktop {
                     ),
             )
             .child(line("layout-list", "Sessions", SECONDARY).mt(px(2.)))
-            .child(section("Projects").mt(px(16.)))
-            .child(section("Unsorted").mt(px(18.)))
-            .child(rows)
+            .child(rows.mt(px(10.)))
             .child(
                 line("settings", "Settings", MUTED)
                     .text_color(rgb(SECONDARY))
@@ -245,7 +222,7 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let row = &self.rows[self.selected];
+        let row = &self.sidebar.rows[self.selected];
         let header = div()
             .flex()
             .items_center()
@@ -280,6 +257,7 @@ impl Render for Desktop {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
             .when(!self.hidden, |el| el.child(self.sidebar(cx)))
+            .when_some(self.menu.as_ref(), |el, menu| el.child(menu.layer()))
             .child(
                 div()
                     .flex_1()

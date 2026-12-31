@@ -1,8 +1,10 @@
+mod menus;
+mod projects;
 mod view;
 
 use crate::{pane::Pane, shell::Shell};
 use gpui_kit::*;
-use gsp_core::SessionRow;
+use gsp_core::{Organize, Sidebar};
 use gsp_daemon::Client;
 use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 
@@ -13,6 +15,7 @@ enum Command {
     Create(PathBuf),
     Reopen(u64),
     Activity(u64),
+    Organize(Organize),
 }
 
 impl Command {
@@ -20,6 +23,10 @@ impl Command {
         match self {
             Self::Create(path) => Ok(Some(client.create(&path)?.id)),
             Self::Reopen(id) => Ok(Some(client.reopen(id)?.id)),
+            Self::Organize(change) => {
+                client.organize(change)?;
+                Ok(None)
+            }
             Self::Activity(id) => {
                 client.activity(id)?;
                 Ok(None)
@@ -29,7 +36,10 @@ impl Command {
 }
 
 pub struct Desktop {
-    rows: Vec<SessionRow>,
+    sidebar: Sidebar,
+    items: Vec<projects::Item>,
+    menu: Option<menus::Menu>,
+    rename: Option<(u64, Entity<component::input::InputState>)>,
     selected: usize,
     socket: PathBuf,
     commands: mpsc::Sender<Command>,
@@ -44,7 +54,7 @@ pub struct Desktop {
 impl Desktop {
     pub fn new(
         client: Client,
-        rows: Vec<SessionRow>,
+        sidebar: Sidebar,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -52,7 +62,10 @@ impl Desktop {
         let mut desktop = Self {
             socket: client.socket.clone(),
             commands,
-            rows,
+            items: projects::items(&sidebar),
+            sidebar,
+            menu: None,
+            rename: None,
             selected: 0,
             pane: None,
             pending: false,
@@ -105,25 +118,27 @@ impl Desktop {
 
     fn refresh(
         &mut self,
-        rows: Vec<SessionRow>,
+        sidebar: Sidebar,
         select: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if select.is_none() && rows == self.rows {
+        if select.is_none() && sidebar == self.sidebar {
             return;
         }
-        let old = &self.rows[self.selected];
+        let old = &self.sidebar.rows[self.selected];
         let id = select.unwrap_or(old.session.id);
-        let Some(index) = rows.iter().position(|row| row.session.id == id) else {
+        let Some(index) = sidebar.rows.iter().position(|row| row.session.id == id) else {
             return;
         };
-        let next = &rows[index];
+        let next = &sidebar.rows[index];
         let switch = old.session != next.session || old.live != next.live;
-        if self.selected != index {
-            self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        let moved = self.selected != index || old.group() != next.group();
+        self.items = projects::items(&sidebar);
+        self.sidebar = sidebar;
+        if moved {
+            self.reveal(index);
         }
-        self.rows = rows;
         self.selected = index;
         if switch {
             self.select(index, window, cx);
@@ -133,9 +148,9 @@ impl Desktop {
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = index;
-        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        self.reveal(index);
         self.error = None;
-        let row = &self.rows[index];
+        let row = &self.sidebar.rows[index];
         self.pane = if row.live {
             let shell = Shell {
                 session: row.session.clone(),
@@ -180,6 +195,7 @@ impl Desktop {
 
     fn last_workspace(&self) -> &std::path::Path {
         &self
+            .sidebar
             .rows
             .iter()
             .max_by_key(|r| r.session.id)
@@ -194,6 +210,10 @@ impl Desktop {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.menu.is_some() || self.rename.is_some() {
+            self.project_key(key, window, cx);
+            return;
+        }
         let mods = key.modifiers;
         let primary = if cfg!(target_os = "macos") {
             mods.platform && !mods.control
@@ -205,7 +225,7 @@ impl Desktop {
                 "n" if mods.shift => self.new_terminal(cx),
                 "b" if mods.shift => self.toggle(cx),
                 "tab" => {
-                    let count = self.rows.len();
+                    let count = self.sidebar.rows.len();
                     let step = if mods.shift { count - 1 } else { 1 };
                     if count > 1 {
                         self.select((self.selected + step) % count, window, cx);
@@ -218,7 +238,10 @@ impl Desktop {
             && self.focus.is_focused(window)
             && self.pane.is_none()
         {
-            self.start(Command::Reopen(self.rows[self.selected].session.id), cx);
+            self.start(
+                Command::Reopen(self.sidebar.rows[self.selected].session.id),
+                cx,
+            );
         } else {
             return;
         }

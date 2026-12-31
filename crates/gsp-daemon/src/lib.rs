@@ -1,7 +1,7 @@
 mod backend;
 pub mod upgrade;
 use backend::Backend;
-use gsp_core::{Reply, Request, Response, Session, SessionRow};
+use gsp_core::{Organization, Organize, Reply, Request, Response, Session, SessionRow, Sidebar};
 use gsp_herdr_client::Connection;
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, Stream, prelude::*};
 use std::{
@@ -61,7 +61,7 @@ impl Client {
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
-    pub fn sidebar(&self) -> io::Result<Vec<SessionRow>> {
+    pub fn sidebar(&self) -> io::Result<Sidebar> {
         match self.request(Request::Sidebar)? {
             Reply::Sidebar(rows) => Ok(rows),
             _ => Err(io::ErrorKind::InvalidData.into()),
@@ -75,6 +75,12 @@ impl Client {
     }
     pub fn activity(&self, id: u64) -> io::Result<()> {
         match self.request(Request::Activity(id))? {
+            Reply::Updated => Ok(()),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn organize(&self, change: Organize) -> io::Result<()> {
+        match self.request(Request::Organize(change))? {
             Reply::Updated => Ok(()),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
@@ -131,6 +137,12 @@ pub fn run(home: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e),
     };
+    let projects = home.join("projects");
+    let mut organization: Organization = match fs::read(&projects) {
+        Ok(bytes) => postcard::from_bytes(&bytes).map_err(io::Error::other)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Organization::default(),
+        Err(e) => return Err(e),
+    };
     let mut backend = Backend::start(home)?;
     save(
         &home.join("daemon.addr"),
@@ -152,6 +164,16 @@ pub fn run(home: &Path) -> io::Result<()> {
     for (mut stream, request) in rx {
         let result: io::Result<Reply> = (|| match request {
             Request::Sessions => Ok(Reply::Sessions(sessions.iter().rev().cloned().collect())),
+            Request::Organize(change) => {
+                let mut next = organization.clone();
+                next.apply(change, &sessions).map_err(io::Error::other)?;
+                save(
+                    &projects,
+                    postcard::to_stdvec(&next).map_err(io::Error::other)?,
+                )?;
+                organization = next;
+                Ok(Reply::Updated)
+            }
             Request::Sidebar => {
                 let mut live = Connection::connect(&backend.socket)?.live_terminals()?;
                 let rows = sessions
@@ -163,10 +185,11 @@ pub fn run(home: &Path) -> io::Result<()> {
                             session: session.clone(),
                             live: command.is_some(),
                             command: command.flatten(),
+                            label: organization.label(session.id),
                         }
                     })
                     .collect();
-                Ok(Reply::Sidebar(rows))
+                Ok(Reply::Sidebar(organization.sidebar(rows)))
             }
             Request::Reopen(id) => {
                 let mut next = sessions.clone();
