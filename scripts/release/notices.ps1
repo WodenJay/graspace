@@ -26,6 +26,12 @@ foreach ($crate in $packages | Where-Object source) {
         if ($crate.license -match 'Apache-2.0') { 'See LICENSE-APACHE below or above.' | Add-Content $notices; continue }
         if ($crate.name -like 'rust-i18n-*') {
             $files = Get-Item "$(Split-Path ($packages | Where-Object name -eq 'rust-i18n')[0].manifest_path)/LICENSE"
+        } elseif ($crate.name -eq 'harfrust' -and $crate.version -eq '0.5.2') {
+            # harfbuzz/harfrust@efdae314/LICENSE
+            $files = Get-Item "$PSScriptRoot/harfrust-MIT.txt"
+        } elseif ($crate.repository -eq 'https://github.com/madsmtm/objc2' -and $crate.license -eq 'MIT') {
+            # madsmtm/objc2@e282618b/LICENSE.txt
+            $files = Get-Item "$PSScriptRoot/objc2-MIT.txt"
         } elseif ($crate.license -eq 'MIT' -and $crate.authors) {
             "Copyright (c) $($crate.authors -join ', ')`nSee the MIT License in ghostty.txt." | Add-Content $notices
             continue
