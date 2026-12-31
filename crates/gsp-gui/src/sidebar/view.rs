@@ -82,7 +82,7 @@ pub(super) struct Colors {
     pub(super) surface: u32,
     pub(super) hover: u32,
     pub(super) selected: u32,
-    edge: u32,
+    pub(super) edge: u32,
     pub(super) blocked: u32,
     pub(super) done: u32,
 }
@@ -443,6 +443,7 @@ impl Desktop {
             .child(
                 line("settings", "Settings", colors.muted)
                     .id("settings")
+                    .track_focus(&self.settings_focus)
                     .keyboard(colors)
                     .test_support()
                     .cursor_pointer()
@@ -458,6 +459,17 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.colors();
+        let root = div()
+            .size_full()
+            .flex()
+            .bg(rgb(colors.pane))
+            .font_family("Geist")
+            .text_color(rgb(colors.ink))
+            .text_size(px(13.5))
+            .track_focus(&self.focus);
+        if let Some(page) = &self.settings_page {
+            return self.render_settings(root, page, window, cx);
+        }
         let width = base::transition("sidebar-width", self.width(), glide(), window, cx);
         let fade = base::Transition::new(Duration::from_millis(130));
         let menu = base::Presence::new("menu", self.menu.is_some())
@@ -500,15 +512,7 @@ impl Render for Desktop {
                             .child(super::workspace_label(&row.session.workspace)),
                     )
             });
-        div()
-            .size_full()
-            .flex()
-            .bg(rgb(colors.pane))
-            .font_family("Geist")
-            .text_color(rgb(colors.ink))
-            .text_size(px(13.5))
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::key))
+        root.capture_key_down(cx.listener(Self::key))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 if event.keystroke.key == "escape"
                     && event.keystroke.modifiers == Modifiers::default()

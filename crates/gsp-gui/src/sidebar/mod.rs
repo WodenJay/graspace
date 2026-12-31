@@ -105,6 +105,8 @@ pub struct Desktop {
     menu: Option<menus::Menu>,
     rename: Option<(u64, Entity<component::input::InputState>)>,
     settings: gsp_core::Settings,
+    settings_page: Option<settings::Page>,
+    settings_focus: FocusHandle,
     has_agent: bool,
     shells: Vec<PathBuf>,
     preferences: Client,
@@ -137,6 +139,8 @@ impl Desktop {
         let (commands, rx) = mpsc::channel();
         let mut desktop = Self {
             settings,
+            settings_page: None,
+            settings_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             has_agent: std::env::var_os("GSP_SMOKE").is_some()
                 || gsp_agents::DEFAULT.launcher().is_ok(),
             shells,
@@ -246,6 +250,7 @@ impl Desktop {
                                         match action {
                                             Activation::Session(id) => {
                                                 window.close_all_dialogs(cx);
+                                                this.settings_page = None;
                                                 this.quick = None;
                                                 this.menu = None;
                                                 Some(id)
@@ -380,12 +385,15 @@ impl Desktop {
             .detach();
             Some(pane)
         } else {
-            self.focus.focus(window, cx);
             if row.session.terminal.is_empty() {
                 self.start(Command::Reopen(row.session.id, false), cx);
             }
             None
         };
+        // A background refresh can replace the pane while Settings owns focus.
+        if self.settings_page.is_none() {
+            self.pane_focus(cx).focus(window, cx);
+        }
         self.update_viewing(window);
         cx.notify();
     }
@@ -393,7 +401,12 @@ impl Desktop {
     fn update_viewing(&self, window: &Window) {
         let id = self
             .selected
-            .filter(|_| window.is_window_active() && self.pane.is_some() && self.page.is_none())
+            .filter(|_| {
+                window.is_window_active()
+                    && self.pane.is_some()
+                    && self.page.is_none()
+                    && self.settings_page.is_none()
+            })
             .map(|index| self.sidebar.rows[index].session.id);
         let _ = self.commands.send(Command::Viewing(id));
     }

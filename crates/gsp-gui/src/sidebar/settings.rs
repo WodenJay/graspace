@@ -1,4 +1,8 @@
-use super::{Desktop, Kind, view::Keyboard};
+use super::{
+    Desktop, Kind, WIDTH,
+    dropdown::dropdown,
+    view::{Colors, Keyboard, line},
+};
 use gpui_kit::{
     component::{Icon, WindowExt, button::Button, menu::PopupMenuItem},
     prelude::FluentBuilder,
@@ -15,7 +19,7 @@ pub fn set_theme(theme: Theme, cx: &mut App) {
         None,
         cx,
     );
-    let colors = super::view::Colors::for_theme(theme);
+    let colors = Colors::for_theme(theme);
     component::Theme::update(cx, |ui| {
         ui.font_family = "Geist".into();
         ui.foreground = rgb(colors.ink).into();
@@ -31,11 +35,49 @@ pub fn set_theme(theme: Theme, cx: &mut App) {
     });
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    General,
+    Appearance,
+}
+
+pub(super) struct Page {
+    section: Section,
+    back: FocusHandle,
+    return_to_sidebar: bool,
+}
+
 fn picker(id: &'static str, label: String) -> Button {
     Button::new(id)
         .label(label)
         .icon(Icon::default().path("icons/chevron-down.svg"))
         .max_w(px(290.))
+}
+
+fn row(colors: Colors, label: impl IntoElement, control: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .py_2()
+        .min_h(px(58.))
+        .border_b_1()
+        .border_color(rgb(colors.edge))
+        .child(label)
+        .child(control)
+}
+
+fn group(colors: Colors) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .rounded(px(9.))
+        .bg(rgba(colors.hover))
+        .border_1()
+        .border_color(rgb(colors.selected))
+        .p(px(1.))
 }
 
 impl Desktop {
@@ -101,283 +143,356 @@ impl Desktop {
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let desktop = cx.entity();
-        let installed = cx.text_system().all_font_names();
-        let fonts: Vec<_> = [
-            "JetBrainsMono Nerd Font Mono",
-            "Consolas",
-            "Cascadia Mono",
-            "Courier New",
-            "Menlo",
-            "Monaco",
-            "DejaVu Sans Mono",
-            "Liberation Mono",
-            "Fira Code",
-        ]
-        .into_iter()
-        .filter(|name| {
-            *name == "JetBrainsMono Nerd Font Mono" || installed.iter().any(|f| f == name)
-        })
-        .collect();
-        let restore = self.return_focus(window, cx);
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let this = desktop.read(cx);
-            let s = &this.settings;
-            let light = s.theme == Theme::Light;
-            let wash = if light { 0x1018280a } else { 0xffffff0a };
-            let selected = if light { 0x10182814 } else { 0xffffff14 };
-            let line = if light { 0x10182812 } else { 0xffffff0f };
-            let row = |label: &'static str, control: AnyElement| {
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(58.))
-                    .border_b_1()
-                    .border_color(rgba(line))
-                    .child(label)
-                    .child(control)
+        let back = cx.focus_handle().tab_index(0).tab_stop(true);
+        back.focus(window, cx);
+        self.settings_page = Some(Page {
+            section: Section::General,
+            back,
+            return_to_sidebar: window.last_input_was_keyboard(),
+        });
+        self.update_viewing(window);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.settings_page.take() {
+            if page.return_to_sidebar {
+                self.settings_focus.focus(window, cx);
+            } else {
+                self.pane_focus(cx).focus(window, cx);
+            }
+            self.update_viewing(window);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn render_settings(
+        &self,
+        root: Div,
+        page: &Page,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let colors = self.colors();
+        let compact = window.viewport_size().width < px(800.);
+        let mut nav = div()
+            .w(px(if compact { 168. } else { WIDTH }))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(rgb(colors.side))
+            .border_r_1()
+            .border_color(rgb(colors.edge))
+            .px(px(8.))
+            .pt(px(9.))
+            .child(
+                line("arrow-left", "Back to app", colors.secondary)
+                    .id("back-to-app")
+                    .track_focus(&page.back)
+                    .keyboard(colors)
+                    .text_color(rgb(colors.secondary))
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(rgba(colors.hover)))
+                    .mb(px(16.))
+                    .on_click(cx.listener(|this, _, w, cx| this.close_settings(w, cx))),
+            );
+        for (section, id, icon, title) in [
+            (Section::General, "general", "sliders-horizontal", "General"),
+            (Section::Appearance, "appearance", "palette", "Appearance"),
+        ] {
+            let selected = page.section == section;
+            let color = if selected {
+                colors.ink
+            } else {
+                colors.secondary
             };
-            let group = || {
+            nav = nav.child(
+                line(icon, title, color)
+                    .id(id)
+                    .keyboard(colors)
+                    .test_support()
+                    .text_color(rgb(color))
+                    .cursor_pointer()
+                    .when(selected, |el| {
+                        el.bg(rgb(colors.selected)).font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!selected, |el| {
+                        el.hover(move |el| el.bg(rgba(colors.hover)))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.settings_page {
+                            page.section = section;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        let (title, rows) = match page.section {
+            Section::General => ("General", self.general(cx)),
+            Section::Appearance => ("Appearance", self.appearance(cx)),
+        };
+        let content = div()
+            .id("settings-content")
+            .flex_1()
+            .min_w_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .px(px(if compact { 20. } else { 44. }))
+            .py(px(if compact { 24. } else { 64. }))
+            .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .rounded(px(9.))
-                    .bg(rgba(wash))
-                    .border_1()
-                    .border_color(rgba(line))
-                    .p(px(1.))
-            };
-            let colors = this.colors();
-            let choice =
-                |id: &'static str, label: &'static str, active: bool, change: fn(&mut Settings)| {
-                    let desktop = desktop.clone();
-                    div()
-                        .id(id)
-                        .keyboard(colors)
-                        .test_support()
-                        .cursor_pointer()
-                        .px(px(13.))
-                        .h(px(26.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(7.))
-                        .when(active, |el| el.bg(rgba(selected)))
-                        .hover(move |el| el.bg(rgba(selected)))
-                        .child(label)
-                        .on_click(move |_, _, cx| {
-                            desktop.update(cx, |this, cx| this.change(change, cx))
-                        })
-                };
-            let view = desktop.clone();
-            let shell = super::dropdown::dropdown(
-                "shell-menu",
-                picker(
-                    "shell",
-                    s.shell
-                        .as_ref()
-                        .and_then(|p| p.file_name())
-                        .map_or_else(|| "Default".into(), |p| p.to_string_lossy().into_owned()),
+                    .w_full()
+                    .max_w(px(756.))
+                    .flex_none()
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .mb_4()
+                            .child(title),
+                    )
+                    .child(rows)
+                    .when(self.save_error, |el| {
+                        el.child(div().mt_4().child("Could not save settings. Try again."))
+                    })
+                    .when_some(self.error.clone(), |el, message| {
+                        el.child(div().mt_4().child(message))
+                    }),
+            );
+        root.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" && event.keystroke.modifiers == Modifiers::default()
+            {
+                this.close_settings(window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .child(nav)
+        .child(content)
+    }
+
+    fn choice(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        active: bool,
+        change: impl Fn(&mut Settings) + 'static,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let colors = self.colors();
+        div()
+            .id(id)
+            .keyboard(colors)
+            .test_support()
+            .cursor_pointer()
+            .px(px(13.))
+            .h(px(26.))
+            .flex()
+            .items_center()
+            .rounded(px(7.))
+            .when(active, |el| el.bg(rgb(colors.selected)))
+            .hover(move |el| el.bg(rgb(colors.selected)))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.change(&change, cx)))
+    }
+
+    fn general(&self, cx: &Context<Self>) -> Div {
+        let colors = self.colors();
+        let buttons = group(colors)
+            .when(self.has_agent, |group| {
+                group.child(self.choice(
+                    "prefer-agent",
+                    gsp_agents::DEFAULT.name(),
+                    self.new_button() == Kind::Agent,
+                    |s| s.new_button = Kind::Agent,
+                    cx,
+                ))
+            })
+            .child(self.choice(
+                "prefer-terminal",
+                "Terminal",
+                self.new_button() == Kind::Terminal,
+                |s| s.new_button = Kind::Terminal,
+                cx,
+            ));
+        let notifications = div().id("notifications").test_support().child(
+            component::switch::Switch::new("notify")
+                .accessibility_label("Notifications")
+                .color(rgb(colors.done))
+                .checked(self.settings.notifications)
+                .on_click(cx.listener(|this, enabled: &bool, _, cx| {
+                    this.change(|s| s.notifications = *enabled, cx)
+                })),
+        );
+        div()
+            .child(row(colors, "New button opens", buttons))
+            .child(row(colors, "Shell", self.shell_picker(cx)))
+            .child(
+                row(
+                    colors,
+                    div().child("Notifications").child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(colors.muted))
+                            .child("When a session finishes or needs you"),
+                    ),
+                    notifications,
+                )
+                .min_h(px(64.)),
+            )
+            .child(
+                div().flex().justify_end().pt(px(14.)).child(
+                    div().id("quit").test_support().child(
+                        Button::new("quit-all")
+                            .label("Quit All")
+                            .on_click(cx.listener(|this, _, window, cx| this.quit(window, cx))),
+                    ),
                 ),
-                move |mut menu, _, cx| {
-                    let this = view.read(cx);
-                    for path in std::iter::once(None).chain(this.shells.iter().cloned().map(Some)) {
+            )
+    }
+
+    fn shell_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity();
+        let label = |path: &Option<std::path::PathBuf>| {
+            path.as_ref()
+                .and_then(|p| p.file_name())
+                .map_or_else(|| "Default".into(), |p| p.to_string_lossy().into_owned())
+        };
+        dropdown(
+            "shell-menu",
+            picker("shell", label(&self.settings.shell)),
+            move |mut menu, _, cx| {
+                let this = view.read(cx);
+                for path in std::iter::once(None).chain(this.shells.iter().cloned().map(Some)) {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label(&path))
+                            .checked(path == this.settings.shell)
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.change(|s| s.shell = path.clone(), cx)
+                                })
+                            }),
+                    );
+                }
+                let view = view.clone();
+                menu.scrollable(true).separator().item(
+                    PopupMenuItem::new("Custom path...").on_click(move |_, _, cx| {
+                        let paths = cx.prompt_for_paths(PathPromptOptions {
+                            files: true,
+                            directories: false,
+                            multiple: false,
+                            prompt: None,
+                        });
                         let view = view.clone();
-                        let label = path
-                            .as_ref()
-                            .and_then(|p| p.file_name())
-                            .map_or_else(|| "Default".into(), |p| p.to_string_lossy().into_owned());
-                        menu = menu.item(
-                            PopupMenuItem::new(label)
-                                .checked(path == this.settings.shell)
-                                .on_click(move |_, _, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.change(|s| s.shell = path.clone(), cx)
-                                    })
-                                }),
-                        );
+                        cx.spawn(async move |cx| {
+                            if let Ok(Ok(Some(mut paths))) = paths.await
+                                && let Some(path) = paths.pop()
+                            {
+                                view.update(cx, |this, cx| {
+                                    this.change(|s| s.shell = Some(path), cx)
+                                });
+                            }
+                        })
+                        .detach();
+                    }),
+                )
+            },
+        )
+    }
+
+    fn appearance(&self, cx: &Context<Self>) -> Div {
+        let colors = self.colors();
+        let light = self.settings.theme == Theme::Light;
+        let theme = group(colors)
+            .child(self.choice("theme-dark", "Dark", !light, |s| s.theme = Theme::Dark, cx))
+            .child(self.choice(
+                "theme-light",
+                "Light",
+                light,
+                |s| s.theme = Theme::Light,
+                cx,
+            ));
+        let mut scheme = group(colors);
+        for (id, label, value) in [
+            ("follow", "Follow theme", Scheme::FollowTheme),
+            ("scheme-dark", "Dark", Scheme::Dark),
+            ("scheme-light", "Light", Scheme::Light),
+        ] {
+            scheme = scheme.child(self.choice(
+                id,
+                label,
+                self.settings.scheme == value,
+                move |s| s.scheme = value,
+                cx,
+            ));
+        }
+        let size = group(colors)
+            .child(self.choice(
+                "smaller",
+                "−",
+                false,
+                |s| s.font_size = (s.font_size - 1).max(8),
+                cx,
+            ))
+            .child(
+                div()
+                    .w(px(35.))
+                    .text_center()
+                    .child(self.settings.font_size.to_string()),
+            )
+            .child(self.choice(
+                "larger",
+                "+",
+                false,
+                |s| s.font_size = (s.font_size + 1).min(32),
+                cx,
+            ));
+        div()
+            .child(row(colors, "Theme", theme))
+            .child(row(colors, "Color scheme", scheme))
+            .child(row(colors, "Font", self.font_picker(cx)))
+            .child(row(colors, "Font size", size))
+    }
+
+    fn font_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity();
+        dropdown(
+            "font-menu",
+            picker("font", self.settings.font.clone()),
+            move |mut menu, _, cx| {
+                let installed = cx.text_system().all_font_names();
+                for name in [
+                    "JetBrainsMono Nerd Font Mono",
+                    "Consolas",
+                    "Cascadia Mono",
+                    "Courier New",
+                    "Menlo",
+                    "Monaco",
+                    "DejaVu Sans Mono",
+                    "Liberation Mono",
+                    "Fira Code",
+                ] {
+                    if name != "JetBrainsMono Nerd Font Mono"
+                        && !installed.iter().any(|f| f == name)
+                    {
+                        continue;
                     }
                     let view = view.clone();
-                    menu.scrollable(true).separator().item(
-                        PopupMenuItem::new("Custom path...").on_click(move |_, _, cx| {
-                            let paths = cx.prompt_for_paths(PathPromptOptions {
-                                files: true,
-                                directories: false,
-                                multiple: false,
-                                prompt: None,
-                            });
-                            let view = view.clone();
-                            cx.spawn(async move |cx| {
-                                if let Ok(Ok(Some(mut paths))) = paths.await
-                                    && let Some(path) = paths.pop()
-                                {
-                                    view.update(cx, |this, cx| {
-                                        this.change(|s| s.shell = Some(path), cx)
-                                    });
-                                }
-                            })
-                            .detach();
-                        }),
-                    )
-                },
-            );
-            let view = desktop.clone();
-            let fonts = fonts.clone();
-            let font = super::dropdown::dropdown(
-                "font-menu",
-                picker("font", s.font.clone()),
-                move |mut menu, _, cx| {
-                    for &name in &fonts {
-                        let view = view.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(name)
-                                .checked(view.read(cx).settings.font == name)
-                                .on_click(move |_, _, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.change(|s| s.font = name.into(), cx)
-                                    })
-                                }),
-                        );
-                    }
-                    menu.scrollable(true)
-                },
-            );
-            let notifications = desktop.clone();
-            let quit = desktop.clone();
-            let focus = restore.clone();
-            dialog
-                // Enter activates the focused setting; there is no form to submit.
-                .on_ok(|_, _, _| false)
-                .on_close(move |_, window, cx| focus.focus(window, cx))
-                .centered()
-                .entrance(component::dialog::DialogEntrance::FadeSlide)
-                .w(px(522.))
-                .px(px(26.))
-                .py(px(20.))
-                .rounded(px(17.))
-                .bg(rgb(this.colors().surface))
-                .font_family("Geist")
-                .close_button(false)
-                .title("Settings")
-                .child(
-                    div()
-                        .font_family("Geist")
-                        .text_size(px(13.5))
-                        .child(row(
-                            "New button opens",
-                            group()
-                                .when(this.has_agent, |group| {
-                                    group.child(choice(
-                                        "prefer-agent",
-                                        gsp_agents::DEFAULT.name(),
-                                        this.new_button() == Kind::Agent,
-                                        |s| s.new_button = Kind::Agent,
-                                    ))
+                    menu = menu.item(
+                        PopupMenuItem::new(name)
+                            .checked(view.read(cx).settings.font == name)
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.change(|s| s.font = name.into(), cx)
                                 })
-                                .child(choice(
-                                    "prefer-terminal",
-                                    "Terminal",
-                                    this.new_button() == Kind::Terminal,
-                                    |s| s.new_button = Kind::Terminal,
-                                ))
-                                .into_any_element(),
-                        ))
-                        .child(row("Shell", shell.into_any_element()))
-                        .child(row("Font", font.into_any_element()))
-                        .child(row(
-                            "Font size",
-                            group()
-                                .child(choice("smaller", "−", false, |s| {
-                                    s.font_size = (s.font_size - 1).max(8)
-                                }))
-                                .child(
-                                    div()
-                                        .w(px(35.))
-                                        .text_center()
-                                        .child(s.font_size.to_string()),
-                                )
-                                .child(choice("larger", "+", false, |s| {
-                                    s.font_size = (s.font_size + 1).min(32)
-                                }))
-                                .into_any_element(),
-                        ))
-                        .child(row(
-                            "Color scheme",
-                            group()
-                                .child(choice(
-                                    "follow",
-                                    "Follow theme",
-                                    s.scheme == Scheme::FollowTheme,
-                                    |s| s.scheme = Scheme::FollowTheme,
-                                ))
-                                .child(choice(
-                                    "scheme-dark",
-                                    "Dark",
-                                    s.scheme == Scheme::Dark,
-                                    |s| s.scheme = Scheme::Dark,
-                                ))
-                                .child(choice(
-                                    "scheme-light",
-                                    "Light",
-                                    s.scheme == Scheme::Light,
-                                    |s| s.scheme = Scheme::Light,
-                                ))
-                                .into_any_element(),
-                        ))
-                        .child(row(
-                            "Theme",
-                            group()
-                                .child(choice("theme-dark", "Dark", !light, |s| {
-                                    s.theme = Theme::Dark
-                                }))
-                                .child(choice("theme-light", "Light", light, |s| {
-                                    s.theme = Theme::Light
-                                }))
-                                .into_any_element(),
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .h(px(64.))
-                                .border_b_1()
-                                .border_color(rgba(line))
-                                .child(
-                                    div().child("Notifications").child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(rgb(colors.muted))
-                                            .child("When a session finishes or needs you"),
-                                    ),
-                                )
-                                .child(
-                                    div().id("notifications").test_support().child(
-                                        component::switch::Switch::new("notify")
-                                            .accessibility_label("Notifications")
-                                            .color(rgb(colors.done))
-                                            .checked(s.notifications)
-                                            .on_click(move |enabled, _, cx| {
-                                                notifications.update(cx, |this, cx| {
-                                                    this.change(|s| s.notifications = *enabled, cx)
-                                                })
-                                            }),
-                                    ),
-                                ),
-                        )
-                        .child(div().flex().justify_end().pt(px(14.)).child(
-                            div().id("quit").test_support().child(
-                                Button::new("quit-all").label("Quit All").on_click(
-                                    move |_, window, cx| {
-                                        quit.update(cx, |this, cx| this.quit(window, cx))
-                                    },
-                                ),
-                            ),
-                        ))
-                        .when(this.save_error, |el| {
-                            el.child("Could not save settings. Try again.")
-                        }),
-                )
-        });
+                            }),
+                    );
+                }
+                menu.scrollable(true)
+            },
+        )
     }
 }

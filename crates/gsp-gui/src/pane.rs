@@ -61,7 +61,6 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        focus.focus(window, cx);
         cx.on_blur(&focus, window, Self::blur_input).detach();
         cx.observe_window_activation(window, |pane, window, cx| {
             if !window.is_window_active() {

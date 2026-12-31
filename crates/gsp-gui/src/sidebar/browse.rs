@@ -13,6 +13,7 @@ use gsp_core::{Organize, SessionRow, Sort};
 
 pub(super) struct Page {
     pub input: Entity<InputState>,
+    scroll: ScrollHandle,
     archived: bool,
     sort: Sort,
     project: Option<String>,
@@ -132,6 +133,7 @@ impl Desktop {
     pub(super) fn open_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.page = Some(Page {
             input: self.search_input("Search active sessions", w, cx),
+            scroll: ScrollHandle::new(),
             archived: false,
             sort: Sort::Updated,
             project: None,
@@ -414,7 +416,12 @@ impl Desktop {
             page.sort,
             page.project.as_deref(),
         );
-        let mut list = div().id("page-rows").flex_1().min_h_0().overflow_y_scroll();
+        let mut list = div()
+            .id("page-rows")
+            .track_scroll(&page.scroll)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
         if rows.is_empty() {
             let msg = if archived && self.sidebar.archived.is_empty() {
                 "No archived sessions"
