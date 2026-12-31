@@ -59,11 +59,12 @@ impl Organization {
             return Err(Failure::WorkspaceNotFound(directory));
         }
         let key = |path: &std::path::Path| {
-            path.canonicalize().map(|path| {
-                #[cfg(windows)]
-                let path = std::path::PathBuf::from(path.to_string_lossy().to_lowercase());
-                path
-            })
+            #[cfg(windows)]
+            return path
+                .canonicalize()
+                .map(|p| std::path::PathBuf::from(p.to_string_lossy().to_lowercase()));
+            #[cfg(not(windows))]
+            path.canonicalize()
         };
         let target = key(&directory).map_err(|_| Failure::WorkspaceNotFound(directory.clone()))?;
         let workspace = self
