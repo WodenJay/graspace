@@ -16,6 +16,16 @@ if ($tag -cne "v$version") { throw "Tag $tag does not match app version $version
 "tag=$tag" >> $env:GITHUB_OUTPUT
 "commit=$commit" >> $env:GITHUB_OUTPUT
 
+$found = $false
+$notes = foreach ($line in Get-Content CHANGELOG.md) {
+    if ($line.StartsWith('## ')) { $found = $line.TrimEnd() -ceq "## $tag" }
+    elseif ($found) { $line }
+}
+$notes = ($notes -join "`n").Trim()
+if (!$notes) { throw "CHANGELOG.md has no notes for $tag" }
+$delimiter = New-Guid
+"notes<<$delimiter`n$notes`n$delimiter" >> $env:GITHUB_OUTPUT
+
 # A PR run tests a synthetic merge commit. Only reuse the branch push for this exact SHA.
 $endpoint = "repos/$env:GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&head_sha=$commit&per_page=1"
 $run = (gh api $endpoint | ConvertFrom-Json).workflow_runs | Select-Object -First 1
