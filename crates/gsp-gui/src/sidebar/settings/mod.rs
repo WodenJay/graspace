@@ -579,6 +579,10 @@ impl Desktop {
                 let view = view.clone();
                 menu.scrollable(true).separator().item(
                     PopupMenuItem::new("Custom path...").on_click(move |_, _, cx| {
+                        #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+                        if std::env::var_os("GSP_SMOKE").is_some() {
+                            return;
+                        }
                         let paths = cx.prompt_for_paths(PathPromptOptions {
                             files: true,
                             directories: false,

@@ -18,6 +18,7 @@ Invoke-Window @(
     'key tab', 'focused pin-1', 'key tab', 'focused more-1',
     'key tab', 'key tab', 'key tab', 'key tab', 'key enter', 'settle', 'capture settings', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key space', 'capture preference',
     'key tab', 'focused shell', 'key enter', 'settle', 'key down', 'capture shell', 'key shift-tab', 'settle', 'focused shell',
+    'key enter', 'settle', 'key end', 'key enter', 'settle', 'focused shell',
     'key tab', 'capture playgroundFolder', 'key tab', 'capture notifications', 'key tab', 'focused quit-all',
     'key tab', 'key tab', 'key tab', 'key enter', 'key tab', 'key tab', 'key tab', 'key tab', 'key space', 'settle', 'capture light',
     'key tab', 'key tab', 'key tab', 'key tab', 'focused font', 'key enter', 'settle', 'key down', 'capture font', 'key escape', 'settle', 'focused font',
