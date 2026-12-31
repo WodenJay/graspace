@@ -12,6 +12,11 @@ pub use viewer::{Output, Viewer};
 
 const VERSION: &str = include_str!("../version.txt").trim_ascii();
 
+pub struct LiveTerminal {
+    pub command: Option<String>,
+    pub at_root: Option<bool>,
+}
+
 pub struct Connection {
     stream: BufReader<Transport>,
     id: u64,
@@ -100,7 +105,7 @@ impl Connection {
 
     pub fn live_terminals(
         &mut self,
-    ) -> io::Result<std::collections::HashMap<String, Option<String>>> {
+    ) -> io::Result<std::collections::HashMap<String, LiveTerminal>> {
         let list = self.call("terminal.list", json!({}))?;
         let terminals = list["terminals"]
             .as_array()
@@ -114,7 +119,14 @@ impl Connection {
                     .as_str()
                     .filter(|name| !name.is_empty() && foreground["pid"] != t["pid"])
                     .map(str::to_owned);
-                Ok((serde_json::from_value(t["address"].clone())?, command))
+                let at_root = foreground["pid"]
+                    .as_u64()
+                    .zip(t["pid"].as_u64())
+                    .map(|(pid, root)| pid == root);
+                Ok((
+                    serde_json::from_value(t["address"].clone())?,
+                    LiveTerminal { command, at_root },
+                ))
             })
             .collect()
     }

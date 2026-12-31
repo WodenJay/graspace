@@ -3347,6 +3347,10 @@ dependencies = [
 [[package]]
 name = "gsp-agents"
 version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde_json",
+]
 
 [[package]]
 name = "gsp-core"
@@ -3359,6 +3363,8 @@ dependencies = [
 name = "gsp-daemon"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "gsp-agents",
  "gsp-core",
  "gsp-herdr-client",
  "interprocess",
@@ -3373,6 +3379,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
+ "gsp-agents",
  "gsp-core",
  "gsp-daemon",
  "gsp-herdr-client",

@@ -1,4 +1,4 @@
-use crate::sidebar::{Desktop, ENDED};
+use crate::sidebar::Desktop;
 use anyhow::{Result, bail, ensure};
 use gpui_kit::{test::TestWindowExt, *};
 use std::{
@@ -89,7 +89,7 @@ pub async fn drive(
                             return (None, String::new());
                         }
                         let Some(pane) = &desktop.pane else {
-                            return (desktop.error.clone(), ENDED.to_owned());
+                            return (desktop.error.clone(), desktop.ended().to_owned());
                         };
                         let pane = pane.read(cx);
                         (

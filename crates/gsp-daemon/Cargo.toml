@@ -8,6 +8,7 @@ publish.workspace = true
 ui-smoke = []
 
 [dependencies]
+gsp-agents = { path = "../gsp-agents" }
 gsp-core = { path = "../gsp-core" }
 gsp-herdr-client = { path = "../gsp-herdr-client" }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
@@ -15,6 +16,7 @@ tempfile = "3"
 interprocess = "2"
 
 [dev-dependencies]
+base64 = "0.22"
 serde_json = "1"
 
 [[test]]

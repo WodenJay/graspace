@@ -6,6 +6,7 @@ pub struct Session {
     pub id: u64,
     pub workspace: PathBuf,
     pub terminal: String,
+    pub agent: Option<Agent>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
@@ -15,8 +16,32 @@ pub struct SessionRow {
     pub command: Option<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Default)]
+pub struct Agent {
+    pub title: Option<String>,
+    pub launch: Launch,
+    pub duplicate: Option<u64>,
+    pub conversation: Option<String>,
+    pub restricted: bool,
+    pub reporter: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy, Default)]
+pub enum Launch {
+    #[default]
+    Direct,
+    InShell,
+    Returned,
+}
+
 impl SessionRow {
+    pub fn jump_to(&self) -> Option<u64> {
+        self.session.agent.as_ref()?.duplicate.filter(|_| self.live)
+    }
     pub fn title(&self) -> std::borrow::Cow<'_, str> {
+        if let Some(agent) = &self.session.agent {
+            return agent.title.as_deref().unwrap_or("New session").into();
+        }
         if let Some(name) = &self.command {
             return name.as_str().into();
         }
@@ -37,6 +62,7 @@ pub enum Request {
     Activity(u64),
     Sidebar,
     Reopen(u64),
+    CreateAgent(PathBuf),
 }
 
 #[derive(Serialize, Deserialize)]

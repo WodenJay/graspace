@@ -17,7 +17,13 @@ pub enum Output {
 }
 
 impl Connection {
-    pub fn attach(mut self, terminal: &str, cols: u16, rows: u16) -> io::Result<Viewer> {
+    pub fn attach(self, terminal: &str, cols: u16, rows: u16) -> io::Result<Viewer> {
+        self.viewer(json!({"terminal":terminal,"cols":cols,"rows":rows,"history":10000}))
+    }
+    pub fn observe(self, terminal: &str) -> io::Result<Viewer> {
+        self.viewer(json!({"terminal":terminal,"observe":true,"cols":80,"rows":24,"history":0}))
+    }
+    fn viewer(mut self, params: Value) -> io::Result<Viewer> {
         self.call("hello", json!({"framed":true}))?;
         let id = self.id + 1;
         let mut viewer = Viewer {
@@ -26,7 +32,7 @@ impl Connection {
         };
         let request = json!({
             "jsonrpc":"2.0", "id":id, "method":"terminal.attach",
-            "params":{"terminal":terminal,"cols":cols,"rows":rows,"history":10000}
+            "params":params
         });
         viewer.send(DATA, &serde_json::to_vec(&request)?)?;
         let (kind, bytes) = viewer.read()?;

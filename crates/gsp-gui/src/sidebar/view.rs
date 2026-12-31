@@ -1,4 +1,4 @@
-use super::{Command, Desktop, ENDED, WIDTH};
+use super::{Command, Desktop, Kind, WIDTH};
 use gpui_kit::{
     component::{
         Icon,
@@ -69,61 +69,72 @@ impl Desktop {
             .size(px(28.))
             .icon(Icon::default().path("icons/chevron-down.svg"))
             .dropdown_menu(move |menu, window, cx| {
-                let desktop = desktop.clone();
-                menu.label("Start in a workspace").submenu_with_icon(
-                    Some(Icon::default().path("icons/terminal.svg")),
-                    "Terminal",
-                    window,
-                    cx,
-                    move |mut menu, _, cx| {
-                        let Some(view) = desktop.upgrade() else {
-                            return menu;
-                        };
-                        let mut seen = HashSet::new();
-                        let last = view.read(cx).last_workspace();
-                        for row in &view.read(cx).rows {
-                            let path = &row.session.workspace;
-                            if !seen.insert(path) {
-                                continue;
-                            }
-                            let path = path.clone();
-                            let desktop = desktop.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(path.display().to_string())
-                                    .checked(path == last)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = desktop.update(cx, |this, cx| {
-                                            this.start(Command::Create(path.clone()), cx)
-                                        });
-                                    }),
-                            );
-                        }
-                        let desktop = desktop.clone();
-                        menu.scrollable(true).separator().item(
-                            PopupMenuItem::new("Browse...")
-                                .icon(Icon::default().path("icons/folder.svg"))
-                                .on_click(move |_, _, cx| {
-                                    let paths = cx.prompt_for_paths(PathPromptOptions {
-                                        files: false,
-                                        directories: true,
-                                        multiple: false,
-                                        prompt: None,
-                                    });
-                                    let desktop = desktop.clone();
-                                    cx.spawn(async move |cx| {
-                                        if let Ok(Ok(Some(mut paths))) = paths.await
-                                            && let Some(path) = paths.pop()
-                                        {
+                let mut menu = menu.label("Start in a workspace");
+                for (kind, label, icon) in [
+                    (
+                        Kind::Agent,
+                        gsp_agents::DEFAULT.name(),
+                        "icons/square-pen.svg",
+                    ),
+                    (Kind::Terminal, "Terminal", "icons/terminal.svg"),
+                ] {
+                    let desktop = desktop.clone();
+                    menu = menu.submenu_with_icon(
+                        Some(Icon::default().path(icon)),
+                        label,
+                        window,
+                        cx,
+                        move |mut menu, _, cx| {
+                            let Some(view) = desktop.upgrade() else {
+                                return menu;
+                            };
+                            let mut seen = HashSet::new();
+                            let last = view.read(cx).last_workspace();
+                            for row in &view.read(cx).rows {
+                                let path = &row.session.workspace;
+                                if !seen.insert(path) {
+                                    continue;
+                                }
+                                let path = path.clone();
+                                let desktop = desktop.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(path.display().to_string())
+                                        .checked(path == last)
+                                        .on_click(move |_, _, cx| {
                                             let _ = desktop.update(cx, |this, cx| {
-                                                this.start(Command::Create(path), cx)
+                                                this.start(Command::Create(path.clone(), kind), cx)
                                             });
-                                        }
-                                    })
-                                    .detach();
-                                }),
-                        )
-                    },
-                )
+                                        }),
+                                );
+                            }
+                            let desktop = desktop.clone();
+                            menu.scrollable(true).separator().item(
+                                PopupMenuItem::new("Browse...")
+                                    .icon(Icon::default().path("icons/folder.svg"))
+                                    .on_click(move |_, _, cx| {
+                                        let paths = cx.prompt_for_paths(PathPromptOptions {
+                                            files: false,
+                                            directories: true,
+                                            multiple: false,
+                                            prompt: None,
+                                        });
+                                        let desktop = desktop.clone();
+                                        cx.spawn(async move |cx| {
+                                            if let Ok(Ok(Some(mut paths))) = paths.await
+                                                && let Some(path) = paths.pop()
+                                            {
+                                                let _ = desktop.update(cx, |this, cx| {
+                                                    this.start(Command::Create(path, kind), cx)
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    }),
+                            )
+                        },
+                    );
+                }
+                menu
             })
             .on_open_change(move |open, window, cx| {
                 if !open && let Some(view) = restore.upgrade() {
@@ -148,7 +159,11 @@ impl Desktop {
                         let row = &this.rows[i];
                         let selected = i == this.selected;
                         line(
-                            "terminal",
+                            if row.session.agent.is_some() {
+                                "agent"
+                            } else {
+                                "terminal"
+                            },
                             row.title().into_owned(),
                             if selected { SECONDARY } else { MUTED },
                         )
@@ -216,11 +231,11 @@ impl Desktop {
                     .pr(px(3.))
                     .hover(|el| el.bg(rgba(0xffffff0a)))
                     .child(
-                        line("terminal", "New terminal", SECONDARY)
-                            .id("new-terminal")
+                        line("square-pen", "New session", SECONDARY)
+                            .id("new-session")
                             .cursor_pointer()
                             .flex_1()
-                            .on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
                     )
                     .child(
                         div()
@@ -287,6 +302,26 @@ impl Render for Desktop {
                     .flex()
                     .flex_col()
                     .child(header)
+                    .when_some(
+                        row.jump_to().and_then(|id| {
+                            self.rows.iter().position(|r| r.live && r.session.id == id)
+                        }),
+                        |el, index| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .px(px(24.))
+                                    .gap(px(10.))
+                                    .child("This conversation is already open.")
+                                    .child(Button::new("jump").label("Jump there").on_click(
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.select(index, window, cx)
+                                        }),
+                                    )),
+                            )
+                        },
+                    )
                     .when(self.error.is_some(), |el| {
                         el.child("Could not update sessions. Try again.")
                     })
@@ -299,7 +334,7 @@ impl Render for Desktop {
                                 .px(px(24.))
                                 .pt(px(8.))
                                 .text_color(rgb(MUTED))
-                                .child(ENDED),
+                                .child(self.ended()),
                         )
                     }),
             )

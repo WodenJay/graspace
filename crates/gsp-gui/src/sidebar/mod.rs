@@ -7,10 +7,14 @@ use gsp_daemon::Client;
 use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 
 const WIDTH: f32 = 269.;
-pub const ENDED: &str = "Shell closed. Press Enter to open a new one.";
+#[derive(Clone, Copy)]
+enum Kind {
+    Agent,
+    Terminal,
+}
 
 enum Command {
-    Create(PathBuf),
+    Create(PathBuf, Kind),
     Reopen(u64),
     Activity(u64),
 }
@@ -18,7 +22,8 @@ enum Command {
 impl Command {
     fn execute(self, client: &Client) -> io::Result<Option<u64>> {
         match self {
-            Self::Create(path) => Ok(Some(client.create(&path)?.id)),
+            Self::Create(path, Kind::Agent) => Ok(Some(client.create_agent(&path)?.id)),
+            Self::Create(path, Kind::Terminal) => Ok(Some(client.create(&path)?.id)),
             Self::Reopen(id) => Ok(Some(client.reopen(id)?.id)),
             Self::Activity(id) => {
                 client.activity(id)?;
@@ -72,7 +77,7 @@ impl Desktop {
                     .spawn(async move {
                         let command = rx.recv_timeout(Duration::from_millis(500)).ok();
                         let starting =
-                            matches!(command, Some(Command::Create(_) | Command::Reopen(_)));
+                            matches!(command, Some(Command::Create(..) | Command::Reopen(_)));
                         let result = command
                             .map_or(Ok(None), |cmd| cmd.execute(&client))
                             .and_then(|select| Ok((client.sidebar()?, select)));
@@ -114,12 +119,17 @@ impl Desktop {
             return;
         }
         let old = &self.rows[self.selected];
-        let id = select.unwrap_or(old.session.id);
-        let Some(index) = rows.iter().position(|row| row.session.id == id) else {
-            return;
-        };
+        // Follow the terminal across conversation switches, even if its provisional row vanished.
+        let index = select
+            .and_then(|id| rows.iter().position(|r| r.session.id == id))
+            .or_else(|| {
+                rows.iter()
+                    .position(|r| old.live && r.session.terminal == old.session.terminal)
+            })
+            .or_else(|| rows.iter().position(|r| r.session.id == old.session.id))
+            .unwrap_or(0);
         let next = &rows[index];
-        let switch = old.session != next.session || old.live != next.live;
+        let switch = old.session.terminal != next.session.terminal || old.live != next.live;
         if self.selected != index {
             self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
         }
@@ -142,14 +152,17 @@ impl Desktop {
                 socket: self.socket.clone(),
             };
             let pane = cx.new(|cx| Pane::new(shell, self.width(), window, cx));
-            let id = row.session.id;
             cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
+                let id = this.rows[this.selected].session.id;
                 let _ = this.commands.send(Command::Activity(id));
             })
             .detach();
             Some(pane)
         } else {
             self.focus.focus(window, cx);
+            if row.session.terminal.is_empty() {
+                self.start(Command::Reopen(row.session.id), cx);
+            }
             None
         };
         cx.notify();
@@ -188,8 +201,19 @@ impl Desktop {
             .workspace
     }
 
-    fn new_terminal(&mut self, cx: &mut Context<Self>) {
-        self.start(Command::Create(self.last_workspace().to_owned()), cx);
+    pub fn ended(&self) -> &'static str {
+        if self.rows[self.selected].session.agent.is_some() {
+            "Session ended. Press Enter to resume."
+        } else {
+            "Shell closed. Press Enter to open a new one."
+        }
+    }
+
+    fn new_session(&mut self, cx: &mut Context<Self>) {
+        self.start(
+            Command::Create(self.last_workspace().to_owned(), Kind::Agent),
+            cx,
+        );
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -202,7 +226,7 @@ impl Desktop {
         };
         if primary && !mods.alt {
             match key.key.to_ascii_lowercase().as_str() {
-                "n" if mods.shift => self.new_terminal(cx),
+                "n" if mods.shift => self.new_session(cx),
                 "b" if mods.shift => self.toggle(cx),
                 "tab" => {
                     let count = self.rows.len();
