@@ -11,6 +11,11 @@ $main = Split-Path $common
 $isolated = $args[0] -eq '-Isolated'
 $arguments = $args
 if ($isolated) { $arguments = @($args | Select-Object -Skip 1) }
+$snapshot = $null
+if ($arguments[0] -eq 'build-smoke') {
+    $snapshot = $arguments[1]
+    $arguments = @('build', '-p', 'gsp-gui', '-p', 'gsp-daemon', '--features', 'ui-smoke')
+}
 $devCommand = $arguments[0] -in 'build', 'b', 'check', 'c', 'clippy', 'run', 'r', 'test', 't', 'ui-smoke'
 $program = 'cargo.exe'
 if ($arguments[0] -eq 'ui-smoke') {
@@ -39,6 +44,79 @@ function Get-LockedOutput($line) {
         foreach ($path in [regex]::Matches($line, '`([a-zA-Z]:[\\/][^`]+)`')) {
             if (Test-SharedTargetLock $path.Groups[1].Value) { return $path.Groups[1].Value }
         }
+    }
+}
+
+function Get-CrateInputs {
+    # Compare the actual checkout, including uncommitted edits and untracked files.
+    $inputs = @{}
+    foreach ($dir in [IO.Directory]::GetDirectories("$repo\crates")) {
+        $name = [IO.Path]::GetFileName($dir)
+        $files = [IO.Directory]::GetFiles($dir, '*', 'AllDirectories')
+        # Both packages build ../../icons/build.rs and embed assets outside their crate.
+        if ($name -in 'gsp-gui', 'gsp-daemon') {
+            $files += [IO.Directory]::GetFiles("$repo\icons", '*', 'AllDirectories')
+        }
+        $files += "$repo\Cargo.toml"
+        [Array]::Sort($files, [StringComparer]::Ordinal)
+        $entries = foreach ($file in $files) {
+            $hash = [Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($file))
+            $file.Substring($repo.Length) + ':' + [Convert]::ToHexString($hash)
+        }
+        $bytes = [Text.Encoding]::UTF8.GetBytes($entries -join "`n")
+        $inputs[$name] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    }
+    $inputs
+}
+
+function Invoke-SharedCargo {
+    $target = $env:CARGO_TARGET_DIR
+    # clean -p only touches the selected profile. test/dev and bench/release share outputs.
+    $profile = switch ($buildProfile) {
+        'test' { 'dev' }
+        'bench' { 'release' }
+        default { $buildProfile }
+    }
+    if ($profile -notmatch '^[\w-]+$') { throw "Invalid Cargo profile: $profile" }
+    $marker = Join-Path $target ".graspace-worktree-$profile"
+    # Different --target selections can still share host build scripts.
+    $selection = $targetFlags -join "`n"
+    $owner = "$repo|$((Get-Item -Force "$repo\.git").LastWriteTimeUtc.Ticks)"
+    $previous = $null
+    if ([IO.File]::Exists($marker)) {
+        try { $previous = [IO.File]::ReadAllText($marker) | ConvertFrom-Json -AsHashtable }
+        catch [ArgumentException] { } # Interrupted marker: start cold.
+        if ($previous.selection -cne $selection) { $previous = $null }
+    }
+
+    $inputs = Get-CrateInputs
+    $clean = @()
+    foreach ($name in @($inputs.Keys)) {
+        if ($previous.inputs -and $previous.inputs[$name] -ceq $inputs[$name]) { continue }
+        if ($previous.owner -ceq $owner) {
+            # Keep local incremental builds. A partial build can leave older variants
+            # (tests, other features) behind, so don't share this crate next switch.
+            $inputs[$name] = $null
+        } else {
+            $clean += '-p', $name
+        }
+    }
+    if ($clean -and [IO.Directory]::Exists($target)) {
+        # Cargo handles downstream rebuilds. Cleaning also resolves Cargo.lock.
+        & cargo.exe clean @clean --profile $profile @targetFlags @resolutionFlags
+        if ($LASTEXITCODE) { return }
+    }
+
+    # An interrupted build or an edit during compilation must not certify stale outputs.
+    if ([IO.File]::Exists($marker)) { [IO.File]::Delete($marker) }
+    & cargo.exe @arguments
+    if ([IO.Directory]::Exists($target)) {
+        $after = Get-CrateInputs
+        foreach ($name in $after.Keys) {
+            if ($inputs[$name] -cne $after[$name]) { $inputs[$name] = $null }
+        }
+        $state = @{ owner = $owner; selection = $selection; inputs = $inputs } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText($marker, $state)
     }
 }
 
@@ -72,21 +150,29 @@ try {
         exit $LASTEXITCODE
     }
     $localTarget = Join-Path $repo 'target'
-    $env:CARGO_TARGET_DIR = $isolated ? $localTarget : (Join-Path $main 'target')
+    # Keep unwrapped Cargo commands in the main checkout out of the shared cache.
+    $env:CARGO_TARGET_DIR = ($isolated -or $repo -eq $main) ? $localTarget : (Join-Path $main 'target\wt')
     $env:GRASPACE_WORKTREE = $repo
 
     # An explicit Cargo target takes precedence over the environment, even on retry.
     $explicitTarget = $null
-    $buildProfile = $env:CARGO_BUILD_PROFILE
+    $resolutionFlags = @()
+    $targetFlags = @()
+    $buildProfile = $env:CARGO_BUILD_PROFILE ?? ($arguments[0] -eq 'bench' ? 'release' : 'dev')
     for ($i = 0; $i -lt $arguments.Count -and $arguments[$i] -ne '--'; $i++) {
-        if ($arguments[$i] -eq '--target-dir') { $explicitTarget = $arguments[++$i] }
+        if ($arguments[$i] -in '--locked', '--offline', '--frozen') { $resolutionFlags += $arguments[$i] }
+        elseif ($arguments[$i] -eq '--target-dir') { $explicitTarget = $arguments[++$i] }
         elseif ($arguments[$i] -match '^--target-dir=(.+)$') { $explicitTarget = $Matches[1] }
+        elseif ($arguments[$i] -eq '--target') { $targetFlags += '--target', $arguments[++$i] }
+        elseif ($arguments[$i] -match '^--target=(.+)$') { $targetFlags += '--target', $Matches[1] }
         elseif ($arguments[$i] -cmatch '^(-[qv]*r|--release$)') { $buildProfile = 'release' }
         elseif ($arguments[$i] -eq '--profile') { $buildProfile = $arguments[++$i] }
         elseif ($arguments[$i] -match '^--profile=(.+)$') { $buildProfile = $Matches[1] }
     }
-    $devBuild = $devCommand -and (!$buildProfile -or $buildProfile -in 'dev', 'test')
+    if (!$targetFlags -and $env:CARGO_BUILD_TARGET) { $targetFlags = @('--target', $env:CARGO_BUILD_TARGET) }
+    $devBuild = $devCommand -and $buildProfile -in 'dev', 'test'
     $shared = !$explicitTarget -and $env:CARGO_TARGET_DIR -ne $localTarget
+    $refresh = $shared -and $program -eq 'cargo.exe' -and $arguments[0] -cnotin 'clean', 'metadata', 'tree', '--version', '-V'
     $retry = $false
     $locked = $null
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
@@ -106,11 +192,13 @@ try {
             if (!$explicitTarget -and $repo -ne $main -and $env:CARGO_TARGET_DIR -eq $localTarget) {
                 $env:CARGO_BUILD_BUILD_DIR = Get-IsolatedBuildDir
             }
-            if ($attempt) {
-                & $program @arguments
-                exit $LASTEXITCODE
-            }
-            & $program @arguments 2>&1 | ForEach-Object {
+            & {
+                if ($refresh -and !$locked) {
+                    Invoke-SharedCargo
+                } else {
+                    & $program @arguments
+                }
+            } 2>&1 | ForEach-Object {
                 if ($shared -and !$locked) { $locked = Get-LockedOutput "$_" }
                 if ($_ -is [System.Management.Automation.ErrorRecord]) {
                     if ("$_" -match 'sccache:.*os error 206') { $retry = $true }
@@ -119,10 +207,15 @@ try {
                     $_
                 }
             }
+            if (!$LASTEXITCODE -and $snapshot) {
+                # Snapshot the successful target (including a retry) before releasing its lock.
+                $debug = Join-Path $env:CARGO_TARGET_DIR 'debug'
+                Copy-Item "$debug/gsp-gui.exe","$debug/gsp-daemon.exe" $snapshot
+            }
         } finally {
             if ($mutex) { $mutex.ReleaseMutex(); $mutex.Dispose() }
         }
-        if (!$LASTEXITCODE -or !($locked -or $retry)) { exit $LASTEXITCODE }
+        if ($attempt -or !$LASTEXITCODE -or !($locked -or $retry)) { exit $LASTEXITCODE }
         if ($locked) {
             Write-Warning "Shared build output is locked: $locked. Retrying with -Isolated."
             $env:CARGO_TARGET_DIR = $localTarget
