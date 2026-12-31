@@ -412,12 +412,6 @@ impl Desktop {
         if !self.toggle_focus.is_focused(w) || !w.last_input_was_keyboard() {
             self.pane_focus(cx).focus(w, cx);
         }
-        if let Some(pane) = &self.pane {
-            pane.update(cx, |pane, cx| {
-                pane.sidebar_width = self.width(w);
-                cx.notify();
-            });
-        }
         cx.notify();
     }
 

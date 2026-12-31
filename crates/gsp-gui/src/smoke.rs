@@ -210,12 +210,15 @@ fn check_caption(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
         ("brand", HTCLIENT),
         ("sidebar-edge", HTCLIENT),
         ("top-edge", HTTOP),
+        ("left-edge", HTLEFT),
+        ("right-edge", HTRIGHT),
+        ("bottom-edge", HTBOTTOM),
     ] {
         let (hwnd, scale, pos) = handle.update(cx, |_, w, cx| {
             w.render_frame(cx);
             let id = SharedString::from(id);
-            let position = if id.as_ref() == "top-edge" {
-                point(px(500.), px(1.))
+            let position = if id.ends_with("-edge") && id != "sidebar-edge" {
+                point(px(500.), px(300.))
             } else {
                 let target = w
                     .try_find(id.clone())
@@ -234,8 +237,21 @@ fn check_caption(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
             ensure!(IsWindowVisible(hwnd) == 0, "smoke window became visible");
             let mut rect = std::mem::zeroed();
             ensure!(GetWindowRect(hwnd, &mut rect) != 0, "window bounds");
-            let x = rect.left + (f32::from(pos.x) * scale) as i32;
-            let y = rect.top + (f32::from(pos.y) * scale) as i32;
+            let mut point = windows_sys::Win32::Foundation::POINT {
+                x: (f32::from(pos.x) * scale) as i32,
+                y: (f32::from(pos.y) * scale) as i32,
+            };
+            ensure!(
+                windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut point) != 0,
+                "client origin"
+            );
+            let (x, y) = match id {
+                "left-edge" => (rect.left + 1, point.y),
+                "right-edge" => (rect.right - 2, point.y),
+                "bottom-edge" => (point.x, rect.bottom - 2),
+                "top-edge" => (point.x, rect.top + 1),
+                _ => (point.x, point.y),
+            };
             let coords = (y << 16) | (x & 0xffff);
             let hit = SendMessageW(hwnd, WM_NCHITTEST, 0, coords as isize);
             ensure!(
@@ -291,6 +307,32 @@ pub async fn drive(
                     Ok(())
                 })??
             }
+            "terminal-fits" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                let area = w.find("terminal-surface").bounds().size;
+                let pane = desktop
+                    .read(cx)
+                    .pane
+                    .as_ref()
+                    .context("missing terminal")?
+                    .read(cx);
+                let rows = &pane.frame.rows;
+                for (count, cell, available) in [
+                    (rows.len(), pane.metrics.height, area.height),
+                    (
+                        rows.first().context("empty screen")?.len(),
+                        pane.metrics.width,
+                        area.width,
+                    ),
+                ] {
+                    let gap = f32::from(available) - count as f32 * cell;
+                    ensure!(
+                        (0. ..cell).contains(&gap),
+                        "{count} cells of {cell} do not fit {available:?}"
+                    );
+                }
+                Ok(())
+            })??,
             "focused" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 let element = w.try_find(SharedString::from(value.to_owned()));
