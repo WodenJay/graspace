@@ -22,7 +22,6 @@ pub struct Sessions<B = Backend> {
     output: Output,
     records: Store,
     observers: Observers,
-    undo_until: Option<std::time::Instant>,
 }
 
 impl Sessions {
@@ -86,15 +85,7 @@ impl<B: Terminals> Sessions<B> {
                 command: terminal.and_then(|t| t.command),
             }
         });
-        let mut sidebar = self.records.sidebar(rows.collect());
-        // Leave a second for the next GUI poll and the Undo command to arrive.
-        if self.undo_until.is_none_or(|until| {
-            until.saturating_duration_since(std::time::Instant::now())
-                < std::time::Duration::from_secs(1)
-        }) {
-            sidebar.undo_remove = None;
-        }
-        Ok(sidebar)
+        Ok(self.records.sidebar(rows.collect()))
     }
 
     pub fn organize(&mut self, change: Organize) -> io::Result<()> {
@@ -188,15 +179,7 @@ impl<B: Terminals> Sessions<B> {
     }
 
     pub fn undo_remove(&mut self, id: u64) -> io::Result<()> {
-        self.records.try_change(|r| r.undo_remove(id))?;
-        self.undo_until = None;
-        Ok(())
-    }
-
-    fn expire(&mut self) -> io::Result<()> {
-        self.records.change(|r| r.expire())?;
-        self.undo_until = None;
-        Ok(())
+        self.records.try_change(|r| r.undo_remove(id))
     }
 
     pub fn view(&mut self, id: u64) -> io::Result<View> {
@@ -217,12 +200,7 @@ impl<B: Terminals> Sessions<B> {
 
 impl Sessions {
     pub fn observe(&mut self) -> io::Result<Vec<Notification>> {
-        if self
-            .undo_until
-            .is_some_and(|end| std::time::Instant::now() >= end)
-        {
-            self.expire()?;
-        }
+        self.records.expire_undo(std::time::Instant::now())?;
         self.keep_ended();
         self.observers
             .drain(&self.backend, &mut self.records, &self.output)

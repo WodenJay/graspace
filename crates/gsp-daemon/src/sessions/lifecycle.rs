@@ -60,12 +60,11 @@ impl Sessions {
             backend,
             records,
             observers: Observers::default(),
-            undo_until: None,
         })
     }
 
     pub fn stop(&mut self) -> io::Result<()> {
-        self.expire()?;
+        self.records.change(|r| r.expire())?;
         self.backend.stop(self.records.rows())?;
         retire(&mut self.records, &mut self.output)
     }
@@ -201,8 +200,8 @@ impl<B: Terminals> Sessions<B> {
             && !self.backend.live()?.contains_key(&rows[0].terminal)
         {
             self.output.keep(&rows[0]);
-            self.records.change(|r| r.remove(target, true))?;
-            self.undo_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(6));
+            self.records
+                .change(|r| r.remove(target, Some(std::time::Instant::now())))?;
             return Ok(Removal::Undo);
         }
         if !confirmed {
@@ -214,7 +213,7 @@ impl<B: Terminals> Sessions<B> {
                 self.backend.stop_session(row, true)?;
             }
         }
-        self.records.change(|r| r.remove(target, false))?;
+        self.records.change(|r| r.remove(target, None))?;
         Ok(Removal::Done)
     }
 }

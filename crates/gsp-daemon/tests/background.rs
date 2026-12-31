@@ -827,19 +827,16 @@ fn remove_agent() -> io::Result<()> {
     assert_eq!(client.sidebar()?.rows[0].title(), "Previous message");
     assert_eq!(gsp_daemon::saved_output(home, agent.id)?, b"kept");
     assert_eq!(client.remove(target, false)?, Removal::Undo);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while gsp_daemon::saved_output(home, agent.id).is_ok() {
-        assert!(std::time::Instant::now() < deadline, "Undo did not expire");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(client.sidebar()?.undo_remove, None);
-    assert!(client.undo_remove(agent.id).is_err());
+    // Quit discards the pending Undo even before its deadline.
+    assert_eq!(client.sidebar()?.undo_remove, Some(agent.id));
     client.quit_all()?;
     assert!(daemon.0.wait()?.success());
     std::fs::remove_file(home.join("exit"))?;
     let _restart = start(home, &env::current_exe()?)?;
     let client = connect(home)?;
     history::folders(&client, 1)?;
+    assert_eq!(client.sidebar()?.undo_remove, None);
+    assert!(client.undo_remove(agent.id).is_err());
     assert!(client.conversations(ws.id)?.unwrap().is_empty());
     assert!(gsp_daemon::saved_output(home, agent.id).is_err());
     let shell = client.create(ws.id)?;

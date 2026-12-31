@@ -53,7 +53,6 @@ fn fixture(home: &Path) -> io::Result<Sessions<Fake>> {
             reject: false,
         },
         observers: Observers::default(),
-        undo_until: None,
     })
 }
 
@@ -75,6 +74,25 @@ fn a_late_snapshot_survives_a_failed_reopen_and_retry() -> io::Result<()> {
         crate::previous_shells(root, 1).next().unwrap()?,
         b"last line"
     );
+    Ok(())
+}
+
+#[test]
+fn undo_retains_saved_output_until_the_deadline() -> io::Result<()> {
+    use std::time::{Duration, Instant};
+    let home = tempfile::tempdir()?;
+    let root = home.path();
+    let mut sessions = fixture(root)?;
+    fs::write(root.join("screens/first.snap"), b"kept")?;
+    sessions.sidebar()?;
+    let mut records = sessions.records;
+    let now = Instant::now();
+    records.change(|r| r.remove(ListTarget::Session(1), Some(now)))?;
+    records.expire_undo(now + Duration::from_secs(5))?;
+    assert_eq!(crate::saved_output(root, 1)?, b"kept");
+    records.expire_undo(now + Duration::from_secs(6))?;
+    assert!(records.try_change(|r| r.undo_remove(1)).is_err());
+    assert!(crate::saved_output(root, 1).is_err());
     Ok(())
 }
 

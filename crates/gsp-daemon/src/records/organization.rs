@@ -1,6 +1,9 @@
 use gsp_core::{Failure, Label, Organize, PLAYGROUND, Session, SessionRow, Sidebar, Workspace};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Completion {
@@ -8,10 +11,19 @@ pub struct Completion {
     pub read_at: Option<u64>,
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Pending {
+    pub row: Session,
+    // A restart expires Undo immediately. Only the row belongs on disk.
+    #[serde(skip, default = "Instant::now")]
+    pub until: Instant,
+}
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Organization {
     pub removed: BTreeSet<String>,
-    pub pending: Option<Session>,
+    pub pending: Option<Pending>,
     last_workspace: u64,
     pub last_session: u64,
     labels: BTreeMap<u64, Label>,
@@ -109,15 +121,18 @@ impl Organization {
         Ok(workspace)
     }
 
-    pub fn remove(&mut self, session: &Session, undo: bool) {
+    pub fn remove(&mut self, session: &Session, undo: Option<Instant>) {
         if let Some(id) = session.agent.as_ref().and_then(|a| a.conversation.clone()) {
             self.removed.insert(id);
         }
         if self.selected == Some(session.id) {
             self.select_workspace(session.workspace_id);
         }
-        if undo {
-            self.pending = Some(session.clone());
+        if let Some(now) = undo {
+            self.pending = Some(Pending {
+                row: session.clone(),
+                until: now + Duration::from_secs(6),
+            });
         } else {
             self.forget(session.id);
         }
@@ -160,10 +175,12 @@ impl Organization {
     }
 
     pub fn archive_workspace(&mut self, id: u64) {
-        if let Some(row) = self.pending.as_mut().filter(|row| row.workspace_id == id) {
-            row.terminal.clear();
-            self.archived.insert(row.id);
-            self.labels.entry(row.id).or_default().pinned = false;
+        if let Some(mut pending) = self.pending.take() {
+            if pending.row.workspace_id == id {
+                pending.row.terminal.clear();
+                self.set_archived(&pending.row, true);
+            }
+            self.pending = Some(pending);
         }
         self.archived_workspaces.insert(id);
         if self.selected_workspace == Some(id) {
@@ -211,7 +228,14 @@ impl Organization {
             archived,
             workspaces,
             archived_workspaces,
-            undo_remove: self.pending.as_ref().map(|row| row.id),
+            // Leave a second for the next GUI poll and the Undo command.
+            undo_remove: self
+                .pending
+                .as_ref()
+                .filter(|p| {
+                    p.until.saturating_duration_since(Instant::now()) >= Duration::from_secs(1)
+                })
+                .map(|p| p.row.id),
         }
     }
 

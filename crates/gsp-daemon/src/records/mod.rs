@@ -43,6 +43,18 @@ impl Store {
         Ok(store)
     }
 
+    pub fn expire_undo(&mut self, now: std::time::Instant) -> io::Result<()> {
+        if self
+            .organization
+            .pending
+            .as_ref()
+            .is_some_and(|p| now >= p.until)
+        {
+            self.change(Records::expire)?;
+        }
+        Ok(())
+    }
+
     /// An edit takes effect only once it is on disk. If it or the save fails,
     /// the records stay as they were.
     pub fn change<T>(&mut self, edit: impl FnOnce(&mut Records) -> T) -> io::Result<T> {
@@ -170,7 +182,7 @@ impl Records {
     }
 
     pub fn pending(&self) -> Option<&Session> {
-        self.organization.pending.as_ref()
+        self.organization.pending.as_ref().map(|p| &p.row)
     }
 
     fn output_ids(&self) -> impl Iterator<Item = u64> {
@@ -182,13 +194,19 @@ impl Records {
     }
 
     pub fn expire(&mut self) {
-        if let Some(row) = self.organization.pending.take() {
-            self.organization.forget(row.id);
+        if let Some(pending) = self.organization.pending.take() {
+            self.organization.forget(pending.row.id);
         }
     }
 
     pub fn undo_remove(&mut self, id: u64) -> io::Result<()> {
-        let Some(row) = self.organization.pending.take().filter(|r| r.id == id) else {
+        let Some(row) = self
+            .organization
+            .pending
+            .take()
+            .map(|p| p.row)
+            .filter(|r| r.id == id)
+        else {
             return Err(io::ErrorKind::NotFound.into());
         };
         if let Some(key) = row.agent.as_ref().and_then(|a| a.conversation.as_ref()) {
@@ -199,9 +217,9 @@ impl Records {
         Ok(())
     }
 
-    pub fn remove(&mut self, target: gsp_core::ListTarget, undo: bool) {
+    pub fn remove(&mut self, target: gsp_core::ListTarget, undo: Option<std::time::Instant>) {
         use gsp_core::ListTarget;
-        if undo
+        if undo.is_some()
             || matches!(target, ListTarget::Workspace(id) if self.pending().is_some_and(|s| s.workspace_id == id))
         {
             self.expire();
@@ -356,12 +374,12 @@ impl Records {
                 .organization
                 .pending
                 .as_ref()
-                .and_then(|s| s.agent.as_ref())
+                .and_then(|s| s.row.agent.as_ref())
                 .and_then(|a| a.conversation.as_ref())
                 == Some(key)
                 && let Some(pending) = self.organization.pending.take()
             {
-                self.organization.forget(pending.id);
+                self.organization.forget(pending.row.id);
             }
         }
         let provisional = current.conversation.is_none();
