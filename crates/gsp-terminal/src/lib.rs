@@ -160,8 +160,8 @@ impl Screen {
             let mut palette = self.terminal.default_color_palette()?;
             for (i, color) in [
                 "#1b1c1f", "#b42318", "#167141", "#906000", "#1f66d6", "#8330a8", "#006e79",
-                "#676b73", "#50535b", "#cf372b", "#1f7a46", "#a36d00", "#2357ac", "#9847b3",
-                "#157886", "#82858b",
+                "#676b73", "#50535b", "#cf372b", "#1f7a46", "#986600", "#2357ac", "#9847b3",
+                "#157886", "#70747a",
             ]
             .into_iter()
             .enumerate()

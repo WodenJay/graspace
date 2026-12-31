@@ -19,6 +19,27 @@ fn switching_scheme_recolors_existing_text_but_keeps_truecolor() {
 }
 
 #[test]
+fn light_ansi_text_has_at_least_4_5_contrast_on_white() {
+    let mut screen = Screen::new(20, 2).unwrap();
+    screen.set_light(true).unwrap();
+    for code in (30..38).chain(90..98) {
+        screen.write(format!("\x1b[{code}mX").as_bytes());
+    }
+    for cell in &screen.frame().unwrap().unwrap().rows[0][..16] {
+        let linear = |shift: u32| {
+            let c = ((cell.foreground >> shift) & 255) as f64 / 255.;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let l = 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0);
+        assert!(1.05 / (l + 0.05) >= 4.5, "#{:06x}", cell.foreground);
+    }
+}
+
+#[test]
 fn resizing_reflows_without_resetting_the_shell_screen() {
     let mut screen = Screen::new(12, 3).unwrap();
     screen.write(b"hello world");
