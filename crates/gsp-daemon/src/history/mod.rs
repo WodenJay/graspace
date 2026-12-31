@@ -1,6 +1,7 @@
 mod index;
 mod past;
 mod record;
+mod usage;
 
 use gsp_core::HistoryFolder;
 use index::Index;
@@ -16,6 +17,7 @@ use std::{
 // The daemon loop only reads complete snapshots. Coalesce requests during a
 // scan, and don't keep walking the disk when no window is using history.
 pub(super) struct History {
+    usage: Arc<usage::Snapshot>,
     refresh: mpsc::SyncSender<()>,
     snapshot: Arc<Mutex<Option<Snapshot>>>,
 }
@@ -24,19 +26,32 @@ impl History {
     pub fn start(home: &Path) -> Self {
         let (refresh, requests) = mpsc::sync_channel(1);
         let snapshot = Arc::new(Mutex::new(None));
-        let worker = snapshot.clone();
+        let published = snapshot.clone();
         let cache = home.join("history-v1");
+        let usage = Arc::new(usage::Snapshot::default());
+        let worker = usage.clone();
         thread::spawn(move || {
             let mut index = None;
             while requests.recv().is_ok() {
                 let index = index.get_or_insert_with(|| Index::load(cache.clone()));
-                index.refresh();
+                let changed = index.refresh(|n| worker.progress(n));
                 let result = summarize(index);
-                *worker.lock().unwrap() = Some(result);
+                *published.lock().unwrap() = Some(result);
+                worker.update(index, changed);
                 thread::sleep(Duration::from_secs(2));
             }
         });
-        Self { refresh, snapshot }
+        Self {
+            refresh,
+            snapshot,
+            usage,
+        }
+    }
+
+    pub fn usage(&self, workspaces: Vec<gsp_core::Workspace>) -> gsp_core::Usage {
+        let data = self.usage.read(workspaces);
+        let _ = self.refresh.try_send(());
+        data
     }
 
     pub fn folders(&self) -> Option<Vec<HistoryFolder>> {

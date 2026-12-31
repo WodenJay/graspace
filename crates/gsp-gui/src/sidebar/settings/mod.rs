@@ -1,3 +1,5 @@
+mod usage;
+
 use super::{
     Desktop, Kind, WIDTH,
     dropdown::dropdown,
@@ -70,11 +72,13 @@ pub(super) fn set_theme(theme: Theme, cx: &mut App) {
 enum Section {
     General,
     Appearance,
+    Usage,
     Updates,
 }
 
 pub(super) struct Page {
     section: Section,
+    usage: Option<usage::Dashboard>,
     back: FocusHandle,
     return_to_sidebar: bool,
 }
@@ -210,6 +214,7 @@ impl Desktop {
         let back = cx.focus_handle().tab_index(0).tab_stop(true);
         back.focus(window, cx);
         self.settings_page = Some(Page {
+            usage: None,
             section: if self.ready_version().is_some() {
                 Section::Updates
             } else {
@@ -268,6 +273,7 @@ impl Desktop {
         for (section, id, icon, title) in [
             (Section::General, "general", "sliders-horizontal", "General"),
             (Section::Appearance, "appearance", "palette", "Appearance"),
+            (Section::Usage, "usage", "chart-column", "Usage"),
             (Section::Updates, "updates", "refresh-cw", "Updates"),
         ] {
             let selected = page.section == section;
@@ -300,7 +306,11 @@ impl Desktop {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(page) = &mut this.settings_page {
-                            page.section = section;
+                            if page.section != section {
+                                page.usage = (section == Section::Usage)
+                                    .then(|| usage::Dashboard::start(this.preferences.clone(), cx));
+                                page.section = section;
+                            }
                             cx.notify();
                         }
                     })),
@@ -317,6 +327,11 @@ impl Desktop {
                 "Choose the colors and fonts you see in the app",
                 self.appearance(cx),
             ),
+            Section::Usage => (
+                "Usage",
+                "All pi conversations on this computer, including those started outside Graspace",
+                page.usage.as_ref().unwrap().render(self, window, cx),
+            ),
             Section::Updates => (
                 "Updates",
                 "Check for new versions and choose how to get them",
@@ -324,7 +339,14 @@ impl Desktop {
             ),
         };
         let content = div()
-            .id("settings-content")
+            .id(if page.section == Section::Usage {
+                "usage-content"
+            } else {
+                "settings-content"
+            })
+            .when_some(page.usage.as_ref(), |el, usage| {
+                el.track_scroll(&usage.scroll)
+            })
             .flex_1()
             .min_w_0()
             .overflow_y_scroll()
@@ -367,8 +389,24 @@ impl Desktop {
                     }),
             );
         root.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" && event.keystroke.modifiers == Modifiers::default()
+            if event.keystroke.modifiers != Modifiers::default() {
+                return;
+            }
+            if let Some(page) = this.settings_page.as_ref().and_then(|p| p.usage.as_ref())
+                && matches!(event.keystroke.key.as_str(), "pageup" | "pagedown")
             {
+                let step = window.viewport_size().height * 0.75;
+                let mut offset = page.scroll.offset();
+                offset.y += if event.keystroke.key == "pageup" {
+                    step
+                } else {
+                    -step
+                };
+                page.scroll.set_offset(offset);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            if event.keystroke.key == "escape" {
                 this.close_settings(window, cx);
                 cx.stop_propagation();
             }

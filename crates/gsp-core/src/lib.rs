@@ -178,6 +178,7 @@ pub enum Request {
     HistoryFolders,
     Conversations(u64),
     OpenConversation(u64, String),
+    Usage,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -200,6 +201,26 @@ pub enum Reply {
     RemovedConversations(std::collections::BTreeSet<String>),
     HistoryFolders(Option<Vec<HistoryFolder>>),
     Conversations(Option<Vec<PastConversation>>),
+    Usage(Usage),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Usage {
+    Scanning(usize),
+    Ready(Vec<UsageRow>),
+}
+
+/// Local hourly totals. No conversation identity, titles or directory names.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UsageRow {
+    pub date: (i16, i8, i8),
+    pub hour: i8,
+    pub workspace: Option<u64>,
+    pub model: String,
+    pub tokens: u64,
+    pub sessions: u64,
+    pub turns: u64,
+    pub cost: f64,
 }
 
 pub type Response = Result<Reply, Failure>;

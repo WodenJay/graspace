@@ -57,12 +57,20 @@ pub(super) struct Colors {
     pub(super) edge: u32,
     pub(super) blocked: u32,
     pub(super) done: u32,
+    pub(super) chart: u32,
     pub(super) ready: u32,
     pub(super) danger: u32,
     pub(super) menu_highlight: u32,
 }
 
 impl Colors {
+    pub fn usage_scale(self) -> [u32; 5] {
+        use gpui_kit::rgb;
+        // Start above 3:1 against both the canvas and the empty cells.
+        let tint = |amount| u32::from(rgb(self.chart).blend(rgb(self.ink).opacity(amount))) >> 8;
+        [self.edge, self.chart, tint(0.22), tint(0.44), tint(0.66)]
+    }
+
     pub fn for_theme(theme: Theme) -> Self {
         let p = theme.palette();
         // Ink mixed toward the canvas, capped at AA against the hovered selection.
@@ -96,6 +104,10 @@ impl Colors {
             edge,
             blocked,
             done,
+            chart: match theme {
+                Theme::CodeDark | Theme::Gruvbox => p.ansi[12],
+                _ => done,
+            },
             ready,
             menu_highlight: match theme {
                 Theme::Dark => 0x303235,
