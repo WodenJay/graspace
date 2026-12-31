@@ -17,12 +17,12 @@ impl Backend {
         let owner = home.join("owner");
         match fs::read(&owner) {
             Ok(bytes) => {
-                let (socket, pid): (PathBuf, u32) =
+                let (socket, pid, session): (PathBuf, u32, String) =
                     postcard::from_bytes(&bytes).map_err(io::Error::other)?;
                 match Connection::connect(&socket) {
                     Ok(mut connection) => {
-                        if connection.pid()? != pid {
-                            return Err(io::Error::other("foreign herdr-core"));
+                        if connection.restart_if_changed(pid)? {
+                            return Self::serve(&owner, socket, &session);
                         }
                         return Ok(Self {
                             socket,
@@ -45,11 +45,15 @@ impl Backend {
             .prefix("graspace-")
             .rand_bytes(20)
             .tempfile_in(home)?;
-        let session = name.path().file_name().unwrap();
+        let session = name.path().file_name().unwrap().to_str().unwrap();
         #[cfg(windows)]
         let socket = Path::new(r"\\.\pipe").join(session);
         #[cfg(unix)]
         let socket = home.join("hc.sock");
+        Self::serve(&owner, socket, session)
+    }
+
+    fn serve(owner: &Path, socket: PathBuf, session: &str) -> io::Result<Self> {
         let binary = match env::var_os("GSP_HERDR") {
             Some(file) => PathBuf::from(file),
             None => env::current_exe()?
@@ -78,8 +82,8 @@ impl Backend {
                         return Err(io::Error::other("foreign herdr-core"));
                     }
                     return super::save(
-                        &owner,
-                        postcard::to_stdvec(&(&socket, pid)).map_err(io::Error::other)?,
+                        owner,
+                        postcard::to_stdvec(&(&socket, pid, session)).map_err(io::Error::other)?,
                     );
                 }
                 std::thread::sleep(Duration::from_millis(25));

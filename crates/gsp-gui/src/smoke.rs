@@ -37,6 +37,9 @@ pub fn initialize_size(window: &mut Window, cx: &mut App) {
 
 // The supervisor assigns this process to its private job before writing stdin.
 pub fn commands() -> Result<Vec<String>> {
+    if let Ok(script) = std::env::var("GSP_SMOKE_REOPEN") {
+        return Ok(script.lines().map(String::from).collect());
+    }
     let commands = io::stdin().lock().lines().collect::<io::Result<Vec<_>>>()?;
     ensure!(!commands.is_empty(), "missing scenario");
     Ok(commands)
@@ -111,6 +114,28 @@ pub async fn drive(
                         .await;
                 }
             }
+            "upgrade" => {
+                let mut installer = std::process::Command::new(
+                    std::env::current_exe()?
+                        .with_file_name(format!("gsp-daemon{}", std::env::consts::EXE_SUFFIX)),
+                );
+                #[cfg(windows)]
+                std::os::windows::process::CommandExt::creation_flags(&mut installer, 0x08000000);
+                let mut child = installer
+                    .arg("--upgrade")
+                    .env(
+                        "GSP_SMOKE_REOPEN",
+                        "wait 3127\ncapture restarted\nwait 4127\ncapture continued",
+                    )
+                    .spawn()?;
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                cx.background_executor()
+                    .timer(Duration::from_secs(15))
+                    .await;
+                bail!("old GUI did not exit");
+            }
             "capture" => {
                 ensure!(
                     value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
@@ -122,7 +147,9 @@ pub async fn drive(
                     w.render_frame(cx);
                     w.render_to_image()
                 })??;
-                image.save(path)?;
+                let tmp = path.with_extension("tmp.png");
+                image.save(&tmp)?;
+                std::fs::rename(tmp, path)?;
             }
             _ => bail!("unknown command: {op}"),
         }
