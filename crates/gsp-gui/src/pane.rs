@@ -1,5 +1,7 @@
 use crate::{
-    input, render,
+    input,
+    reading::{Metrics, Reading, Response},
+    render,
     shell::{Grid, Input, Shell},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -15,15 +17,19 @@ pub struct Pane {
     pub error: Option<String>,
     title: String,
     workspace: String,
-    tx: Sender<Input>,
+    pub(super) tx: Sender<Input>,
+    pub(super) reading: Reading,
+    pub(super) metrics: Metrics,
+    images: render::Textures,
+    last_font: f32,
     grid: Grid,
     blink_on: bool,
 }
-fn grid(window: &Window) -> Grid {
+fn grid(window: &Window, metrics: Metrics) -> Grid {
     let viewport = window.viewport_size();
     (
-        ((f32::from(viewport.width) - 48.) / render::WIDTH).max(1.) as u16,
-        ((f32::from(viewport.height) - 84.) / render::HEIGHT).max(1.) as u16,
+        ((f32::from(viewport.width) - 48.) / metrics.width).max(1.) as u16,
+        ((f32::from(viewport.height) - 84.) / metrics.height).max(1.) as u16,
     )
 }
 impl Pane {
@@ -37,8 +43,10 @@ impl Pane {
             .to_string_lossy()
             .into_owned();
         let workspace = path.display().to_string();
-        let grid = grid(window);
-        let (tx, latest) = shell.start(grid);
+        let metrics = Metrics::new(13.);
+        let grid = grid(window, metrics);
+        let (tx, latest, responses) = shell.start(grid, metrics);
+        let hidden = std::env::var_os("GSP_SMOKE").is_some();
         cx.spawn(async move |pane, cx| {
             let mut blink = Instant::now();
             loop {
@@ -46,11 +54,25 @@ impl Pane {
                     .timer(Duration::from_millis(16))
                     .await;
                 let frame = latest.lock().unwrap().take();
-                if frame.is_none() && blink.elapsed() < Duration::from_millis(550) {
+                let mut events = responses.try_iter().peekable();
+                if frame.is_none()
+                    && events.peek().is_none()
+                    && blink.elapsed() < Duration::from_millis(550)
+                {
                     continue;
                 }
                 if pane
                     .update(cx, |pane, cx| {
+                        for event in events {
+                            match event {
+                                Response::Copy(text) if !hidden => {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text))
+                                }
+                                Response::Open(url) if !hidden => cx.open_url(&url),
+                                Response::Matches(result) => pane.reading.matches = result,
+                                _ => (),
+                            }
+                        }
                         match frame {
                             Some(Ok(frame)) => {
                                 pane.frame = frame;
@@ -74,6 +96,10 @@ impl Pane {
         Self {
             title,
             workspace,
+            metrics,
+            last_font: metrics.font,
+            images: Default::default(),
+            reading: Reading::default(),
             focus,
             tx,
             grid,
@@ -88,10 +114,11 @@ impl Pane {
 }
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let next = grid(window);
-        if self.grid != next {
+        let next = grid(window, self.metrics);
+        if self.grid != next || self.last_font != self.metrics.font {
+            self.last_font = self.metrics.font;
             self.grid = next;
-            let _ = self.tx.send(Input::Resize(next));
+            let _ = self.tx.send(Input::Resize(next, self.metrics));
         }
         div()
             .size_full()
@@ -105,8 +132,14 @@ impl Render for Pane {
             .px(px(24.))
             .pb(px(24.))
             .track_focus(&self.focus)
+            .on_action(cx.listener(|pane, _: &gpui_kit::base::input::Copy, _, cx| {
+                pane.copy_or_interrupt();
+                cx.stop_propagation();
+            }))
             .on_key_down(cx.listener(|pane, event, _, cx| {
-                if let Some(bytes) = input::encode(event) {
+                if pane.reading_key(event, cx) {
+                    cx.stop_propagation();
+                } else if let Some(bytes) = input::encode(event) {
                     let _ = pane.tx.send(Input::Bytes(bytes));
                     cx.stop_propagation();
                 }
@@ -132,9 +165,41 @@ impl Render for Pane {
                             .text_size(px(12.5))
                             .truncate()
                             .child(self.workspace.clone()),
-                    ),
+                    )
+                    .when_some(self.reading.query.as_ref(), |el, query| {
+                        let count = self
+                            .reading
+                            .matches
+                            .map(|(i, n)| format!("{i} of {n}"))
+                            .unwrap_or_else(|| {
+                                if query.is_empty() {
+                                    "Enter to step".into()
+                                } else {
+                                    "No matches".into()
+                                }
+                            });
+                        el.child(
+                            div()
+                                .ml_auto()
+                                .flex()
+                                .items_center()
+                                .gap(px(16.))
+                                .bg(rgb(0x25272b))
+                                .rounded_md()
+                                .px(px(12.))
+                                .py(px(6.))
+                                .child(format!("Find  {query}│"))
+                                .child(div().text_color(rgb(0xb4b7bd)).child(count)),
+                        )
+                    }),
             )
-            .child(render::terminal(self.frame.clone(), self.blink_on))
+            .child(self.surface(cx).child(render::terminal(
+                self.frame.clone(),
+                self.blink_on,
+                self.metrics,
+                self.reading.origin.clone(),
+                self.images.update(&self.frame, window),
+            )))
             .when(self.error.is_some(), |el| {
                 el.child("Shell disconnected. Reopen Graspace to reconnect.")
             })

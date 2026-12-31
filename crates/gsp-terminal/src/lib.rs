@@ -1,12 +1,19 @@
 //! Terminal emulation for the desktop client.
+mod images;
+mod reading;
+pub use images::Image;
 use libghostty_vt::{
     color::Rgb,
     render::{CellIterator, RenderState, RowIterator},
     screen::CellWide,
     style::{StyleColor, Underline},
-    terminal::{CursorStyle, Terminal},
+    terminal::{CursorStyle, ScrollViewport, Terminal},
 };
 use libghostty_vt::{effect::OnRenderHold, mode::Mode};
+pub use libghostty_vt::{
+    key::Mods as MouseMods,
+    mouse::{Action as MouseAction, Button as MouseButton},
+};
 use std::{
     cell::RefCell,
     io,
@@ -16,6 +23,7 @@ use std::{
 };
 
 pub fn vt_version() -> &'static std::ffi::CStr {
+    images::init();
     libghostty_vt::build_info::version_string()
 }
 
@@ -27,7 +35,9 @@ fn links_vendored_vt() {
 #[derive(Clone, Default)]
 pub struct Frame {
     pub rows: Vec<Arc<Vec<Cell>>>,
+    pub images: Vec<Image>,
     pub cursor: Option<Cursor>,
+    pub mouse_tracking: bool,
     pub background: u32,
 }
 #[derive(Clone, Copy)]
@@ -56,6 +66,7 @@ pub enum Line {
 #[derive(Clone)]
 pub struct Cell {
     pub text: String,
+    pub selected: bool,
     pub width: u8,
     pub foreground: u32,
     pub background: u32,
@@ -72,6 +83,9 @@ fn rgb(c: Rgb) -> u32 {
 }
 
 pub struct Screen {
+    mouse: libghostty_vt::mouse::Encoder<'static>,
+    search: Option<libghostty_vt::search::Search<'static>>,
+    anchor: Option<libghostty_vt::grid_ref::TrackedGridRef<'static>>,
     terminal: Terminal<'static>,
     renderer: Rc<RefCell<Renderer>>,
     dirty: bool,
@@ -93,6 +107,7 @@ struct Renderer {
     state: RenderState<'static>,
     rows: RowIterator<'static>,
     cells: CellIterator<'static>,
+    images: images::Images,
     cached: Frame,
 }
 
@@ -102,7 +117,9 @@ impl Screen {
         if cols == 0 || rows == 0 {
             return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
         }
+        images::init();
         let mut terminal = Terminal::new(cols, rows)?;
+        terminal.set_kitty_image_storage_limit(Some(64 * 1024 * 1024))?;
         terminal.set_scrollback_max_bytes(Some(16 * 1024 * 1024))?;
         terminal.set_default_fg_color(Some(Rgb::parse("#ededef")?))?;
         terminal.set_default_bg_color(Some(Rgb::parse("#111214")?))?;
@@ -114,15 +131,36 @@ impl Screen {
             rows: RowIterator::new()?,
             cells: CellIterator::new()?,
             cached: Frame::default(),
+            images: images::Images::new()?,
         }));
         terminal
             .register_effects(Hold(renderer.clone()))?
             .with_on_render_hold()?;
         Ok(Self {
             terminal,
+            anchor: None,
+            search: None,
+            mouse: libghostty_vt::mouse::Encoder::new()?,
             renderer,
             dirty: true,
         })
+    }
+    pub fn scroll(&mut self, lines: isize) -> Result<()> {
+        self.terminal
+            .scroll_viewport(ScrollViewport::Delta(lines))?;
+        self.dirty = true;
+        Ok(())
+    }
+    pub fn follow_input(&mut self) -> Result<()> {
+        if self.terminal.selection()?.is_some() {
+            self.terminal.set_selection(None)?;
+            self.dirty = true;
+        }
+        if !self.terminal.viewport_active()? {
+            self.terminal.scroll_viewport(ScrollViewport::Bottom)?;
+            self.dirty = true;
+        }
+        Ok(())
     }
     pub fn write(&mut self, bytes: &[u8]) {
         self.terminal.vt_write(bytes);
@@ -153,8 +191,11 @@ impl Screen {
 impl Renderer {
     fn capture(&mut self, terminal: &Terminal<'_>) -> Result<Frame> {
         let snap = self.state.update(terminal)?;
+        self.images
+            .update(terminal, &snap, &mut self.cached.images)?;
         let colors = snap.colors()?;
         let cursor = snap.cursor()?;
+        self.cached.mouse_tracking = terminal.is_mouse_tracking()?;
         self.cached.background = rgb(colors.background);
         self.cached.cursor = cursor.viewport.filter(|_| cursor.visible).map(|p| Cursor {
             x: p.x.saturating_sub(u16::from(p.at_wide_tail)),
@@ -173,6 +214,7 @@ impl Renderer {
             .resize_with(snap.rows()? as usize, Default::default);
         let mut rows = self.rows.update(&snap)?;
         while let Some((y, row)) = rows.next_dirty() {
+            let selection = row.selection()?;
             let mut cells = self.cells.update(row)?;
             let mut output = Vec::with_capacity(snap.cols()? as usize);
             while let Some(cell) = cells.next() {
@@ -209,7 +251,9 @@ impl Renderer {
                         },
                     )
                 });
+                let x = output.len() as u16;
                 output.push(Cell {
+                    selected: selection.is_some_and(|s| (s.start_x..=s.end_x).contains(&x)),
                     text,
                     width,
                     foreground,
