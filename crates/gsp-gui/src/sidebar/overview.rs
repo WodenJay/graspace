@@ -71,7 +71,12 @@ impl Desktop {
                         .icon(component::Icon::default().path("icons/ellipsis.svg"))
                         .tooltip("Workspace options")
                         .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                            this.open_menu(Target::Workspace(id), e.position(), w, cx)
+                            this.open_menu(
+                                Target::Workspace(id),
+                                e.position() + point(px(0.), px(18.)),
+                                w,
+                                cx,
+                            )
                         })),
                 );
             content = content.child(header);
@@ -193,7 +198,12 @@ impl Desktop {
                     .icon(component::Icon::default().path("icons/chevron-down.svg"))
                     .tooltip("Choose session type")
                     .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                        this.open_menu(Target::Kinds(id), e.position(), w, cx)
+                        this.open_menu(
+                            Target::Kinds(id),
+                            e.position() + point(px(0.), px(18.)),
+                            w,
+                            cx,
+                        )
                     })),
             )
     }
