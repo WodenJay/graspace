@@ -7,7 +7,8 @@ Invoke-Window @(
     'key enter', 'wait PS >', 'capture reopened',
     'click choose-workspace', 'capture agents', 'key down', 'key right', 'capture workspace-menu', 'key escape', 'key escape',
     'key ctrl-shift-n', 'wait PS >', 'type 8300+91', 'key enter', 'wait 8391',
-    'key ctrl-shift-tab', 'wait 1234', 'type 9600+27', 'key enter', 'wait 9627',
+    'key ctrl-tab', 'wait PS >', 'key enter', 'settle', 'settle',
+    'key ctrl-tab', 'wait 1234', 'type 9600+27', 'key enter', 'wait 9627',
     'capture latest', 'settle'
 )
 Invoke-Window @('wait 9627', 'capture restored')

@@ -358,7 +358,9 @@ impl Desktop {
             };
             let pane = cx.new(|cx| Pane::new(shell, self.width(), &self.settings, window, cx));
             cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
-                if let Some(index) = this.selected {
+                if let Some(index) = this.selected
+                    && this.sidebar.rows[index].status != gsp_core::Status::Blocked
+                {
                     let _ = this
                         .commands
                         .send(Command::Activity(this.sidebar.rows[index].session.id));

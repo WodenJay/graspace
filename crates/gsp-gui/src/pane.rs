@@ -23,6 +23,7 @@ pub struct Pane {
     images: render::Textures,
     last_font: f32,
     pub(crate) composition: input::Composition,
+    pub(crate) pending_chars: usize,
     grid: Grid,
     blink_on: bool,
 }
@@ -140,6 +141,7 @@ impl Pane {
                 ..Default::default()
             }),
             composition: Default::default(),
+            pending_chars: 0,
             blink_on: true,
             error: None,
         }

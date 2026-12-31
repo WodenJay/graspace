@@ -88,15 +88,25 @@ impl Pane {
         {
             return;
         }
-        if name == "enter" && mods == Modifiers::default() {
-            cx.emit(crate::pane::Submitted);
+        // Track edits without retaining terminal input. Empty returns and
+        // selection keys should not move a session in the activity list.
+        let submit = name == "enter" && mods == Modifiers::default();
+        let submitted = submit && std::mem::take(&mut self.pending_chars) > 0;
+        match name {
+            "escape" => self.pending_chars = 0,
+            "c" | "u" if mods.control => self.pending_chars = 0,
+            "backspace" | "delete" => self.pending_chars = self.pending_chars.saturating_sub(1),
+            _ => {}
         }
-        let _ = self.tx.send(Input::Key(KeyPress {
+        let sent = self.tx.send(Input::Key(KeyPress {
             key: name.into(),
             shift: mods.shift,
             control: mods.control,
             alt: mods.alt,
         }));
+        if submitted && sent.is_ok() {
+            cx.emit(crate::pane::Submitted);
+        }
         cx.stop_propagation();
     }
 
@@ -158,8 +168,10 @@ impl EntityInputHandler for Pane {
             .iter()
             .any(|e| matches!(e, ClipboardEntry::Image(_)))
         {
+            self.pending_chars += 1;
             let _ = self.tx.send(Input::Bytes(vec![0x16]));
         } else if let Some(text) = item.text() {
+            self.pending_chars += text.trim().chars().count();
             let _ = self.tx.send(Input::Paste(text));
         }
     }
@@ -173,6 +185,7 @@ impl EntityInputHandler for Pane {
     ) {
         self.unmark_text(window, cx);
         if self.focus.is_focused(window) && !text.is_empty() && !self.find_text(text, cx) {
+            self.pending_chars += text.trim().chars().count();
             let _ = self.tx.send(Input::Bytes(text.as_bytes().to_vec()));
         }
     }
