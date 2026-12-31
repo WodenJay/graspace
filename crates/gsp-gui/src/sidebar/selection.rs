@@ -28,18 +28,14 @@ impl Deref for Selection {
 }
 
 impl Selection {
-    /// Prefers the requested session, then the last one shown. Opening the
-    /// window must not start work, so this never picks a dormant session.
+    /// Prefer the requested session, then the last one shown.
     pub fn new(sidebar: Sidebar, requested: Option<u64>) -> Self {
         let find = |check: &dyn Fn(&Session) -> bool| {
-            sidebar
-                .rows
-                .iter()
-                .position(|row| !row.session.is_dormant() && check(&row.session))
+            sidebar.rows.iter().position(|row| check(&row.session))
         };
         let index = find(&|s| Some(s.id) == requested)
             .or_else(|| find(&|s| Some(s.id) == sidebar.selected))
-            .or_else(|| find(&|_| true));
+            .or_else(|| find(&|_| sidebar.selected_workspace.is_none()));
         Self { sidebar, index }
     }
 
@@ -51,10 +47,11 @@ impl Selection {
         self.index.map(|index| &self.sidebar.rows[index])
     }
 
-    /// The current session, or the one shown when the window last had one.
-    pub fn last_shown(&self) -> Option<u64> {
-        let current = self.current().map(|row| row.session.id);
-        current.or(self.sidebar.selected)
+    pub fn start_workspace(&self) -> u64 {
+        self.current()
+            .map(|r| r.session.workspace_id)
+            .or(self.sidebar.selected_workspace)
+            .unwrap_or(gsp_core::PLAYGROUND)
     }
 
     /// False if the session is not in the active list.
@@ -100,14 +97,6 @@ impl Selection {
             .or_else(|| {
                 let old = old?;
                 rows.iter().position(|r| r.session.id == old.session.id)
-            })
-            .or_else(|| {
-                old.filter(|_| !browsing)?;
-                rows.iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.live)
-                    .max_by_key(|(_, r)| r.updated)
-                    .map(|(i, _)| i)
             });
         let next = index.map(|i| &rows[i]);
         let both = old.zip(next);
@@ -122,12 +111,7 @@ impl Selection {
                 reveal: false,
                 remember: false,
             },
-            // A dormant session starts work, so only the user opens one.
-            Some(row)
-                if requested.is_some() || switched && !browsing && !row.session.is_dormant() =>
-            {
-                Change::Open
-            }
+            Some(_) if requested.is_some() || switched && !browsing => Change::Open,
             Some(row) => Change::Keep {
                 close: switched,
                 reveal: self.index != index || old.map(|r| r.group()) != Some(row.group()),
@@ -149,22 +133,28 @@ mod tests {
         let rows = rows.iter().map(|&(id, terminal)| SessionRow {
             session: Session {
                 id,
+                workspace_id: 1,
                 workspace: "/w".into(),
                 terminal: terminal.into(),
                 agent: None,
             },
             live: terminal.starts_with(|c: char| c.is_lowercase()),
             updated: id,
+            activity: Default::default(),
             command: None,
             label: Default::default(),
             status: Default::default(),
         });
         Sidebar {
+            playground_folded: false,
+            temporary_playground: true,
             selected: None,
             rows: rows.collect(),
             archived: Vec::new(),
-            projects: Vec::new(),
-            collapsed: Vec::new(),
+            archived_workspaces: Vec::new(),
+            undo_remove: None,
+            workspaces: Vec::new(),
+            selected_workspace: None,
         }
     }
 
@@ -179,16 +169,16 @@ mod tests {
     };
 
     #[test]
-    fn starting_never_picks_a_dormant_session() {
+    fn starting_restores_the_selected_output_without_requiring_a_terminal() {
         let start = |requested, selected| {
             let mut sidebar = list(&[(1, ""), (2, "b"), (3, "C")]);
             sidebar.selected = selected;
             current(&Selection::new(sidebar, requested))
         };
         assert_eq!(start(Some(3), Some(2)), Some(3));
-        assert_eq!(start(Some(1), Some(3)), Some(3));
-        assert_eq!(start(None, Some(1)), Some(2));
-        assert_eq!(current(&Selection::new(list(&[(1, "")]), Some(1))), None);
+        assert_eq!(start(Some(1), Some(3)), Some(1));
+        assert_eq!(start(None, Some(1)), Some(1));
+        assert_eq!(current(&Selection::new(list(&[(1, "")]), Some(1))), Some(1));
     }
 
     #[test]
@@ -209,11 +199,11 @@ mod tests {
     }
 
     #[test]
-    fn replaces_a_removed_session_with_the_latest_running_one() {
+    fn never_switches_to_another_terminal_after_removal() {
         let next = || list(&[(4, "D"), (2, "b"), (3, "c"), (5, "")]);
         let mut selection = Selection::new(list(&[(1, "a")]), None);
-        assert_eq!(selection.refresh(next(), None, false), Some(Change::Open));
-        assert_eq!(current(&selection), Some(3));
+        assert_eq!(selection.refresh(next(), None, false), Some(CLOSE));
+        assert_eq!(current(&selection), None);
 
         let mut browsing = Selection::new(list(&[(1, "a")]), None);
         assert_eq!(browsing.refresh(next(), None, true), Some(CLOSE));
@@ -221,11 +211,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_user_opens_a_dormant_session() {
+    fn reloads_when_the_terminal_is_forgotten() {
         let mut selection = Selection::new(list(&[(1, "a")]), None);
         assert_eq!(
             selection.refresh(list(&[(1, "")]), None, false),
-            Some(CLOSE)
+            Some(Change::Open)
         );
         assert_eq!(current(&selection), Some(1));
         assert_eq!(

@@ -1,4 +1,5 @@
 //! The desktop client of the Graspace daemon.
+mod fonts;
 mod images;
 mod input;
 mod pane;
@@ -8,6 +9,7 @@ mod shell;
 mod sidebar;
 #[cfg(all(debug_assertions, feature = "ui-smoke"))]
 mod smoke;
+mod tokens;
 use gpui_kit::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,6 +17,13 @@ use std::rc::Rc;
 struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path == "icons/graspace.png" {
+            return Ok(Some(
+                include_bytes!("../../../icons/graspace.png")
+                    .as_slice()
+                    .into(),
+            ));
+        }
         if path == "icons/agent.svg" {
             return Ok(Some(gsp_agents::DEFAULT.logo().into()));
         }
@@ -23,6 +32,14 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
         gpui_kit::assets::AllAssets.list(path)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_icon() -> image::RgbaImage {
+    let image = image::load_from_memory(include_bytes!("../../../icons/graspace.png"))
+        .expect("bundled application icon");
+    // Keep _NET_WM_ICON within the X11 property request limit.
+    image.thumbnail(128, 128).into_rgba8()
 }
 
 pub fn run() -> anyhow::Result<()> {
@@ -40,7 +57,7 @@ pub fn run() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     let hidden = hidden || std::env::var_os("GSP_TEST_BUNDLE").is_some();
     let (client, rows, home) = shell::Shell::open()?;
-    let settings = client.settings()?;
+    let mut settings = client.settings()?;
     let shells = client.shells()?;
     let failure = Rc::new(RefCell::new(None));
     let result = failure.clone();
@@ -53,20 +70,30 @@ pub fn run() -> anyhow::Result<()> {
                 KeyBinding::new(key, NoAction {}, Some("QuickSearch")),
             ]);
         }
-        sidebar::set_theme(settings.theme, cx);
         input::init(cx);
+        sidebar::init(cx);
         if let Err(e) = render::fonts(cx) {
             *failure.borrow_mut() = Some(e);
             cx.quit();
             return;
         }
+        let sidebar_path = home.join("sidebar-width");
         let options = WindowOptions {
+            window_min_size: Some(size(px(600.), px(400.))),
+            #[cfg(target_os = "linux")]
+            app_id: Some("dev.graspace".into()),
+            #[cfg(target_os = "linux")]
+            icon: Some(linux_icon().into()),
             show: !hidden,
             focus: !hidden,
             titlebar: Some(TitlebarOptions {
                 title: Some("Graspace".into()),
-                ..Default::default()
+                traffic_light_position: Some(point(px(12.), px(14.))),
+                appears_transparent: true,
             }),
+            app_owns_titlebar_drag: true,
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(WindowDecorations::Client),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
                 size(px(1280.), px(800.)),
@@ -79,7 +106,10 @@ pub fn run() -> anyhow::Result<()> {
             if hidden {
                 smoke::initialize_size(window, cx);
             }
-            cx.new(|cx| sidebar::Desktop::new(client, rows, settings, shells, window, cx))
+            fonts::resolve_saved(&mut settings, window, cx);
+            cx.new(|cx| {
+                sidebar::Desktop::new(client, rows, settings, shells, sidebar_path, window, cx)
+            })
         });
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

@@ -92,7 +92,15 @@ pub struct Screen {
     terminal: Terminal<'static>,
     renderer: Rc<RefCell<Renderer>>,
     dirty: bool,
+    viewport: Viewport,
 }
+#[derive(PartialEq)]
+enum Viewport {
+    Native,
+    FollowShell,
+    ReadingShell,
+}
+
 struct Hold(Rc<RefCell<Renderer>>);
 // A single write can end one synchronized frame and start another. Capture
 // at the hold boundary, before the parser consumes any of the next frame.
@@ -105,6 +113,7 @@ impl OnRenderHold for Hold {
     }
 }
 struct Renderer {
+    palette: gsp_core::Palette,
     since: Option<Instant>,
     pending: Option<Result<Frame>>,
     state: RenderState<'static>,
@@ -121,13 +130,22 @@ impl Screen {
             return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
         }
         images::init();
-        let mut terminal = Terminal::new(cols, rows)?;
+        Self::with_terminal(Terminal::new(cols, rows)?, 20 << 20)
+    }
+
+    pub fn from_snapshot(bytes: &[u8]) -> Result<Self> {
+        images::init();
+        let terminal = libghostty_vt::snapshot::Decoder::new_buf(bytes)?.decode()?;
+        // Reflow can need far more space than the original terminal's history.
+        Self::with_terminal(terminal, usize::MAX)
+    }
+
+    fn with_terminal(mut terminal: Terminal<'static>, limit: usize) -> Result<Self> {
         terminal.set_kitty_image_storage_limit(Some(64 * 1024 * 1024))?;
-        terminal.set_scrollback_max_bytes(Some(16 * 1024 * 1024))?;
-        terminal.set_default_fg_color(Some(Rgb::parse("#ededef")?))?;
-        terminal.set_default_bg_color(Some(Rgb::parse("#111214")?))?;
+        terminal.set_scrollback_max_bytes(Some(limit))?;
         terminal.enable_resize_pull_scrollback(!cfg!(windows))?;
         let renderer = Rc::new(RefCell::new(Renderer {
+            palette: gsp_core::Theme::Dark.palette(),
             since: None,
             pending: None,
             state: RenderState::new()?,
@@ -139,50 +157,115 @@ impl Screen {
         terminal
             .register_effects(Hold(renderer.clone()))?
             .with_on_render_hold()?;
-        Ok(Self {
+        let mut screen = Self {
             terminal,
             anchor: None,
             search: None,
             mouse: libghostty_vt::mouse::Encoder::new()?,
             renderer,
             dirty: true,
-        })
+            viewport: Viewport::Native,
+        };
+        screen.set_theme(gsp_core::Theme::Dark)?;
+        Ok(screen)
     }
-    pub fn set_light(&mut self, light: bool) -> Result<()> {
-        let (fg, bg) = if light {
-            ("#1b1c1f", "#ffffff")
-        } else {
-            ("#ededef", "#111214")
+    /// Each new shell has its own PTY, so its final snapshot starts at row zero.
+    pub fn append_snapshot(&mut self, bytes: &[u8]) -> Result<()> {
+        use libghostty_vt::fmt::{Extras, Format, Formatter};
+        let next = libghostty_vt::snapshot::Decoder::new_buf(bytes)?.decode()?;
+        let mut formatter = Formatter::new(&next)?;
+        let vt = formatter
+            .set_format(Format::Vt)?
+            .set_unwrap(true)?
+            .set_trim(true)?
+            .set_extras(Extras::NONE)?
+            .format_alloc(None)?;
+        self.after_output(1)?;
+        self.write(&vt);
+        Ok(())
+    }
+
+    /// Leave a whole clean viewport for the new PTY, which may home its cursor.
+    pub fn begin_shell(&mut self) -> Result<()> {
+        self.after_output(self.terminal.rows()? as usize)?;
+        self.write(b"\x1b[H");
+        // Growing the PTY must not pull earlier shells into its addressable rows.
+        self.terminal.enable_resize_pull_scrollback(false)?;
+        self.viewport = Viewport::FollowShell;
+        Ok(())
+    }
+
+    fn after_output(&mut self, lines: usize) -> Result<()> {
+        self.terminal.scroll_viewport(ScrollViewport::Bottom)?;
+        self.write(b"\x18\x1b[?1049l\x1b[!p\x1b[r\x1b[0m");
+        let frame = self.renderer.borrow_mut().capture(&self.terminal)?;
+        if let Some(last) = frame
+            .rows
+            .iter()
+            .rposition(|row| row.iter().any(|cell| !cell.text.trim().is_empty()))
+        {
+            self.write(format!("\x1b[{};1H", last + 1).as_bytes());
+            self.write(&vec![b'\n'; lines]);
+        }
+        Ok(())
+    }
+
+    pub fn set_theme(&mut self, theme: gsp_core::Theme) -> Result<()> {
+        let colors = theme.palette();
+        let color = |value: u32| {
+            let [_, r, g, b] = value.to_be_bytes();
+            Rgb { r, g, b }
         };
-        self.terminal.set_default_fg_color(Some(Rgb::parse(fg)?))?;
-        self.terminal.set_default_bg_color(Some(Rgb::parse(bg)?))?;
-        let palette = if light {
-            let mut palette = self.terminal.default_color_palette()?;
-            for (i, color) in [
-                "#1b1c1f", "#b42318", "#167141", "#906000", "#1f66d6", "#8330a8", "#006e79",
-                "#676b73", "#50535b", "#cf372b", "#1f7a46", "#986600", "#2357ac", "#9847b3",
-                "#157886", "#70747a",
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                palette.set(
-                    libghostty_vt::color::PaletteIndex(i as u8),
-                    Rgb::parse(color)?,
-                );
-            }
-            Some(palette)
-        } else {
-            None
-        };
-        self.terminal.set_default_color_palette(palette)?;
-        self.renderer.borrow_mut().state = RenderState::new()?;
+        self.terminal
+            .set_default_fg_color(Some(color(colors.ink)))?;
+        self.terminal
+            .set_default_bg_color(Some(color(colors.pane)))?;
+        let mut palette = self.terminal.default_color_palette()?;
+        for (i, value) in colors.ansi.into_iter().enumerate() {
+            palette.set(libghostty_vt::color::PaletteIndex(i as u8), color(value));
+        }
+        self.terminal.set_default_color_palette(Some(palette))?;
+        let mut renderer = self.renderer.borrow_mut();
+        renderer.palette = colors;
+        renderer.state = RenderState::new()?;
         self.dirty = true;
         Ok(())
+    }
+    fn shell_bottom(&self) -> Result<usize> {
+        use libghostty_vt::point::{Coordinate, Point};
+        let history = self.terminal.scrollback_rows()?;
+        if history == 0 || self.terminal.is_mouse_tracking()? {
+            return Ok(history);
+        }
+        let cols = self.terminal.cols()?;
+        let mut top = history;
+        // A line editor may move the cursor above text it has already drawn.
+        // Only replace blank rows below it, and only while history remains.
+        for y in (self.terminal.cursor_y()? + 1..self.terminal.rows()?)
+            .rev()
+            .take(history)
+        {
+            for x in 0..cols {
+                let point = Point::Active(Coordinate { x, y: y.into() });
+                let ch = self.terminal.grid_ref(point)?.cell()?.codepoint()?;
+                if ch != '\0' && !ch.is_whitespace() {
+                    return Ok(top);
+                }
+            }
+            top -= 1;
+        }
+        Ok(top)
     }
     pub fn scroll(&mut self, lines: isize) -> Result<()> {
         self.terminal
             .scroll_viewport(ScrollViewport::Delta(lines))?;
+        if self.viewport != Viewport::Native {
+            self.viewport = if self.terminal.scrollbar()?.offset >= self.shell_bottom()? as u64 {
+                Viewport::FollowShell
+            } else {
+                Viewport::ReadingShell
+            };
+        }
         self.dirty = true;
         Ok(())
     }
@@ -191,7 +274,10 @@ impl Screen {
             self.terminal.set_selection(None)?;
             self.dirty = true;
         }
-        if !self.terminal.viewport_active()? {
+        if self.viewport == Viewport::ReadingShell {
+            self.viewport = Viewport::FollowShell;
+            self.dirty = true;
+        } else if self.viewport == Viewport::Native && !self.terminal.viewport_active()? {
             self.terminal.scroll_viewport(ScrollViewport::Bottom)?;
             self.dirty = true;
         }
@@ -218,6 +304,12 @@ impl Screen {
         }
         if !self.dirty {
             return Ok(None);
+        }
+        if self.viewport == Viewport::FollowShell {
+            // Keep PTY coordinates intact: show history in place of unused rows
+            // below the prompt, even when the new shell homes its cursor.
+            self.terminal
+                .scroll_viewport(ScrollViewport::Row(self.shell_bottom()?))?;
         }
         self.dirty = false;
         renderer.capture(&self.terminal).map(Some)
@@ -264,17 +356,10 @@ impl Renderer {
                 let style = cell.style()?;
                 let mut foreground = rgb(cell.fg_color()?.unwrap_or(colors.foreground));
                 let mut background = rgb(cell.bg_color()?.unwrap_or(colors.background));
-                // Lighten ANSI black only as text on our dark canvas. Changing the
-                // palette would also wash out program-defined backgrounds.
-                if self.cached.background == 0x111214
-                    && style.bg_color == StyleColor::None
+                if style.bg_color == StyleColor::None
                     && let StyleColor::Palette(index) = style.fg_color
                 {
-                    foreground = match (index.0, foreground) {
-                        (0, 0x1d1f21) => 0x80838a,
-                        (8, 0x666666) => 0x979aa2,
-                        _ => foreground,
-                    };
+                    foreground = self.palette.ansi_text(index.0, foreground);
                 }
                 if style.inverse {
                     std::mem::swap(&mut foreground, &mut background);

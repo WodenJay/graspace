@@ -1,19 +1,26 @@
-use gsp_core::{Failure, Group, Label, Organize, Session, SessionRow, Sidebar};
+use gsp_core::{Failure, Label, Organize, PLAYGROUND, Session, SessionRow, Sidebar, Workspace};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Completion {
     pub turn: u64,
-    pub unread: bool,
+    pub read_at: Option<u64>,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Organization {
+    pub removed: BTreeSet<String>,
+    pub pending: Option<Session>,
+    last_workspace: u64,
+    pub last_session: u64,
     labels: BTreeMap<u64, Label>,
-    projects: Vec<String>,
-    collapsed: Vec<Group>,
-    archived: std::collections::BTreeSet<u64>,
+    workspaces: Vec<Workspace>,
+    selected_workspace: Option<u64>,
+    archived_workspaces: BTreeSet<u64>,
+    playground_folded: bool,
+    playground_directory: Option<std::path::PathBuf>,
+    archived: BTreeSet<u64>,
     updated: BTreeMap<u64, u64>,
     selected: Option<u64>,
     pub completed: BTreeMap<u64, Completion>,
@@ -27,31 +34,119 @@ fn name(text: &str) -> Result<String, Failure> {
     Ok(text.to_owned())
 }
 
+pub(crate) fn directory_key(path: &std::path::Path) -> Result<std::path::PathBuf, Failure> {
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(Failure::WorkspaceNotFound(path.to_owned()));
+    }
+    let key = path
+        .canonicalize()
+        .map_err(|_| Failure::WorkspaceNotFound(path.to_owned()))?;
+    #[cfg(windows)]
+    let key = std::path::PathBuf::from(key.to_string_lossy().to_lowercase());
+    Ok(key)
+}
+
+pub(super) fn now_ms() -> u64 {
+    use std::time::SystemTime;
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 impl Organization {
-    /// A new conversation inherits only its project.
-    pub fn inherit(&mut self, from: u64, to: u64) {
-        if let Some(project) = self.label(from).project {
-            self.labels.entry(to).or_default().project = Some(project);
+    pub fn workspace(&self, id: u64) -> Result<Workspace, Failure> {
+        if id == PLAYGROUND {
+            return Ok(Workspace {
+                id,
+                name: "Playground".into(),
+                directory: self
+                    .playground_directory
+                    .clone()
+                    .unwrap_or_else(|| std::env::temp_dir().join("graspace-playground")),
+            });
+        }
+        self.workspaces
+            .iter()
+            .find(|w| w.id == id)
+            .cloned()
+            .ok_or("Unknown workspace".into())
+    }
+
+    pub(super) fn all(&self) -> Vec<Workspace> {
+        let mut list = self.workspaces.clone();
+        list.push(self.workspace(PLAYGROUND).unwrap());
+        list
+    }
+
+    fn select_workspace(&mut self, id: u64) {
+        self.selected = None;
+        self.selected_workspace = Some(id);
+    }
+
+    pub fn add_workspace(&mut self, directory: std::path::PathBuf) -> Result<Workspace, Failure> {
+        let target = directory_key(&directory)?;
+        let workspace = self
+            .all()
+            .into_iter()
+            .find(|w| directory_key(&w.directory).ok().as_ref() == Some(&target))
+            .unwrap_or_else(|| {
+                self.last_workspace += 1;
+                let workspace = Workspace {
+                    id: self.last_workspace,
+                    name: directory
+                        .file_name()
+                        .unwrap_or(directory.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                    directory,
+                };
+                self.workspaces.push(workspace.clone());
+                workspace
+            });
+        self.archived_workspaces.remove(&workspace.id);
+        self.select_workspace(workspace.id);
+        Ok(workspace)
+    }
+
+    pub fn remove(&mut self, session: &Session, undo: bool) {
+        if let Some(id) = session.agent.as_ref().and_then(|a| a.conversation.clone()) {
+            self.removed.insert(id);
+        }
+        if self.selected == Some(session.id) {
+            self.select_workspace(session.workspace_id);
+        }
+        if undo {
+            self.pending = Some(session.clone());
+        } else {
+            self.forget(session.id);
         }
     }
 
-    /// Ids are reused, so a discarded row must not leave anything behind.
+    pub fn remove_workspace(&mut self, id: u64) {
+        self.workspaces.retain(|w| w.id != id);
+        self.archived_workspaces.remove(&id);
+        if self.selected_workspace == Some(id) {
+            self.select_workspace(PLAYGROUND);
+        }
+    }
+
     pub fn replace(&mut self, discarded: u64, by: u64) {
+        if self.selected == Some(discarded) {
+            self.selected = Some(by);
+        }
+        self.forget(discarded);
+    }
+
+    pub fn forget(&mut self, discarded: u64) {
         self.labels.remove(&discarded);
         self.updated.remove(&discarded);
         self.archived.remove(&discarded);
         self.completed.remove(&discarded);
-        if self.selected == Some(discarded) {
-            self.selected = Some(by);
-        }
     }
 
     pub fn touch(&mut self, id: u64) {
-        use std::time::SystemTime;
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
+        let now = now_ms();
         let last = self.updated.values().max().copied().unwrap_or_default();
         self.updated.insert(id, now.max(last.saturating_add(1)));
     }
@@ -64,12 +159,29 @@ impl Organization {
         self.labels.get(&id).cloned().unwrap_or_default()
     }
 
-    pub fn set_archived(&mut self, id: u64, archived: bool) {
+    pub fn archive_workspace(&mut self, id: u64) {
+        if let Some(row) = self.pending.as_mut().filter(|row| row.workspace_id == id) {
+            row.terminal.clear();
+            self.archived.insert(row.id);
+            self.labels.entry(row.id).or_default().pinned = false;
+        }
+        self.archived_workspaces.insert(id);
+        if self.selected_workspace == Some(id) {
+            self.select_workspace(PLAYGROUND);
+        }
+    }
+
+    pub fn set_archived(&mut self, session: &Session, archived: bool) {
+        let id = session.id;
+        if archived && self.selected == Some(id) {
+            self.select_workspace(session.workspace_id);
+        }
         if archived {
             self.labels.entry(id).or_default().pinned = false;
             self.archived.insert(id);
         } else {
             self.archived.remove(&id);
+            self.archived_workspaces.remove(&session.workspace_id);
         }
     }
 
@@ -77,60 +189,30 @@ impl Organization {
         let (mut rows, archived): (Vec<_>, _) = rows
             .into_iter()
             .partition(|row| !self.archived.contains(&row.session.id));
-        let order: BTreeMap<_, _> = self
-            .projects
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (p, i + 1))
-            .collect();
-        rows.sort_by_cached_key(|r| {
+        rows.sort_by_key(|r| {
             if r.label.pinned {
                 0
+            } else if r.session.workspace_id == PLAYGROUND {
+                u64::MAX
             } else {
-                r.label.project.as_ref().map_or(usize::MAX, |p| order[p])
+                r.session.workspace_id
             }
         });
+        let (workspaces, archived_workspaces) = self
+            .all()
+            .into_iter()
+            .partition(|w| !self.archived_workspaces.contains(&w.id));
         Sidebar {
+            playground_folded: self.playground_folded,
+            temporary_playground: self.playground_directory.is_none(),
             selected: self.selected,
+            selected_workspace: self.selected_workspace,
             rows,
             archived,
-            projects: self.projects.clone(),
-            collapsed: self.collapsed.clone(),
+            workspaces,
+            archived_workspaces,
+            undo_remove: self.pending.as_ref().map(|row| row.id),
         }
-    }
-
-    fn replace_project(&mut self, old: String, new: Option<String>) -> Result<(), Failure> {
-        let i = self
-            .projects
-            .iter()
-            .position(|p| p == &old)
-            .ok_or("Unknown project")?;
-        if let Some(p) = &new {
-            if p != &old && self.projects.contains(p) {
-                return Err(Failure::ProjectExists);
-            }
-            self.projects[i] = p.clone();
-        } else {
-            self.projects.remove(i);
-        }
-        for label in self
-            .labels
-            .values_mut()
-            .filter(|l| l.project.as_ref() == Some(&old))
-        {
-            label.project.clone_from(&new);
-        }
-        if let Some(i) = self
-            .collapsed
-            .iter()
-            .position(|g| g == &Group::Project(old.clone()))
-        {
-            self.collapsed.remove(i);
-            if let Some(p) = new {
-                self.collapsed.push(Group::Project(p));
-            }
-        }
-        Ok(())
     }
 
     pub fn apply(&mut self, change: Organize, sessions: &[Session]) -> Result<(), Failure> {
@@ -142,9 +224,32 @@ impl Organization {
             }
         };
         match change {
-            Organize::Select(id) => self.selected = Some(session_id(id)?),
+            Organize::TogglePlayground => self.playground_folded = !self.playground_folded,
+            Organize::SetPlaygroundDirectory(directory) => {
+                let target = directory_key(&directory)?;
+                if self
+                    .workspaces
+                    .iter()
+                    .any(|w| directory_key(&w.directory).as_ref() == Ok(&target))
+                {
+                    return Err(Failure::WorkspaceConflict);
+                }
+                self.playground_directory = Some(directory);
+            }
+            Organize::Select(id) => {
+                self.selected = Some(session_id(id)?);
+                self.selected_workspace = None;
+            }
+            Organize::SelectWorkspace(id) => {
+                self.workspace(id)?;
+                self.select_workspace(id);
+            }
             Organize::Unarchive(id) => {
-                self.set_archived(session_id(id)?, false);
+                let session = sessions
+                    .iter()
+                    .find(|s| s.id == id)
+                    .ok_or("Unknown session")?;
+                self.set_archived(session, false);
             }
             Organize::Rename(id, text) => {
                 self.labels.entry(session_id(id)?).or_default().name = Some(name(&text)?)
@@ -155,42 +260,13 @@ impl Organization {
                 }
                 self.labels.entry(session_id(id)?).or_default().pinned = pinned
             }
-            Organize::RenameProject(old, text) => self.replace_project(old, Some(name(&text)?))?,
-            Organize::RemoveProject(old) => self.replace_project(old, None)?,
-            Organize::Toggle(group) => {
-                if let Group::Project(p) = &group
-                    && !self.projects.contains(p)
-                {
-                    return Err("Unknown project".into());
-                }
-                if let Some(i) = self.collapsed.iter().position(|g| *g == group) {
-                    self.collapsed.remove(i);
-                } else {
-                    self.collapsed.push(group);
-                }
-            }
-            Organize::Move(id, project) => {
-                if let Some(p) = &project
-                    && !self.projects.contains(p)
-                {
-                    return Err("Unknown project".into());
-                }
-                if let Some(p) = &project {
-                    self.collapsed
-                        .retain(|g| !matches!(g, Group::Project(q) if p == q));
-                }
-                self.labels.entry(session_id(id)?).or_default().project = project;
-            }
-            Organize::CreateProject(text, session) => {
-                let project = name(&text)?;
-                if let Some(id) = session {
-                    self.labels.entry(session_id(id)?).or_default().project = Some(project.clone());
-                }
-                self.collapsed
-                    .retain(|g| !matches!(g, Group::Project(q) if &project == q));
-                if !self.projects.contains(&project) {
-                    self.projects.push(project);
-                }
+            Organize::RenameWorkspace(id, text) => {
+                let workspace = self
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| w.id == id)
+                    .ok_or("Cannot rename this workspace")?;
+                workspace.name = name(&text)?;
             }
         }
         Ok(())

@@ -3365,6 +3365,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "gsp-core",
+ "markdown",
  "serde",
  "serde_json",
 ]
@@ -3381,11 +3382,15 @@ name = "gsp-daemon"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "embed-resource",
+ "flate2",
  "futures-lite",
  "gsp-agents",
  "gsp-core",
  "gsp-herdr-client",
+ "gsp-terminal",
  "interprocess",
+ "jiff 0.2.46",
  "notify-rust",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3407,6 +3412,7 @@ name = "gsp-gui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "gpui-kit",
  "gsp-agents",
  "gsp-core",
@@ -3433,6 +3439,7 @@ dependencies = [
 name = "gsp-terminal"
 version = "0.1.0"
 dependencies = [
+ "gsp-core",
  "libghostty-vt",
 ]
 

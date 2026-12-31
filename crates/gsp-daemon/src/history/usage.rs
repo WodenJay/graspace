@@ -1,0 +1,135 @@
+use super::Index;
+use crate::records::directory_key;
+use gsp_core::{Usage, UsageRow, Workspace};
+use jiff::{Timestamp, tz::TimeZone};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+#[derive(Default)]
+pub(super) struct Snapshot {
+    scanned: AtomicUsize,
+    requested: Mutex<Option<Vec<Workspace>>>,
+    ready: Mutex<Option<(Vec<Workspace>, Vec<UsageRow>)>>,
+}
+
+impl Snapshot {
+    pub fn progress(&self, scanned: usize) {
+        self.scanned.store(scanned, Ordering::Relaxed);
+    }
+
+    pub fn read(&self, workspaces: Vec<Workspace>) -> Usage {
+        *self.requested.lock().unwrap() = Some(workspaces.clone());
+        if let Some((current, rows)) = &*self.ready.lock().unwrap()
+            && *current == workspaces
+        {
+            return Usage::Ready(rows.clone());
+        }
+        Usage::Scanning(self.scanned.load(Ordering::Relaxed))
+    }
+
+    pub fn update(&self, index: &Index, changed: bool) {
+        let request = self.requested.lock().unwrap().take();
+        let mut ready = self.ready.lock().unwrap();
+        let Some(workspaces) = request else {
+            if changed {
+                *ready = None;
+            }
+            return;
+        };
+        if !changed
+            && ready
+                .as_ref()
+                .is_some_and(|(current, _)| *current == workspaces)
+        {
+            return;
+        }
+        drop(ready);
+        let rows = summarize(index, &workspaces);
+        *self.ready.lock().unwrap() = Some((workspaces, rows));
+    }
+}
+
+fn summarize(index: &Index, workspaces: &[Workspace]) -> Vec<UsageRow> {
+    let key = |path: &std::path::Path| directory_key(path).unwrap_or_else(|_| path.to_owned());
+    let ids: HashMap<_, _> = workspaces
+        .iter()
+        .map(|w| (key(&w.directory), w.id))
+        .collect();
+    let mut directories = HashMap::new();
+    let mut conversations: Vec<_> = index.conversations().collect();
+    // Attribute shared entries to the original conversation before its forks.
+    conversations.sort_by_key(|c| (c.subagent, c.started, &c.id));
+    let mut seen = HashSet::new();
+    let mut sessions = HashSet::new();
+    let mut rows = BTreeMap::new();
+    let zone = TimeZone::system();
+    for c in conversations {
+        let workspace = *directories
+            .entry(&c.directory)
+            .or_insert_with(|| ids.get(&key(&c.directory)).copied());
+        let mut bucket = |timestamp, model: Option<&str>, tokens, cost, session, turn| {
+            let Ok(time) = Timestamp::from_millisecond(timestamp) else {
+                return;
+            };
+            let time = time.to_zoned(zone.clone());
+            let date = (time.year(), time.month(), time.day());
+            let hour = time.hour();
+            let model = model.unwrap_or("Unknown model").to_owned();
+            let row = rows
+                .entry((date, hour, workspace, model.clone()))
+                .or_insert_with(|| UsageRow {
+                    date,
+                    hour,
+                    workspace,
+                    model,
+                    tokens: 0,
+                    sessions: 0,
+                    turns: 0,
+                    cost: 0.,
+                });
+            row.tokens = row.tokens.saturating_add(tokens);
+            row.cost += cost;
+            row.sessions += u64::from(session);
+            row.turns += u64::from(turn);
+        };
+        // A user message has no model. Attribute it to the first response,
+        // and a session to its first original response (not the fork prefix).
+        let mut turns = Vec::new();
+        let mut first = None;
+        for event in &c.events {
+            if !event.id.is_empty() && !seen.insert((&event.id, event.timestamp)) {
+                continue;
+            }
+            if event.turn && !c.subagent {
+                turns.push(event.timestamp);
+            }
+            if !event.turn || event.tokens != 0 || event.cost != 0. {
+                let model = event.model.as_deref();
+                first = first.or(model);
+                for timestamp in turns.drain(..) {
+                    bucket(timestamp, model, 0, 0., false, true);
+                }
+                bucket(
+                    event.timestamp,
+                    model,
+                    event.tokens,
+                    event.cost,
+                    false,
+                    false,
+                );
+            }
+        }
+        for timestamp in turns {
+            bucket(timestamp, None, 0, 0., false, true);
+        }
+        if !c.subagent && sessions.insert(&c.id) {
+            bucket(c.started, first, 0, 0., true, false);
+        }
+    }
+    rows.into_values().collect()
+}

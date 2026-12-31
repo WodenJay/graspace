@@ -11,19 +11,10 @@ fn install() -> Result<TrayIcon, Box<dyn std::error::Error>> {
     let menu = Menu::new();
     menu.append(&MenuItem::with_id("open", "Open Graspace", true, None))?;
     menu.append(&MenuItem::with_id("quit", "Quit All", true, None))?;
-    let mark = [0x00, 0x3c, 0x42, 0x40, 0x4e, 0x42, 0x3c, 0x00];
-    let pixels = (0..256)
-        .flat_map(|i| {
-            if mark[i / 32] & (128 >> (i % 16 / 2)) != 0 {
-                [255; 4]
-            } else {
-                [45, 93, 185, 255]
-            }
-        })
-        .collect();
+    let pixels = include_bytes!("../../../icons/tray.rgba").to_vec();
     Ok(TrayIconBuilder::new()
         .with_tooltip("Graspace")
-        .with_icon(Icon::from_rgba(pixels, 16, 16)?)
+        .with_icon(Icon::from_rgba(pixels, 32, 32)?)
         .with_menu(Box::new(menu))
         .build()?)
 }

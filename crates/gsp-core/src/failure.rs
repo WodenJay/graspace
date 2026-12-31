@@ -5,18 +5,17 @@ use std::{fmt, io, path::PathBuf};
 /// their own, so a window can explain them without parsing text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Failure {
-    ProjectExists,
     InvalidName,
     AgentNotFound,
     WorkspaceNotFound(PathBuf),
     ConversationNotFound,
     Other(String),
+    WorkspaceConflict,
 }
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Self::ProjectExists => f.write_str("Project already exists"),
             Self::InvalidName => f.write_str("Invalid name"),
             Self::AgentNotFound => f.write_str("Agent not found"),
             Self::WorkspaceNotFound(path) => write!(
@@ -27,6 +26,7 @@ impl fmt::Display for Failure {
             Self::ConversationNotFound => f.write_str(
                 "Cannot find this conversation. Restore its history and retry, or start a new session.",
             ),
+            Self::WorkspaceConflict => f.write_str("This folder already belongs to a workspace. Choose another folder."),
             Self::Other(detail) => f.write_str(detail),
         }
     }

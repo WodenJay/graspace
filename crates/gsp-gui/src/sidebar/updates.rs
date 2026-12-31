@@ -1,9 +1,9 @@
-use super::{Desktop, settings::row};
-use gpui_kit::{
-    component::{Disableable, button::Button},
-    prelude::FluentBuilder,
-    *,
+use super::{
+    Desktop,
+    settings_controls::{action, heading, row, toggle},
 };
+use crate::tokens::{space, type_size};
+use gpui_kit::{component::Disableable, prelude::FluentBuilder, *};
 use gsp_core::{UpdateStatus, Updates, VERSION};
 use std::time::Duration;
 
@@ -41,7 +41,7 @@ impl Desktop {
     pub(super) fn updates(&self, cx: &Context<Self>) -> Div {
         let colors = self.colors();
         let release = |id: &'static str, label: &'static str, version: String| {
-            Button::new(id).label(label).on_click(move |_, _, cx| {
+            action(id, label).on_click(move |_, _, cx| {
                 if std::env::var_os("GSP_SMOKE").is_none() {
                     cx.open_url(&format!(
                         "https://github.com/WodenJay/graspace/releases/tag/v{version}"
@@ -80,7 +80,7 @@ impl Desktop {
         };
         let detail = |text: String| {
             div()
-                .text_size(px(12.5))
+                .text_size(px(type_size::DETAIL))
                 .text_color(rgb(colors.muted))
                 .child(text)
         };
@@ -103,24 +103,26 @@ impl Desktop {
         } else {
             reason.is_some()
         };
-        let check = Button::new("check-updates")
-            .label(if retry_check {
+        let check = action(
+            "check-updates",
+            if retry_check {
                 "Try again"
             } else {
                 "Check for updates"
-            })
-            .loading(matches!(status, Some(UpdateStatus::Checking)))
-            .disabled(matches!(
-                status,
-                Some(UpdateStatus::Checking | UpdateStatus::Downloading { .. })
-            ))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.show_updates(this.preferences.check_for_updates().ok(), cx);
-            }));
+            },
+        )
+        .loading(matches!(status, Some(UpdateStatus::Checking)))
+        .disabled(matches!(
+            status,
+            Some(UpdateStatus::Checking | UpdateStatus::Downloading { .. })
+        ))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.show_updates(this.preferences.check_for_updates().ok(), cx);
+        }));
         let actions = div()
             .flex()
             .flex_wrap()
-            .gap_2()
+            .gap(px(space::SM))
             .when(!installing, |el| el.child(check))
             .when_some(version, |el, version| {
                 if !can_install {
@@ -136,21 +138,23 @@ impl Desktop {
                 }
                 let version = version.to_owned();
                 el.child(
-                    Button::new("install-update")
-                        .label(if failed.is_some() {
+                    action(
+                        "install-update",
+                        if failed.is_some() {
                             "Try again"
                         } else {
                             "Restart to Update"
-                        })
-                        .disabled(installing)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.show_updates(this.preferences.install_update(&version).ok(), cx);
-                        })),
+                        },
+                    )
+                    .disabled(installing)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.show_updates(this.preferences.install_update(&version).ok(), cx);
+                    })),
                 )
             });
         let message = message.when(!installing && failed.is_none() && ready.is_some(), |el| {
             el.when(!matches!(status, Some(UpdateStatus::Ready)), |el| {
-                el.children(ready.map(|label| div().mt_1().child(label)))
+                el.children(ready.map(|label| div().mt(px(space::XS)).child(label)))
             })
             .when(can_install, |el| {
                 el.child(detail(
@@ -158,9 +162,7 @@ impl Desktop {
                 ))
             })
         });
-        let automatic = component::switch::Switch::new("automatic-updates")
-            .accessibility_label("Automatic updates")
-            .color(rgb(colors.done))
+        let automatic = toggle(colors, "automatic-updates", "Automatic updates")
             .checked(self.updates.as_ref().is_some_and(|state| state.automatic))
             .disabled(self.updates.is_none())
             .on_click(cx.listener(|this, enabled: &bool, _, cx| {
@@ -172,12 +174,25 @@ impl Desktop {
                 cx.notify();
             }));
         div()
-            .child(row(colors, "Current version", VERSION))
-            .child(row(colors, message, actions))
-            .child(row(colors, "Automatic updates", automatic))
+            .child(heading(colors, "Graspace"))
+            .child(row(
+                colors,
+                "Current version",
+                "The version installed on this computer",
+                VERSION,
+            ))
+            .child(row(colors, "Available updates", message, actions))
+            .child(row(
+                colors,
+                "Automatic updates",
+                "Check for new versions automatically",
+                automatic,
+            ))
+            .child(heading(colors, "Release notes"))
             .child(row(
                 colors,
                 "What's new",
+                "See what changed in this version on GitHub",
                 release("release-notes", "View", VERSION.into()),
             ))
     }

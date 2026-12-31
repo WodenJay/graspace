@@ -1,4 +1,5 @@
-use super::Desktop;
+use super::{Action, Desktop, ListTarget};
+use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
         Icon, WindowExt,
@@ -10,13 +11,27 @@ use gpui_kit::{
 use gsp_core::Organize;
 use std::cell::Cell;
 
-#[derive(Clone)]
+actions!(sidebar, [RemoveItem]);
+
+pub(crate) fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("d", RemoveItem, Some("ListMenu"))]);
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Target {
     Session(u64),
-    Project(String),
-    Move(u64),
-    New(Option<u64>),
-    Remove(String),
+    Workspace(u64),
+    Kinds(u64),
+}
+
+impl Target {
+    fn list_target(self) -> Option<ListTarget> {
+        match self {
+            Self::Session(id) => Some(ListTarget::Session(id)),
+            Self::Workspace(id) => Some(ListTarget::Workspace(id)),
+            Self::Kinds(_) => None,
+        }
+    }
 }
 
 pub(super) struct Menu {
@@ -33,6 +48,7 @@ impl Menu {
                 .snap_to_window_with_margin(px(6.))
                 .child(
                     div()
+                        .key_context("ListMenu")
                         .opacity(opacity)
                         .child(self.popup.clone())
                         .children((!open).then(|| div().absolute().inset_0().occlude())),
@@ -45,10 +61,37 @@ fn item(text: &'static str, icon: &'static str) -> PopupMenuItem {
     PopupMenuItem::new(text).icon(Icon::default().path(format!("icons/{icon}.svg")))
 }
 
+fn command(label: &'static str, icon: &'static str, shortcut: &'static str) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| {
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pr(px(space::XS))
+            .h(px(space::SECTION))
+            .text_size(px(type_size::BODY))
+            .child(label)
+            .child(
+                div()
+                    .w(px(space::MD))
+                    .text_center()
+                    .text_size(px(type_size::LABEL))
+                    .text_color(component::Theme::global(cx).muted_foreground)
+                    .child(shortcut),
+            )
+    })
+    .accessibility_label(label)
+    .icon(Icon::default().path(format!("icons/{icon}.svg")))
+}
+
 impl Desktop {
     pub(super) fn pane_focus(&self, cx: &App) -> FocusHandle {
         if let Some(page) = &self.page {
             return page.input.focus_handle(cx);
+        }
+        if let Some(input) = self.picker_input() {
+            return input.focus_handle(cx);
         }
         self.pane
             .as_ref()
@@ -100,14 +143,8 @@ impl Desktop {
         cx.notify();
     }
 
-    pub(super) fn project_dialog(&self, target: Target, w: &mut Window, cx: &mut Context<Self>) {
-        let (title, initial) = match &target {
-            Target::New(_) => ("New project", String::new()),
-            Target::Project(p) => ("Rename project", p.clone()),
-            Target::Remove(_) => ("Remove this project?", String::new()),
-            _ => unreachable!(),
-        };
-        let remove = matches!(target, Target::Remove(_));
+    fn rename_workspace(&self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        let initial = self.sidebar.workspace(id).name.clone();
         let input = cx.new(|cx| {
             InputState::new(w, cx)
                 .placeholder("Name")
@@ -122,7 +159,7 @@ impl Desktop {
             self.return_focus(w, cx).focus(w, cx);
         }
         w.open_alert_dialog(cx, move |dialog, w, cx| {
-            if !remove && first.replace(false) {
+            if first.replace(false) {
                 input.update(cx, |input, cx| {
                     input.focus(w, cx);
                     input.select_all(w, cx);
@@ -130,68 +167,27 @@ impl Desktop {
             }
             let dialog = dialog
                 .bg(component::Theme::global(cx).popover)
-                .rounded(px(16.))
+                .rounded(px(radius::DIALOG))
                 .confirm()
                 .entrance(component::dialog::DialogEntrance::FadeSlide)
                 .centered()
                 .width(px(402.))
-                .title(title)
+                .title("Rename workspace")
                 .close_button(false)
-                .ok_text(if remove { "Remove project" } else { "Save" });
-            let dialog = if remove {
-                dialog
-                    .ok_variant(component::button::ButtonVariant::Secondary)
-                    .child("Its sessions move to Unsorted. Nothing is stopped.")
-            } else {
-                dialog.child(Input::new(&input))
-            };
+                .ok_text("Save")
+                .child(Input::new(&input));
             let input = input.clone();
             let view = view.clone();
-            let target = target.clone();
             dialog.on_ok(move |_, _, cx| {
                 let name = input.read(cx).value().trim().to_owned();
-                if !remove && name.is_empty() {
+                if name.is_empty() {
                     return false;
                 }
-                let change = match &target {
-                    Target::New(id) => Organize::CreateProject(name, *id),
-                    Target::Project(old) => Organize::RenameProject(old.clone(), name),
-                    Target::Remove(p) => Organize::RemoveProject(p.clone()),
-                    _ => unreachable!(),
-                };
+                let change = Organize::RenameWorkspace(id, name);
                 let _ = view.update(cx, |this, _| this.organize(change));
                 true
             })
         });
-    }
-
-    fn destinations(&self, id: u64, cx: &Context<Self>) -> Vec<PopupMenuItem> {
-        let Some(row) = self.sidebar.rows.iter().find(|r| r.session.id == id) else {
-            return vec![];
-        };
-        let mut menu = vec![];
-        for p in &self.sidebar.projects {
-            let dest = p.clone();
-            menu.push(
-                PopupMenuItem::new(p.clone())
-                    .checked(row.label.project.as_ref() == Some(p))
-                    .on_click(cx.listener(move |this, _, _, _| {
-                        this.organize(Organize::Move(id, Some(dest.clone())))
-                    })),
-            );
-        }
-        if !menu.is_empty() {
-            menu.push(PopupMenuItem::separator());
-        }
-        menu.push(item("New project...", "plus").on_click(
-            cx.listener(move |this, _, w, cx| this.project_dialog(Target::New(Some(id)), w, cx)),
-        ));
-        if row.label.project.is_some() {
-            menu.push(PopupMenuItem::new("Remove from project").on_click(
-                cx.listener(move |this, _, _, _| this.organize(Organize::Move(id, None))),
-            ));
-        }
-        menu
     }
 
     pub(super) fn open_menu(
@@ -202,73 +198,70 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let mut entries = vec![];
-        let mut destinations = vec![];
-        match target.clone() {
+        match target {
             Target::Session(id) => {
                 let Some(row) = self.sidebar.rows.iter().find(|r| r.session.id == id) else {
                     return;
                 };
                 let pin = !row.label.pinned;
                 entries.push(
-                    item(
-                        if pin { "Pin    P" } else { "Unpin    P" },
+                    command(
+                        if pin { "Pin" } else { "Unpin" },
                         if pin { "pin" } else { "pin-off" },
+                        "P",
                     )
                     .on_click(
                         cx.listener(move |this, _, _, _| this.organize(Organize::Pin(id, pin))),
                     ),
                 );
                 entries.push(
-                    item("Rename    R", "pencil")
+                    command("Rename", "pencil", "R")
                         .on_click(cx.listener(move |this, _, w, cx| this.rename(id, w, cx))),
                 );
-                destinations = self.destinations(id, cx);
             }
-            Target::Move(id) => entries = self.destinations(id, cx),
-            Target::Project(p) => {
-                let old = p.clone();
-                entries.push(item("Rename    R", "pencil").on_click(cx.listener(
-                    move |this, _, w, cx| this.project_dialog(Target::Project(old.clone()), w, cx),
-                )));
-                entries.push(item("Remove project", "x").on_click(cx.listener(
-                    move |this, _, w, cx| this.project_dialog(Target::Remove(p.clone()), w, cx),
-                )));
+            Target::Workspace(id) => {
+                entries.push(
+                    command("Rename", "pencil", "R").on_click(
+                        cx.listener(move |this, _, w, cx| this.rename_workspace(id, w, cx)),
+                    ),
+                );
             }
-            _ => unreachable!(),
+            Target::Kinds(id) => {
+                for (kind, label, icon) in [
+                    (super::Kind::Agent, gsp_agents::DEFAULT.name(), "agent"),
+                    (super::Kind::Terminal, "Terminal", "terminal"),
+                ] {
+                    entries.push(
+                        item(label, icon).on_click(cx.listener(move |this, _, _, cx| {
+                            this.start(super::Command::Create(id, kind), cx);
+                        })),
+                    );
+                }
+            }
         }
         let restore = self.return_focus(w, cx);
         let focus = restore.clone();
-        let archive = if let Target::Session(id) = target {
-            Some(
-                item("Archive    A", "archive")
-                    .on_click(cx.listener(move |this, _, _, _| this.archive(id, false))),
+        let actions = target.list_target().map(|subject| {
+            (
+                command("Archive", "archive", "A").on_click(
+                    cx.listener(move |this, _, _, _| this.manage(Action::Archive(subject))),
+                ),
+                // Only a native item honors danger(), including its keyboard highlight.
+                item("Remove", "trash")
+                    .action(Box::new(RemoveItem))
+                    .danger()
+                    .on_click(
+                        cx.listener(move |this, _, _, _| this.manage(Action::Remove(subject))),
+                    ),
             )
-        } else {
-            None
-        };
-        let popup = PopupMenu::build(w, cx, move |menu, w, cx| {
+        });
+        let popup = PopupMenu::build(w, cx, move |menu, _, _| {
             let menu = entries.into_iter().fold(
                 menu.action_context(focus).min_w(px(210.)).scrollable(true),
                 PopupMenu::item,
             );
-            if destinations.is_empty() {
-                return menu;
-            }
-            let destinations = Cell::new(destinations);
-            let menu = menu.separator().submenu_with_icon(
-                Some(Icon::default().path("icons/folder.svg")),
-                "Move to project    M",
-                w,
-                cx,
-                move |menu, _, _| {
-                    destinations
-                        .take()
-                        .into_iter()
-                        .fold(menu.scrollable(true), PopupMenu::item)
-                },
-            );
-            if let Some(item) = archive {
-                menu.separator().item(item)
+            if let Some((archive, remove)) = actions {
+                menu.separator().item(archive).item(remove)
             } else {
                 menu
             }
@@ -293,15 +286,15 @@ impl Desktop {
         cx.notify();
     }
 
-    pub(super) fn project_key(&mut self, key: &Keystroke, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn menu_key(&mut self, key: &Keystroke, w: &mut Window, cx: &mut Context<Self>) {
         if key.modifiers != Modifiers::default() {
             return;
         }
         if let Some(menu) = &self.menu {
-            let pos = menu.position;
-            let target = menu.target.clone();
+            let target = menu.target;
             match (&target, key.key.as_str()) {
-                (Target::Session(_), "p" | "r" | "m" | "a") | (Target::Project(_), "r") => (),
+                (Target::Session(_), "p")
+                | (Target::Session(_) | Target::Workspace(_), "r" | "a" | "d") => (),
                 _ => return,
             }
             menu.restore.focus(w, cx);
@@ -312,12 +305,15 @@ impl Desktop {
                         self.organize(Organize::Pin(id, !r.label.pinned));
                     }
                 }
-                Target::Session(id) if key.key == "a" => self.archive(id, false),
-                Target::Session(id) if key.key == "m" => {
-                    self.open_menu(Target::Move(id), pos, w, cx)
+                target if key.key == "a" => {
+                    self.manage(Action::Archive(target.list_target().unwrap()))
+                }
+                target if key.key == "d" => {
+                    self.manage(Action::Remove(target.list_target().unwrap()))
                 }
                 Target::Session(id) => self.rename(id, w, cx),
-                _ => self.project_dialog(target, w, cx),
+                Target::Workspace(id) => self.rename_workspace(id, w, cx),
+                Target::Kinds(_) => return,
             }
         } else if key.key == "escape"
             && let Some((id, _)) = self.rename.take()

@@ -1,6 +1,8 @@
 //! What Graspace remembers about sessions between runs.
 mod format;
+pub(crate) use format::CURRENT;
 mod organization;
+pub(crate) use organization::directory_key;
 
 use gsp_core::{Agent, Label, Launch, Organize, Session, SessionRow, Sidebar};
 use organization::{Completion, Organization};
@@ -23,11 +25,22 @@ impl Store {
     pub fn load(home: &Path) -> io::Result<Self> {
         let path = home.join("sessions");
         let records = match fs::read(&path) {
-            Ok(bytes) => format::decode(bytes)?,
+            Ok(bytes) => match format::decode(&bytes)? {
+                Some(records) => records,
+                None => {
+                    fs::remove_file(&path)?;
+                    Records::default()
+                }
+            },
             Err(e) if e.kind() == io::ErrorKind::NotFound => Records::default(),
             Err(e) => return Err(e),
         };
-        Ok(Self { path, records })
+        let mut store = Self { path, records };
+        // No Undo affordance survives a daemon restart.
+        if store.pending().is_some() {
+            store.change(Records::expire)?;
+        }
+        Ok(store)
     }
 
     /// An edit takes effect only once it is on disk. If it or the save fails,
@@ -44,6 +57,12 @@ impl Store {
         let value = edit(&mut next)?;
         if next != self.records {
             crate::save(&self.path, format::encode(&next)?)?;
+            let retained: std::collections::HashSet<_> = next.output_ids().collect();
+            for old in self.records.output_ids() {
+                if !retained.contains(&old) {
+                    crate::output::remove(self.path.parent().unwrap(), old);
+                }
+            }
             self.records = next;
         }
         Ok(value)
@@ -100,12 +119,24 @@ impl Records {
         self.organization.sidebar(rows)
     }
 
+    pub fn workspaces(&self) -> Vec<gsp_core::Workspace> {
+        self.organization.all()
+    }
+
+    pub fn workspace(&self, id: u64) -> io::Result<gsp_core::Workspace> {
+        Ok(self.organization.workspace(id)?)
+    }
+
+    pub fn add_workspace(&mut self, path: PathBuf) -> io::Result<gsp_core::Workspace> {
+        Ok(self.organization.add_workspace(path)?)
+    }
+
     pub fn organize(&mut self, change: Organize) -> io::Result<()> {
         Ok(self.organization.apply(change, &self.rows)?)
     }
 
     pub fn next_id(&self) -> u64 {
-        self.rows.iter().map(|s| s.id).max().unwrap_or(0) + 1
+        self.organization.last_session + 1
     }
 
     /// Makes a session the most recently active one.
@@ -119,7 +150,9 @@ impl Records {
     /// Saves a session whose terminal just started, either new or reopened.
     pub fn launched(&mut self, session: Session) {
         let id = session.id;
+        self.organization.last_session = self.organization.last_session.max(id);
         self.organization.completed.remove(&id);
+        self.organization.set_archived(&session, false);
         if let Some(row) = self.rows.iter_mut().find(|row| row.id == id) {
             *row = session;
         } else {
@@ -132,12 +165,74 @@ impl Records {
     pub fn archive(&mut self, id: u64) {
         if let Some(row) = self.rows.iter_mut().find(|row| row.id == id) {
             row.terminal.clear();
-            self.organization.set_archived(id, true);
+            self.organization.set_archived(row, true);
         }
     }
 
+    pub fn pending(&self) -> Option<&Session> {
+        self.organization.pending.as_ref()
+    }
+
+    fn output_ids(&self) -> impl Iterator<Item = u64> {
+        self.rows.iter().chain(self.pending()).map(|s| s.id)
+    }
+
+    pub fn removed_conversations(&self) -> &std::collections::BTreeSet<String> {
+        &self.organization.removed
+    }
+
+    pub fn expire(&mut self) {
+        if let Some(row) = self.organization.pending.take() {
+            self.organization.forget(row.id);
+        }
+    }
+
+    pub fn undo_remove(&mut self, id: u64) -> io::Result<()> {
+        let Some(row) = self.organization.pending.take().filter(|r| r.id == id) else {
+            return Err(io::ErrorKind::NotFound.into());
+        };
+        if let Some(key) = row.agent.as_ref().and_then(|a| a.conversation.as_ref()) {
+            self.organization.removed.remove(key);
+        }
+        self.rows.push(row);
+        self.rows.sort_by_key(|r| self.organization.updated(r.id));
+        Ok(())
+    }
+
+    pub fn remove(&mut self, target: gsp_core::ListTarget, undo: bool) {
+        use gsp_core::ListTarget;
+        if undo
+            || matches!(target, ListTarget::Workspace(id) if self.pending().is_some_and(|s| s.workspace_id == id))
+        {
+            self.expire();
+        }
+        self.rows.retain(|row| {
+            let remove = match target {
+                ListTarget::Session(id) => row.id == id,
+                ListTarget::Workspace(id) => row.workspace_id == id,
+            };
+            if remove {
+                self.organization.remove(row, undo);
+            }
+            !remove
+        });
+        if let ListTarget::Workspace(id) = target {
+            self.organization.remove_workspace(id);
+        }
+    }
+
+    pub fn archive_workspace(&mut self, id: u64) {
+        for row in self.rows.iter_mut().filter(|r| r.workspace_id == id) {
+            row.terminal.clear();
+            self.organization.set_archived(row, true);
+        }
+        self.organization.archive_workspace(id);
+    }
+
     pub fn unarchive(&mut self, id: u64) {
-        self.organization.set_archived(id, false);
+        if let Some(row) = self.rows.iter().find(|r| r.id == id) {
+            self.organization.set_archived(row, false);
+        }
     }
 
     /// A new herdr-core can reuse the addresses of the terminals it lost.
@@ -156,12 +251,17 @@ impl Records {
 
     pub fn unread(&self, id: u64) -> bool {
         let done = self.organization.completed.get(&id);
-        done.is_some_and(|done| done.unread)
+        done.is_some_and(|done| done.read_at.is_none())
+    }
+
+    pub fn read_at(&self, id: u64, turn: u64) -> Option<u64> {
+        let done = self.organization.completed.get(&id)?;
+        done.read_at.filter(|_| done.turn == turn)
     }
 
     pub fn mark_read(&mut self, id: u64) {
         if let Some(done) = self.organization.completed.get_mut(&id) {
-            done.unread = false;
+            done.read_at.get_or_insert_with(organization::now_ms);
         }
     }
 
@@ -171,7 +271,13 @@ impl Records {
         if completed.get(&id).is_some_and(|done| done.turn == turn) {
             return false;
         }
-        completed.insert(id, Completion { turn, unread });
+        completed.insert(
+            id,
+            Completion {
+                turn,
+                read_at: (!unread).then(organization::now_ms),
+            },
+        );
         true
     }
 
@@ -215,11 +321,12 @@ impl Records {
         let workspace = old.workspace.clone();
         self.rows.push(Session {
             id,
+            workspace_id: old.workspace_id,
             workspace,
             terminal: String::new(),
             agent: Some(agent),
         });
-        self.organization.inherit(from, id);
+        self.organization.last_session = id;
         self.move_terminal(from, id);
     }
 
@@ -243,6 +350,20 @@ impl Records {
         let Some(current) = &mut self.rows[source].agent else {
             return;
         };
+        if let Some(key) = &incoming.conversation {
+            self.organization.removed.remove(key);
+            if self
+                .organization
+                .pending
+                .as_ref()
+                .and_then(|s| s.agent.as_ref())
+                .and_then(|a| a.conversation.as_ref())
+                == Some(key)
+                && let Some(pending) = self.organization.pending.take()
+            {
+                self.organization.forget(pending.id);
+            }
+        }
         let provisional = current.conversation.is_none();
         let Some(target) = target else {
             if provisional {
@@ -278,17 +399,18 @@ impl Records {
         self.rows.iter_mut().find(row(to)).unwrap().terminal = terminal;
         // Another terminal's turn numbers say nothing about this one.
         self.organization.completed.remove(&to);
-        self.organization.set_archived(to, false);
+        self.unarchive(to);
         self.touch(to);
     }
 
     #[cfg(all(debug_assertions, feature = "ui-smoke"))]
     pub fn add_ended_sessions(&mut self, home: &Path) {
-        // Missing terminal IDs model ended sessions; empty IDs would launch shells on selection.
+        self.organization.last_session = 500;
         self.rows.extend((1..=500).map(|id| Session {
             id,
+            workspace_id: gsp_core::PLAYGROUND,
             workspace: home.join(format!("Session {id}")),
-            terminal: format!("ended-{id}"),
+            terminal: String::new(),
             agent: None,
         }));
     }
@@ -301,6 +423,7 @@ mod tests {
     fn session(id: u64) -> Session {
         Session {
             id,
+            workspace_id: gsp_core::PLAYGROUND,
             workspace: "/w".into(),
             terminal: format!("t{id}"),
             agent: None,
@@ -312,10 +435,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut store = Store::load(home.path()).unwrap();
         store.change(|r| r.launched(session(1))).unwrap();
-        let project = Some("Missing".into());
         let failed = store.try_change(|r| {
             r.archive(1);
-            r.organize(Organize::Move(1, project))
+            r.organize(Organize::SelectWorkspace(999))
         });
         assert!(failed.is_err());
         assert_eq!(store.rows(), [session(1)]);

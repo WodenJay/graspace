@@ -1,5 +1,6 @@
 [package]
 name = "gsp-gui"
+build = "../../icons/build.rs"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -16,11 +17,14 @@ gsp-terminal = { path = "../gsp-terminal" }
 gsp-core = { path = "../gsp-core" }
 anyhow = "1"
 jiff = "0.2"
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse"] }
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
 [features]
-ui-smoke = ["gpui-kit/test-support", "windows-sys/Win32_UI_WindowsAndMessaging"]
+ui-smoke = ["gpui-kit/test-support", "windows-sys/Win32_UI_WindowsAndMessaging", "windows-sys/Win32_Graphics_Gdi"]

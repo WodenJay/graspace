@@ -1,4 +1,4 @@
-function Invoke-Window([string[]]$Steps) {
+function Invoke-Window([string[]]$Steps, [string]$Size) {
     $start = [Diagnostics.ProcessStartInfo]::new("$fixture/gsp-gui.exe")
     $start.WorkingDirectory = "$fixture/Graspace"
     $start.CreateNoWindow = $true
@@ -12,8 +12,11 @@ function Invoke-Window([string[]]$Steps) {
     foreach ($key in @($start.Environment.Keys)) {
         if ($key -like 'HC_*') { $start.Environment.Remove($key) | Out-Null }
     }
+    $start.Environment['PI_CODING_AGENT_DIR'] = "$fixture/pi"
+    $start.Environment['PI_CODING_AGENT_SESSION_DIR'] = "$fixture/pi/sessions"
     $start.Environment['GSP_HERDR'] = "$fixture/herdr/herdr-core.exe"
     $start.Environment['GSP_SMOKE'] = $screenshots
+    $start.Environment['GSP_SMOKE_SIZE'] = $Size
     $start.Environment['PATH'] = "$PSHOME;$env:PATH"
     $start.Environment['POWERSHELL_TELEMETRY_OPTOUT'] = '1'
     $start.Environment['POWERSHELL_UPDATECHECK'] = 'Off'

@@ -1,17 +1,21 @@
 mod failure;
-mod projects;
 mod settings;
+mod themes;
+mod workspaces;
 pub use failure::Failure;
-pub use projects::*;
 use serde::{Deserialize, Serialize};
-pub use settings::{NewButton, Scheme, Settings, Theme};
+pub use settings::{ColorMode, NewButton, Settings, Theme};
 use std::path::PathBuf;
+pub use themes::Palette;
+pub use workspaces::*;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
 pub struct Session {
     pub id: u64,
+    pub workspace_id: u64,
+    /// Actual start directory, retained even if the workspace changes.
     pub workspace: PathBuf,
     pub terminal: String,
     pub agent: Option<Agent>,
@@ -24,7 +28,15 @@ pub struct SessionRow {
     pub updated: u64,
     pub command: Option<String>,
     pub label: Label,
+    pub activity: Activity,
     pub status: Status,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Default)]
+pub struct Activity {
+    pub since_ms: Option<u64>,
+    pub kind: Option<String>,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy, Default)]
@@ -55,7 +67,7 @@ pub enum Launch {
 }
 
 impl Session {
-    /// It has no terminal, not even an ended one, so opening it starts one.
+    /// The current server has no terminal address for this session.
     pub fn is_dormant(&self) -> bool {
         self.terminal.is_empty()
     }
@@ -137,7 +149,7 @@ pub enum Request {
     // An installer sends Sessions and PrepareUpgrade to the previous daemon. Keep their wire
     // indexes and that of Reply::Stopped stable.
     Sessions,
-    Create(PathBuf),
+    Create(u64),
     QuitAll,
     PrepareUpgrade,
     Activity(u64),
@@ -146,7 +158,7 @@ pub enum Request {
     Settings,
     SetSettings(Settings),
     Shells,
-    CreateAgent(PathBuf),
+    CreateAgent(u64),
     Organize(Organize),
     Viewing(u64),
     Archive { id: u64, confirmed: bool },
@@ -158,6 +170,14 @@ pub enum Request {
     SetAutomaticUpdates(bool),
     CheckForUpdates,
     InstallUpdate(String),
+    AddWorkspace(PathBuf),
+    ArchiveWorkspace { id: u64, confirmed: bool },
+    Remove { target: ListTarget, confirmed: bool },
+    UndoRemove(u64),
+    HistoryFolders,
+    Conversations(u64),
+    OpenConversation(u64, String),
+    Usage,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -175,6 +195,30 @@ pub enum Reply {
     Activation(Option<Activation>),
     ConfirmQuit(usize),
     Updates(Updates),
+    Workspace(Workspace),
+    Removal(Removal),
+    HistoryFolders(Option<Vec<HistoryFolder>>),
+    Conversations(Option<Vec<PastConversation>>),
+    Usage(Usage),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Usage {
+    Scanning(usize),
+    Ready(Vec<UsageRow>),
+}
+
+/// Local hourly totals. No conversation identity, titles or directory names.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UsageRow {
+    pub date: (i16, i8, i8),
+    pub hour: i8,
+    pub workspace: Option<u64>,
+    pub model: String,
+    pub tokens: u64,
+    pub sessions: u64,
+    pub turns: u64,
+    pub cost: f64,
 }
 
 pub type Response = Result<Reply, Failure>;

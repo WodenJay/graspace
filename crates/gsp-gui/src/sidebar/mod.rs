@@ -1,18 +1,24 @@
 mod browse;
+mod chrome;
 mod dropdown;
+mod first_open;
 mod menus;
-mod projects;
+mod overview;
+mod past;
+mod resize;
 mod selection;
 mod settings;
+mod settings_controls;
 mod updates;
 mod view;
+mod workspaces;
+pub(crate) use menus::init;
 use selection::{Change, Selection};
-pub use settings::set_theme;
 
 use crate::{pane::Pane, shell::Shell};
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
-use gsp_core::{Activation, Failure, Organize, Sidebar};
+use gsp_core::{Activation, Failure, ListTarget, Organize, Removal, Sidebar};
 use gsp_daemon::Client;
 use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 
@@ -23,7 +29,10 @@ fn workspace_label(path: &std::path::Path) -> String {
     // Smoke fixtures live under the user's temp directory. Keep it out of screenshots.
     #[cfg(all(debug_assertions, feature = "ui-smoke"))]
     if std::env::var_os("GSP_SMOKE").is_some() {
-        return r"C:\Demo\Graspace".into();
+        return format!(
+            r"C:\Demo\{}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
     }
     path.display().to_string()
 }
@@ -31,7 +40,7 @@ fn workspace_label(path: &std::path::Path) -> String {
 fn user_message(error: io::Error) -> String {
     eprintln!("Session update failed: {error}");
     match Failure::from(error) {
-        Failure::ProjectExists => "Choose a different project name.",
+        Failure::WorkspaceConflict => return Failure::WorkspaceConflict.to_string(),
         Failure::InvalidName => "Enter a name without line breaks.",
         Failure::AgentNotFound => "Install the agent or open a terminal instead.",
         Failure::WorkspaceNotFound(_) => {
@@ -45,19 +54,29 @@ fn user_message(error: io::Error) -> String {
     .into()
 }
 
+#[derive(Clone, Copy)]
+enum Action {
+    Resume(u64),
+    Archive(ListTarget),
+    Remove(ListTarget),
+}
+
 enum Command {
-    Create(PathBuf, Kind),
-    Reopen(u64, bool),
+    AddWorkspace(PathBuf),
+    Create(u64, Kind),
+    Conversation(u64, String),
+    Manage(Action, bool),
+    Restore(u64),
     Activity(u64),
     Viewing(Option<u64>),
     Organize(Organize),
-    Archive(u64, bool),
+    Undo(u64),
 }
 
 enum Outcome {
+    Workspace,
     Select(u64),
-    Confirm(u64),
-    ConfirmDefaults(u64),
+    Confirm(Action),
     Activate(Activation),
     Updated,
 }
@@ -69,23 +88,54 @@ impl Command {
         viewing: &mut Option<gsp_daemon::Viewing>,
     ) -> io::Result<Outcome> {
         match self {
-            Self::Create(path, Kind::Agent) => Ok(Outcome::Select(client.create_agent(&path)?.id)),
-            Self::Create(path, Kind::Terminal) => Ok(Outcome::Select(client.create(&path)?.id)),
-            Self::Reopen(id, confirmed) => {
+            Self::AddWorkspace(path) => {
+                client.add_workspace(&path)?;
+                Ok(Outcome::Workspace)
+            }
+            Self::Organize(change @ Organize::SelectWorkspace(_)) => {
+                client.organize(change)?;
+                Ok(Outcome::Workspace)
+            }
+            Self::Conversation(workspace, id) => Ok(Outcome::Select(
+                client.open_conversation(workspace, &id)?.id,
+            )),
+            Self::Create(id, Kind::Agent) => Ok(Outcome::Select(client.create_agent(id)?.id)),
+            Self::Create(id, Kind::Terminal) => Ok(Outcome::Select(client.create(id)?.id)),
+            Self::Manage(Action::Resume(id), confirmed) => {
                 Ok(match client.reopen_with_defaults(id, confirmed)? {
                     Some(row) => Outcome::Select(row.id),
-                    None => Outcome::ConfirmDefaults(id),
+                    None => Outcome::Confirm(Action::Resume(id)),
                 })
+            }
+            Self::Restore(id) => {
+                client.organize(Organize::Unarchive(id))?;
+                Ok(Outcome::Select(id))
             }
             Self::Organize(change) => {
                 client.organize(change)?;
                 Ok(Outcome::Updated)
             }
-            Self::Archive(id, confirmed) => Ok(if client.archive(id, confirmed)? {
-                Outcome::Updated
-            } else {
-                Outcome::Confirm(id)
-            }),
+            Self::Manage(Action::Archive(target), confirmed) => {
+                let archived = match target {
+                    ListTarget::Session(id) => client.archive(id, confirmed)?,
+                    ListTarget::Workspace(id) => client.archive_workspace(id, confirmed)?,
+                };
+                Ok(if archived {
+                    Outcome::Updated
+                } else {
+                    Outcome::Confirm(Action::Archive(target))
+                })
+            }
+            Self::Manage(Action::Remove(target), confirmed) => {
+                Ok(match client.remove(target, confirmed)? {
+                    Removal::Confirm => Outcome::Confirm(Action::Remove(target)),
+                    Removal::Undo | Removal::Done => Outcome::Updated,
+                })
+            }
+            Self::Undo(id) => {
+                client.undo_remove(id)?;
+                Ok(Outcome::Updated)
+            }
             Self::Viewing(id) => {
                 *viewing = None;
                 *viewing = id.map(|id| client.viewing(id)).transpose()?;
@@ -101,12 +151,16 @@ impl Command {
 
 pub struct Desktop {
     sidebar: Selection,
+    first_open: Option<first_open::Picker>,
+    past: Option<past::Past>,
     page: Option<browse::Page>,
     quick: Option<browse::Quick>,
-    items: Vec<projects::Item>,
+    items: Vec<workspaces::Item>,
     menu: Option<menus::Menu>,
     rename: Option<(u64, Entity<component::input::InputState>)>,
     settings: gsp_core::Settings,
+    system_light: bool,
+    theme_fade: Option<(u32, std::time::Instant)>,
     settings_page: Option<settings::Page>,
     updates: Option<gsp_core::Updates>,
     update_poll: Option<Task<()>>,
@@ -127,15 +181,48 @@ pub struct Desktop {
     leaving_menu: Option<menus::Menu>,
     leaving_quick: Option<browse::Quick>,
     hidden: bool,
+    split: resize::Split,
     scroll: UniformListScrollHandle,
 }
 
 impl Desktop {
+    fn poll_history<T: Send + 'static>(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        read: impl Fn(&Client) -> io::Result<Option<Vec<T>>> + Copy + Send + 'static,
+        apply: impl Fn(&mut Self, io::Result<Vec<T>>, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Task<()> {
+        let client = self.preferences.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let reader = client.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { read(&reader) })
+                    .await;
+                let delay = if let Some(rows) = result.transpose() {
+                    if this
+                        .update_in(cx, |this, w, cx| apply(this, rows, w, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_millis(100)
+                };
+                cx.background_executor().timer(delay).await;
+            }
+        })
+    }
+
     pub fn new(
         client: Client,
         sidebar: Sidebar,
         settings: gsp_core::Settings,
         shells: Vec<PathBuf>,
+        sidebar_path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -146,8 +233,18 @@ impl Desktop {
             _ => None,
         };
         let sidebar = Selection::new(sidebar, requested);
+        let system_light = settings::system_light(window);
+        settings::set_theme(settings.active_theme(system_light), cx);
+        cx.observe_window_appearance(window, |this, window, cx| {
+            let old = this.settings.active_theme(this.system_light);
+            this.system_light = settings::system_light(window);
+            this.refresh_theme(old, cx);
+        })
+        .detach();
         let mut desktop = Self {
             settings,
+            system_light,
+            theme_fade: None,
             settings_page: None,
             updates: None,
             update_poll: None,
@@ -159,8 +256,10 @@ impl Desktop {
             save_error: false,
             socket: client.socket.clone(),
             commands,
-            items: projects::items(&sidebar),
+            items: workspaces::items(&sidebar),
             sidebar,
+            first_open: None,
+            past: None,
             page: None,
             quick: None,
             menu: None,
@@ -175,6 +274,7 @@ impl Desktop {
             leaving_menu: None,
             leaving_quick: None,
             hidden: false,
+            split: resize::Split::load(sidebar_path),
             scroll: Default::default(),
         };
         desktop.show_updates(client.updates().ok(), cx);
@@ -202,8 +302,15 @@ impl Desktop {
                     .background_executor()
                     .spawn(async move {
                         let command = rx.recv_timeout(Duration::from_millis(500)).ok();
-                        let starting =
-                            matches!(command, Some(Command::Create(..) | Command::Reopen(..)));
+                        let starting = matches!(
+                            command,
+                            Some(
+                                Command::Create(..)
+                                    | Command::Conversation(..)
+                                    | Command::Manage(Action::Resume(_), _)
+                                    | Command::Restore(_)
+                            )
+                        );
                         let result = match command {
                             Some(cmd) => cmd.execute(&client, &mut viewing),
                             None => client
@@ -223,13 +330,20 @@ impl Desktop {
                         match result {
                             Ok((rows, outcome)) => {
                                 let select = match outcome {
-                                    Outcome::Select(id) => Some(id),
-                                    Outcome::ConfirmDefaults(id) => {
-                                        this.confirm_action(id, true, window, cx);
-                                        None
+                                    Outcome::Workspace => {
+                                        this.page = None;
+                                        this.sidebar = Selection::new(rows, None);
+                                        this.items = workspaces::items(&this.sidebar);
+                                        this.pane = None;
+                                        this.update_viewing(window);
+                                        this.reveal_current();
+                                        this.focus.focus(window, cx);
+                                        cx.notify();
+                                        return;
                                     }
-                                    Outcome::Confirm(id) => {
-                                        this.confirm_action(id, false, window, cx);
+                                    Outcome::Select(id) => Some(id),
+                                    Outcome::Confirm(action) => {
+                                        this.confirm_action(action, window, cx);
                                         None
                                     }
                                     Outcome::Activate(action) => {
@@ -279,11 +393,28 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(page) = &mut self.page
+            && let Some(id) = page.workspace
+            && !sidebar
+                .workspaces
+                .iter()
+                .chain(&sidebar.archived_workspaces)
+                .any(|w| w.id == id)
+        {
+            page.workspace = None;
+        }
         let browsing = self.page.is_some();
         let Some(change) = self.sidebar.refresh(sidebar, select, browsing) else {
+            // Refresh elapsed times even when no activity has changed.
+            if !browsing
+                && self.sidebar.current().is_none()
+                && self.sidebar.selected_workspace.is_some()
+            {
+                cx.notify();
+            }
             return;
         };
-        self.items = projects::items(&self.sidebar);
+        self.items = workspaces::items(&self.sidebar);
         match change {
             Change::Open => self.show(window, cx),
             Change::Keep {
@@ -298,7 +429,14 @@ impl Desktop {
                     self.remember_selection();
                 }
                 if close {
-                    self.pane = None;
+                    if self.pane.take().is_some()
+                        && !browsing
+                        && self.menu.is_none()
+                        && self.quick.is_none()
+                        && self.settings_page.is_none()
+                    {
+                        self.focus.focus(window, cx);
+                    }
                     self.update_viewing(window);
                 }
             }
@@ -322,7 +460,7 @@ impl Desktop {
         found
     }
 
-    /// Attaches the current session's terminal, or starts one if it is dormant.
+    /// Selecting a session is read-only, even after a fresh core or unarchive.
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page = None;
         self.remember_selection();
@@ -331,12 +469,22 @@ impl Desktop {
         let Some(row) = self.sidebar.current() else {
             return;
         };
-        self.pane = if row.live {
+        self.pane = {
             let shell = Shell {
+                live: row.live,
                 session: row.session.clone(),
                 socket: self.socket.clone(),
             };
-            let pane = cx.new(|cx| Pane::new(shell, self.width(), &self.settings, window, cx));
+            let pane = cx.new(|cx| {
+                Pane::new(
+                    shell,
+                    self.width(window),
+                    &self.settings,
+                    self.settings.active_theme(self.system_light),
+                    window,
+                    cx,
+                )
+            });
             cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
                 if let Some(row) = this.sidebar.current()
                     && row.status != gsp_core::Status::Blocked
@@ -346,11 +494,6 @@ impl Desktop {
             })
             .detach();
             Some(pane)
-        } else {
-            if row.session.is_dormant() {
-                self.start(Command::Reopen(row.session.id, false), cx);
-            }
-            None
         };
         // A background refresh can replace the pane while Settings owns focus.
         if self.settings_page.is_none() {
@@ -364,8 +507,9 @@ impl Desktop {
         let id = self
             .sidebar
             .current()
-            .filter(|_| {
-                window.is_window_active()
+            .filter(|row| {
+                row.live
+                    && window.is_window_active()
                     && self.pane.is_some()
                     && self.page.is_none()
                     && self.settings_page.is_none()
@@ -374,20 +518,18 @@ impl Desktop {
         let _ = self.commands.send(Command::Viewing(id));
     }
 
-    fn width(&self) -> f32 {
-        if self.hidden { 0. } else { WIDTH }
+    fn width(&self, window: &Window) -> f32 {
+        if self.hidden {
+            0.
+        } else {
+            self.split.width(window)
+        }
     }
 
     fn toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.hidden = !self.hidden;
         if !self.toggle_focus.is_focused(w) || !w.last_input_was_keyboard() {
             self.pane_focus(cx).focus(w, cx);
-        }
-        if let Some(pane) = &self.pane {
-            pane.update(cx, |pane, cx| {
-                pane.sidebar_width = self.width();
-                cx.notify();
-            });
         }
         cx.notify();
     }
@@ -400,39 +542,22 @@ impl Desktop {
         }
     }
 
-    fn last_workspace(&self) -> &std::path::Path {
-        let last = self.sidebar.last_shown();
-        &self
-            .sidebar
-            .rows
-            .iter()
-            .chain(&self.sidebar.archived)
-            .max_by_key(|r| (Some(r.session.id) == last, r.session.id))
-            .unwrap()
-            .session
-            .workspace
-    }
-
     #[cfg(all(debug_assertions, feature = "ui-smoke"))]
     pub fn dormant_selection(&self) -> Option<(u64, usize)> {
         let row = self.sidebar.current()?;
-        (!row.live && self.pane.is_none() && !self.pending && self.error.is_none())
+        (!row.live && self.pane.is_some() && !self.pending && self.error.is_none())
             .then_some((row.session.id, self.sidebar.rows.len()))
     }
 
     pub fn ended(&self) -> &'static str {
-        let Some(row) = self.sidebar.current() else {
+        let Some(_) = self.sidebar.current() else {
             return if self.sidebar.rows.is_empty() {
                 "No active sessions"
             } else {
                 "No session open"
             };
         };
-        if row.session.agent.is_some() {
-            "Session ended. Press Enter to resume."
-        } else {
-            "Shell closed. Press Enter to open a new one."
-        }
+        "Session ended"
     }
 
     fn new_button(&self) -> Kind {
@@ -445,7 +570,7 @@ impl Desktop {
 
     fn new_session(&mut self, cx: &mut Context<Self>) {
         self.start(
-            Command::Create(self.last_workspace().to_owned(), self.new_button()),
+            Command::Create(self.sidebar.start_workspace(), self.new_button()),
             cx,
         );
     }
@@ -453,7 +578,7 @@ impl Desktop {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if self.menu.is_some() || self.rename.is_some() {
-            self.project_key(key, window, cx);
+            self.menu_key(key, window, cx);
             return;
         }
         if self.quick.is_some() {
@@ -481,14 +606,20 @@ impl Desktop {
                 }
                 _ => return,
             }
+        } else if mods == Modifiers::default() && self.picker_key(&key.key, window, cx) {
+            cx.notify();
         } else if key.key == "enter"
             && mods == Modifiers::default()
-            && self.focus.is_focused(window)
+            && self.pane_focus(cx).is_focused(window)
             && self.page.is_none()
-            && self.pane.is_none()
+            && self
+                .pane
+                .as_ref()
+                .is_none_or(|pane| pane.read(cx).reading.query.is_none())
             && let Some(row) = self.sidebar.current()
+            && !row.live
         {
-            self.start(Command::Reopen(row.session.id, false), cx);
+            self.start(Command::Manage(Action::Resume(row.session.id), false), cx);
         } else {
             return;
         }

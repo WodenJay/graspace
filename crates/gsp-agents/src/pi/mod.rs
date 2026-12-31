@@ -1,5 +1,6 @@
 mod history;
-pub use history::Messages;
+mod preview;
+pub use history::{Messages, conversation_name, prompt_title, sessions_dir};
 mod resume;
 use super::{Adapter, Report};
 use gsp_core::Failure;
@@ -31,7 +32,7 @@ impl Adapter for Pi {
         use gsp_core::Status;
         match state {
             "working" => Status::Working,
-            "blocked" | "error" => Status::Blocked,
+            "blocked" | "error" | "failed" => Status::Blocked,
             "done" => Status::Done,
             _ => Status::None,
         }

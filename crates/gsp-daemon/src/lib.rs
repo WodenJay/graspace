@@ -1,6 +1,9 @@
 mod backend;
+mod output;
+pub use output::{previous_shells, saved_output};
 mod cleanup;
 mod conversations;
+mod history;
 mod records;
 mod sessions;
 mod settings;
@@ -62,7 +65,23 @@ impl Client {
         Ok((response?, stream))
     }
     fn exchange_bytes(&self, request: Request) -> io::Result<(Vec<u8>, Stream)> {
-        let mut stream = Stream::connect(self.address.as_path().to_fs_name::<GenericFilePath>()?)?;
+        let connect = || Stream::connect(self.address.as_path().to_fs_name::<GenericFilePath>()?);
+        let connection = connect();
+        // On immediate reopen, the old window may still own the last pipe
+        // instance. Retry only the connection, never an issued command.
+        #[cfg(windows)]
+        let connection = {
+            let mut result = connection;
+            for _ in 0..20 {
+                if !matches!(&result, Err(err) if err.raw_os_error() == Some(231)) {
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(5));
+                result = connect();
+            }
+            result
+        };
+        let mut stream = connection?;
         send(
             &mut stream,
             postcard::to_stdvec(&request).map_err(io::Error::other)?,
@@ -85,15 +104,48 @@ impl Client {
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
-    pub fn create(&self, workspace: &Path) -> io::Result<Session> {
-        match self.request(Request::Create(workspace.to_owned()))? {
+    pub fn add_workspace(&self, path: &Path) -> io::Result<gsp_core::Workspace> {
+        match self.request(Request::AddWorkspace(path.to_owned()))? {
+            Reply::Workspace(workspace) => Ok(workspace),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn create(&self, workspace: u64) -> io::Result<Session> {
+        match self.request(Request::Create(workspace))? {
             Reply::Created(row) => Ok(row),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
-    pub fn create_agent(&self, workspace: &Path) -> io::Result<Session> {
-        match self.request(Request::CreateAgent(workspace.to_owned()))? {
+    pub fn create_agent(&self, workspace: u64) -> io::Result<Session> {
+        match self.request(Request::CreateAgent(workspace))? {
             Reply::Created(row) => Ok(row),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn open_conversation(&self, workspace: u64, id: &str) -> io::Result<Session> {
+        match self.request(Request::OpenConversation(workspace, id.to_owned()))? {
+            Reply::Created(session) => Ok(session),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn conversations(
+        &self,
+        workspace: u64,
+    ) -> io::Result<Option<Vec<gsp_core::PastConversation>>> {
+        match self.request(Request::Conversations(workspace))? {
+            Reply::Conversations(rows) => Ok(rows),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn usage(&self) -> io::Result<gsp_core::Usage> {
+        match self.request(Request::Usage)? {
+            Reply::Usage(usage) => Ok(usage),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn history_folders(&self) -> io::Result<Option<Vec<gsp_core::HistoryFolder>>> {
+        match self.request(Request::HistoryFolders)? {
+            Reply::HistoryFolders(folders) => Ok(folders),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
@@ -134,11 +186,31 @@ impl Client {
     }
     /// False asks the caller to confirm stopping ongoing work.
     pub fn archive(&self, id: u64, confirmed: bool) -> io::Result<bool> {
-        match self.request(Request::Archive { id, confirmed })? {
+        self.archive_request(Request::Archive { id, confirmed })
+    }
+    pub fn archive_workspace(&self, id: u64, confirmed: bool) -> io::Result<bool> {
+        self.archive_request(Request::ArchiveWorkspace { id, confirmed })
+    }
+    fn archive_request(&self, request: Request) -> io::Result<bool> {
+        match self.request(request)? {
             Reply::Updated => Ok(true),
             Reply::ConfirmArchive => Ok(false),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
+    }
+    pub fn remove(
+        &self,
+        target: gsp_core::ListTarget,
+        confirmed: bool,
+    ) -> io::Result<gsp_core::Removal> {
+        match self.request(Request::Remove { target, confirmed })? {
+            Reply::Removal(result) => Ok(result),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn undo_remove(&self, id: u64) -> io::Result<()> {
+        self.request(Request::UndoRemove(id))?;
+        Ok(())
     }
     pub fn activate(&self, target: gsp_core::Activation) -> io::Result<()> {
         self.request(Request::Activate(target))?;
@@ -241,6 +313,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         fs::write(home.join("adopted-core"), [])?;
         return Err(io::Error::other("fixture failed after core handoff"));
     }
+    let history = history::History::start(home);
     let mut activation = None;
     let mut notifications = VecDeque::new();
     sessions.resume()?;
@@ -259,6 +332,14 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         };
         let mut viewing = None;
         let result: io::Result<Reply> = (|| match request {
+            Request::OpenConversation(workspace, id) => Ok(Reply::Created(
+                sessions.open_conversation(&history, workspace, id)?,
+            )),
+            Request::Conversations(id) => {
+                Ok(Reply::Conversations(sessions.conversations(&history, id)?))
+            }
+            Request::Usage => Ok(Reply::Usage(history.usage(sessions.workspaces()))),
+            Request::HistoryFolders => Ok(Reply::HistoryFolders(history.folders())),
             Request::Sessions => Ok(Reply::Sessions(sessions.list())),
             Request::Organize(change) => {
                 sessions.organize(change)?;
@@ -291,11 +372,25 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                 Ok(Reply::Updated)
             }
             Request::Sidebar => Ok(Reply::Sidebar(sessions.sidebar()?)),
+            Request::ArchiveWorkspace { id, confirmed } => {
+                Ok(if sessions.archive_workspace(id, confirmed)? {
+                    Reply::Updated
+                } else {
+                    Reply::ConfirmArchive
+                })
+            }
             Request::Archive { id, confirmed } => Ok(if sessions.archive(id, confirmed)? {
                 Reply::Updated
             } else {
                 Reply::ConfirmArchive
             }),
+            Request::UndoRemove(id) => {
+                sessions.undo_remove(id)?;
+                Ok(Reply::Updated)
+            }
+            Request::Remove { target, confirmed } => {
+                Ok(Reply::Removal(sessions.remove(target, confirmed)?))
+            }
             Request::Reopen { id, confirmed } => {
                 let session = sessions.reopen(id, confirmed, settings.shell.as_deref())?;
                 Ok(session.map_or(Reply::ConfirmDefaults, Reply::Created))
@@ -308,6 +403,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                 sessions.line_submitted(id)?;
                 Ok(Reply::Updated)
             }
+            Request::AddWorkspace(path) => Ok(Reply::Workspace(sessions.add_workspace(path)?)),
             Request::Create(workspace) => {
                 let session = sessions.create(workspace, false, settings.shell.as_deref())?;
                 Ok(Reply::Created(session))

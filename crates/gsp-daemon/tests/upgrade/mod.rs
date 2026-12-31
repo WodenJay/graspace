@@ -1,5 +1,5 @@
 use super::{Daemon, Home, connect};
-use gsp_core::Organize::{CreateProject, Pin, Rename};
+use gsp_core::Organize::{Pin, Rename, RenameWorkspace};
 use gsp_herdr_client::Connection;
 use std::{env, fs, io, path::Path, process::Command, time::Duration};
 
@@ -34,6 +34,8 @@ fn command(file: &Path, home: &Path) -> Command {
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
     command
         .env("GSP_DATA_DIR", home)
+        .env("PI_CODING_AGENT_DIR", home.join("adapter"))
+        .env_remove("PI_CODING_AGENT_SESSION_DIR")
         .env_remove("GSP_HERDR")
         .env("XDG_STATE_HOME", home)
         .env("XDG_CONFIG_HOME", home);
@@ -167,8 +169,8 @@ pub fn rollback(fault: &str) -> io::Result<()> {
     settings.notifications = false;
     client.set_settings(&settings)?;
     client.set_automatic_updates(true)?;
-    let session = client.create(home)?;
-    client.organize(CreateProject("Work".into(), Some(session.id)))?;
+    let session = client.create(client.add_workspace(home)?.id)?;
+    client.organize(RenameWorkspace(session.workspace_id, "Work".into()))?;
     client.organize(Pin(session.id, true))?;
     let before = client.sidebar()?;
     fs::write(home.join("old-core"), [])?;
@@ -182,7 +184,7 @@ pub fn rollback(fault: &str) -> io::Result<()> {
     assert_eq!(restored.sessions()?, [session]);
     let after = restored.sidebar()?;
     assert!(after.rows[0].live);
-    assert_eq!(after.projects, before.projects);
+    assert_eq!(after.workspaces, before.workspaces);
     assert_eq!(after.rows[0].label, before.rows[0].label);
     let failure = gsp_daemon::upgrade::failure(home)?.unwrap();
     assert_eq!(failure.version, gsp_core::VERSION);
@@ -223,6 +225,13 @@ fn open_bundle(home: &Path) -> io::Result<()> {
         Command::new("/usr/bin/open")
             .args(["-g", "-j", "-n", "--env", "GSP_TEST_BUNDLE=1", "--env"])
             .arg(format!("GSP_DATA_DIR={}", home.display()))
+            .arg("--env")
+            .arg(format!("PI_CODING_AGENT_DIR={}/adapter", home.display()))
+            .arg("--env")
+            .arg(format!(
+                "PI_CODING_AGENT_SESSION_DIR={}/adapter/sessions",
+                home.display()
+            ))
             .arg(link)
             .status()?
             .success()
@@ -289,13 +298,13 @@ pub fn run(installer: &Path) -> io::Result<()> {
     settings.font_size = 18;
     client.set_settings(&settings)?;
     fs::write(home.path().join("pulse.ps1"), PULSE)?;
-    let session = client.create(home.path())?;
+    let session = client.create(client.add_workspace(home.path())?.id)?;
     client.organize(Rename(session.id, "Build".into()))?;
-    client.organize(CreateProject("Work".into(), Some(session.id)))?;
+    client.organize(RenameWorkspace(session.workspace_id, "Work".into()))?;
     client.organize(Pin(session.id, true))?;
     let before = client.sidebar()?;
     assert!(before.rows[0].label.pinned);
-    assert_eq!(before.projects, ["Work"]);
+    assert_eq!(before.workspace(session.workspace_id).name, "Work");
     Connection::connect(&client.socket)?
         .send(&session.terminal, "pwsh -NoProfile -File ./pulse.ps1\r")?;
     let id = pulse(&client.socket, &session.terminal, "before:")?;
@@ -411,12 +420,17 @@ pub fn run(installer: &Path) -> io::Result<()> {
     drop(core);
     fs::write(home.path().join("upgraded"), [])?;
     assert_eq!(pulse(&next.socket, &session.terminal, "after:")?, id);
-    assert_eq!(next.sessions()?, [session]);
     assert_eq!(next.settings()?, settings);
     let after = next.sidebar()?;
-    assert_eq!(after.projects, before.projects);
-    assert!(after.rows[0].live);
-    assert_eq!(after.rows[0].label, before.rows[0].label);
+    if same_pin || rollback {
+        assert_eq!(next.sessions()?, [session]);
+        assert_eq!(after.workspaces, before.workspaces);
+        assert!(after.rows[0].live);
+        assert_eq!(after.rows[0].label, before.rows[0].label);
+    } else {
+        assert!(next.sessions()?.is_empty());
+        assert_eq!(after.workspaces.len(), 1);
+    }
     #[cfg(target_os = "macos")]
     if mode == "app" && same_pin {
         open_bundle(home.path())?;

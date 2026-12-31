@@ -1,5 +1,5 @@
 use crate::sidebar::Desktop;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use gpui_kit::{test::TestWindowExt, *};
 use std::{
     io::{self, BufRead},
@@ -16,12 +16,21 @@ impl Global for Clipboard {}
 pub fn initialize_size(window: &mut Window, cx: &mut App) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowPos,
+        GCLP_HICON, GetClassLongPtrW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+        SetWindowPos,
     };
     let RawWindowHandle::Win32(handle) = window.window_handle().unwrap().as_raw() else {
         unreachable!()
     };
+    // SAFETY: GPUI owns this live window and its registered class.
+    let icon = unsafe { GetClassLongPtrW(handle.hwnd.get() as _, GCLP_HICON) };
+    assert_ne!(icon, 0, "missing window/taskbar icon");
     let scale = window.scale_factor();
+    let (width, height) = match std::env::var("GSP_SMOKE_SIZE").as_deref() {
+        Ok("small") => (600., 400.),
+        Ok("large") => (1280., 940.),
+        _ => (1280., 800.),
+    };
     // SAFETY: this window owns the HWND and we are on its GUI thread.
     let ok = unsafe {
         SetWindowPos(
@@ -29,8 +38,8 @@ pub fn initialize_size(window: &mut Window, cx: &mut App) {
             std::ptr::null_mut(),
             0,
             0,
-            (1280. * scale) as i32,
-            (800. * scale) as i32,
+            (width * scale) as i32,
+            (height * scale) as i32,
             SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER,
         )
     };
@@ -191,6 +200,74 @@ async fn measure_switches(
     Ok(())
 }
 
+// Only query the hidden HWND. Dispatch the pointer inside GPUI, never to the desktop.
+#[cfg(windows)]
+fn check_caption(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    for (id, expected) in [
+        ("minimize", HTMINBUTTON),
+        ("maximize", HTMAXBUTTON),
+        ("close", HTCLOSE),
+        ("caption", HTCAPTION),
+        ("quick-search", HTCLIENT),
+        ("toggle-sidebar", HTCLIENT),
+        ("brand", HTCLIENT),
+        ("sidebar-edge", HTCLIENT),
+        ("top-edge", HTTOP),
+        ("left-edge", HTLEFT),
+        ("right-edge", HTRIGHT),
+        ("bottom-edge", HTBOTTOM),
+    ] {
+        let (hwnd, scale, pos) = handle.update(cx, |_, w, cx| {
+            w.render_frame(cx);
+            let id = SharedString::from(id);
+            let position = if id.ends_with("-edge") && id != "sidebar-edge" {
+                point(px(500.), px(300.))
+            } else {
+                let target = w
+                    .try_find(id.clone())
+                    .with_context(|| format!("missing {id}"))?;
+                w.hover(id, cx);
+                target.bounds().center()
+            };
+            let RawWindowHandle::Win32(raw) = w.window_handle().unwrap().as_raw() else {
+                unreachable!()
+            };
+            anyhow::Ok((raw.hwnd.get() as _, w.scale_factor(), position))
+        })??;
+        // SAFETY: still on the GUI thread, with the window alive. Query outside
+        // handle.update so the native hit test can re-enter GPUI.
+        unsafe {
+            ensure!(IsWindowVisible(hwnd) == 0, "smoke window became visible");
+            let mut rect = std::mem::zeroed();
+            ensure!(GetWindowRect(hwnd, &mut rect) != 0, "window bounds");
+            let mut point = windows_sys::Win32::Foundation::POINT {
+                x: (f32::from(pos.x) * scale) as i32,
+                y: (f32::from(pos.y) * scale) as i32,
+            };
+            ensure!(
+                windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut point) != 0,
+                "client origin"
+            );
+            let (x, y) = match id {
+                "left-edge" => (rect.left + 1, point.y),
+                "right-edge" => (rect.right - 2, point.y),
+                "bottom-edge" => (point.x, rect.bottom - 2),
+                "top-edge" => (point.x, rect.top + 1),
+                _ => (point.x, point.y),
+            };
+            let coords = (y << 16) | (x & 0xffff);
+            let hit = SendMessageW(hwnd, WM_NCHITTEST, 0, coords as isize);
+            ensure!(
+                hit == expected as isize,
+                "{id}: got hit {hit}, expected {expected}"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub async fn drive(
     steps: Vec<String>,
     handle: AnyWindowHandle,
@@ -215,17 +292,175 @@ pub async fn drive(
                     _ => w.click(id, cx),
                 }
             })?,
+            "scroll" => {
+                let (target, delta) = value
+                    .split_once(' ')
+                    .context("expected target and pixels")?;
+                let delta = ScrollDelta::Pixels(point(px(0.), px(delta.parse()?)));
+                handle.update(cx, |_, w, cx| {
+                    w.scroll(SharedString::from(target.to_owned()), delta, cx);
+                })?;
+            }
+            "drag-sidebar" | "reset-sidebar" | "sidebar-width" => {
+                handle.update(cx, |_, w, cx| {
+                    w.render_frame(cx);
+                    let edge = w
+                        .try_find("sidebar-edge")
+                        .context("missing sidebar edge")?
+                        .bounds()
+                        .center();
+                    match op {
+                        "reset-sidebar" => w.double_click("sidebar-edge", cx),
+                        "drag-sidebar" => w.drag(edge, point(px(value.parse()?), edge.y), cx),
+                        _ => ensure!(
+                            f32::from(edge.x).round() == value.parse::<f32>()?,
+                            "sidebar edge at {:?}, expected {value}",
+                            edge.x
+                        ),
+                    }
+                    Ok(())
+                })??
+            }
+            "terminal-fits" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                let area = w.find("terminal-surface").bounds().size;
+                let pane = desktop
+                    .read(cx)
+                    .pane
+                    .as_ref()
+                    .context("missing terminal")?
+                    .read(cx);
+                let rows = &pane.frame.rows;
+                for (count, cell, available) in [
+                    (rows.len(), pane.metrics.height, area.height),
+                    (
+                        rows.first().context("empty screen")?.len(),
+                        pane.metrics.width,
+                        area.width,
+                    ),
+                ] {
+                    let gap = f32::from(available) - count as f32 * cell;
+                    ensure!(
+                        (0. ..cell).contains(&gap),
+                        "{count} cells of {cell} do not fit {available:?}"
+                    );
+                }
+                Ok(())
+            })??,
+            "expect-workspace" => {
+                let home = PathBuf::from(std::env::var_os("GSP_DATA_DIR").unwrap());
+                let sidebar = gsp_daemon::Client::connect(&home)?.sidebar()?;
+                ensure!(sidebar.rows.is_empty() && sidebar.archived.is_empty());
+                if value.is_empty() {
+                    ensure!(sidebar.selected_workspace.is_none() && sidebar.workspaces.len() == 1);
+                } else {
+                    let id = sidebar
+                        .selected_workspace
+                        .context("no selected workspace")?;
+                    ensure!(sidebar.workspaces.len() == 2 && sidebar.workspace(id).name == value);
+                }
+            }
+            "disabled" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                ensure!(
+                    w.find(SharedString::from(value.to_owned())).disabled() == Some(true),
+                    "expected disabled control: {value}"
+                );
+                Ok(())
+            })??,
             "focused" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 let element = w.try_find(SharedString::from(value.to_owned()));
                 ensure!(
-                    element.is_some_and(|el| el.visible() && el.focused() == Some(true)),
-                    "expected focus on {value}"
+                    element.is_some_and(|el| {
+                        let bounds = el.bounds();
+                        el.visible()
+                            && bounds.left() >= px(0.)
+                            && bounds.right() <= w.viewport_size().width
+                            && bounds.top() >= px(0.)
+                            && bounds.bottom() <= w.viewport_size().height
+                            && el.focused() == Some(true)
+                    }),
+                    "expected focus on {value}, bounds {:?}, viewport {:?}",
+                    w.try_find(SharedString::from(value.to_owned()))
+                        .map(|el| el.bounds()),
+                    w.viewport_size()
                 );
                 Ok(())
             })??,
+            #[cfg(windows)]
+            "check-caption" => check_caption(handle, cx)?,
             "type" => handle.update(cx, |_, w, cx| w.input(value, cx))?,
             "key" => handle.update(cx, |_, w, cx| w.press(value, cx))?,
+            "save-font" => {
+                let home = PathBuf::from(std::env::var_os("GSP_DATA_DIR").unwrap());
+                let client = gsp_daemon::Client::connect(&home)?;
+                let mut settings = client.settings()?;
+                settings.font = value.into();
+                client.set_settings(&settings)?;
+            }
+            "check-fonts" => handle.update(cx, |_, window, cx| {
+                let names = crate::fonts::families(window, cx);
+                ensure!(names.iter().any(|s| s == "JetBrainsMono Nerd Font Mono"));
+                ensure!(!names.iter().any(|s| s == "Geist"));
+                if cx
+                    .text_system()
+                    .all_font_names()
+                    .iter()
+                    .any(|s| s == "Lucida Console")
+                {
+                    ensure!(names.iter().any(|s| s == "Lucida Console"));
+                }
+                anyhow::Ok(())
+            })??,
+            "expect-icon" => handle.update(cx, |_, w, cx| {
+                let pane = desktop.read(cx).pane.as_ref().unwrap().read(cx);
+                let run = TextRun {
+                    len: value.len(),
+                    font: font(pane.family.clone()),
+                    ..Default::default()
+                };
+                let line = crate::fonts::shape_cell(
+                    value.to_owned().into(),
+                    px(pane.metrics.font),
+                    run,
+                    w,
+                );
+                let bundled = cx
+                    .text_system()
+                    .resolve_font(&font("JetBrainsMono Nerd Font Mono"));
+                ensure!(line.runs.len() == 1 && line.runs[0].font_id == bundled);
+                ensure!(line.runs[0].glyphs.iter().any(|glyph| glyph.id.0 != 0));
+                anyhow::Ok(())
+            })??,
+            "choose-font" => handle.update(cx, |_, w, cx| {
+                let names = crate::fonts::families(w, cx);
+                let index = names
+                    .iter()
+                    .position(|s| s == value)
+                    .expect("font not listed");
+                // A tall popup can open under the pointer, highlighting a different row.
+                w.press("home", cx);
+                for _ in 0..index {
+                    w.press("down", cx);
+                }
+                w.press("enter", cx);
+            })?,
+            "expect-font" => cx.update(|cx| {
+                let (size, family) = value.split_once(' ').unwrap();
+                let pane = desktop.read(cx).pane.as_ref().unwrap().read(cx);
+                ensure!(pane.family.as_ref() == family, "got {}", pane.family);
+                ensure!(pane.metrics.font == size.parse::<f32>()?);
+                let system = cx.text_system();
+                let id = system.resolve_font(&font(family.to_owned()));
+                let width = system.ch_advance(id, px(pane.metrics.font))?;
+                ensure!(
+                    pane.metrics.width == f32::from(width).round(),
+                    "cell {} vs {width:?}",
+                    pane.metrics.width
+                );
+                anyhow::Ok(())
+            })?,
             "measure-switches" => measure_switches(handle, &desktop, cx).await?,
             "mark" | "select-mark" | "unmarked" | "commit" | "blur" | "altgr" => {
                 handle.update(cx, |_, w, cx| {
@@ -264,6 +499,14 @@ pub async fn drive(
                             return (desktop.error.clone(), desktop.ended().to_owned());
                         };
                         let pane = pane.read(cx);
+                        if !pane.live {
+                            if pane.error.is_some() {
+                                return (desktop.error.clone(), "No saved output".to_owned());
+                            }
+                            if value == "Session ended" && !pane.frame.rows.is_empty() {
+                                return (desktop.error.clone(), desktop.ended().to_owned());
+                            }
+                        }
                         (
                             desktop.error.clone().or_else(|| pane.error.clone()),
                             pane.frame

@@ -33,10 +33,10 @@ fn busy(session: &gsp_core::Session, live: &LiveTerminal) -> bool {
 impl Backend {
     pub fn start(
         home: &Path,
-        before_fresh_start: impl FnOnce() -> io::Result<()>,
+        before_fresh_start: impl FnOnce(Option<&str>) -> io::Result<()>,
     ) -> io::Result<Self> {
         let owner = home.join("owner");
-        match fs::read(&owner) {
+        let previous = match fs::read(&owner) {
             Ok(bytes) => {
                 let (socket, pid, session): (PathBuf, u32, String) =
                     postcard::from_bytes(&bytes).map_err(io::Error::other)?;
@@ -56,15 +56,18 @@ impl Backend {
                         if matches!(
                             e.kind(),
                             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                        ) => {}
+                        ) =>
+                    {
+                        Some(session)
+                    }
                     Err(e) => return Err(e),
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
-        }
+        };
         // A new server may reuse terminal addresses. Invalidate them before publishing its owner.
-        before_fresh_start()?;
+        before_fresh_start(previous.as_deref())?;
         let name = tempfile::Builder::new()
             .prefix("graspace-")
             .rand_bytes(20)
@@ -107,7 +110,12 @@ impl Backend {
                 .with_file_name("herdr")
                 .join(format!("herdr-core{}", env::consts::EXE_SUFFIX)),
         };
+        let config = owner.with_file_name("core-config");
+        let dir = config.join("herdr-core");
+        fs::create_dir_all(&dir)?;
+        super::save(&dir.join("config.toml"), b"history_mb = 20\n".to_vec())?;
         let mut command = Command::new(binary);
+        command.env(gsp_herdr_client::config_variable(), config);
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
         // A launchd handoff would replace the PID we check before adopting or stopping the server.
@@ -221,6 +229,10 @@ impl Backend {
         Connection::connect(&self.socket)?.observe(terminal)
     }
 
+    pub fn instance(&self) -> &str {
+        &self.instance
+    }
+
     pub fn accepted(&self) -> Accepted {
         Accepted::read(&self.instance).unwrap_or_default()
     }
@@ -233,28 +245,42 @@ impl Backend {
             .count())
     }
 
-    pub fn stop_session(&self, session: &gsp_core::Session, confirmed: bool) -> io::Result<bool> {
-        let terminal = &session.terminal;
+    fn control(&self) -> io::Result<Connection> {
         let mut rpc = Connection::connect(&self.socket)?;
         if rpc.pid()? != self.pid {
             return Err(io::Error::other("foreign herdr-core"));
         }
+        Ok(rpc)
+    }
+
+    pub fn stop_session(&self, session: &gsp_core::Session, confirmed: bool) -> io::Result<bool> {
+        let terminal = &session.terminal;
+        let mut rpc = self.control()?;
         let Some(live) = rpc.live_terminals()?.remove(terminal) else {
             return Ok(true);
         };
         if !confirmed && busy(session, &live) {
             return Ok(false);
         }
-        // Never submit text to an unknown foreground program or a half-typed shell prompt.
-        let exit = if session.running_agent().is_some() {
-            "\x03\x03"
-        } else if live.at_root == Some(true) {
-            "\x03\x04" // Cancel pending input before requesting EOF.
+        if session.running_agent().is_some() {
+            drop(rpc);
+            self.interrupt_agents([(terminal, &live)]);
+            rpc = self.control()?;
         } else {
-            "\x03"
+            // EOF must not submit a partially typed command.
+            let exit = if live.at_root == Some(true) {
+                "\x03\x04"
+            } else {
+                "\x03"
+            };
+            let _ = rpc.send(terminal, exit);
+        }
+        let attempts = if session.running_agent().is_some() {
+            120
+        } else {
+            20
         };
-        let _ = rpc.send(terminal, exit);
-        for _ in 0..20 {
+        for _ in 0..attempts {
             std::thread::sleep(Duration::from_millis(25));
             if !rpc.live_terminals()?.contains_key(terminal) {
                 return Ok(true);
@@ -264,11 +290,30 @@ impl Backend {
         Ok(true)
     }
 
-    pub fn stop(&mut self, sessions: &[gsp_core::Session]) -> io::Result<()> {
-        let mut rpc = Connection::connect(&self.socket)?;
-        if rpc.pid()? != self.pid {
-            return Err(io::Error::other("foreign herdr-core"));
+    // terminal.send pastes and submits text. pi needs two separate key events
+    // so it can flush its conversation and leave the alternate screen.
+    fn interrupt_agents<'a>(
+        &self,
+        agents: impl IntoIterator<Item = (&'a String, &'a LiveTerminal)>,
+    ) {
+        let mut keyboards: Vec<_> = agents
+            .into_iter()
+            .filter_map(|(terminal, live)| self.control().ok()?.keyboard(terminal, live.size).ok())
+            .collect();
+        if keyboards.is_empty() {
+            return;
         }
+        for viewer in &mut keyboards {
+            let _ = viewer.input(b"\x03");
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        for viewer in &mut keyboards {
+            let _ = viewer.input(b"\x03");
+        }
+    }
+
+    pub fn stop(&mut self, sessions: &[gsp_core::Session]) -> io::Result<()> {
+        let mut rpc = self.control()?;
         // Give all agents the same grace period, even with hundreds of rows.
         let live = rpc.live_terminals()?;
         let agents: Vec<_> = sessions
@@ -276,11 +321,11 @@ impl Backend {
             .filter(|s| s.running_agent().is_some() && live.contains_key(&s.terminal))
             .map(|s| &s.terminal)
             .collect();
-        for terminal in &agents {
-            let _ = rpc.send(terminal, "\x03\x03");
-        }
         if !agents.is_empty() {
-            for _ in 0..20 {
+            drop(rpc);
+            self.interrupt_agents(agents.iter().map(|&id| (id, &live[id])));
+            rpc = self.control()?;
+            for _ in 0..120 {
                 std::thread::sleep(Duration::from_millis(25));
                 let live = rpc.live_terminals()?;
                 if agents.iter().all(|t| !live.contains_key(*t)) {
@@ -291,6 +336,14 @@ impl Backend {
         rpc.stop(self.pid)?;
         if let Some(child) = &mut self.child {
             child.wait()?;
+        } else {
+            // An adopted core replies before it finishes writing the screens.
+            for _ in 0..200 {
+                if Connection::connect(&self.socket).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
         Ok(())
     }

@@ -22,6 +22,19 @@ pub fn fonts(cx: &mut App) -> anyhow::Result<()> {
     ))
 }
 
+fn border(text: &str) -> Option<(bool, bool, bool, bool)> {
+    let ch = text.chars().next()?;
+    if ch.len_utf8() != text.len() || !"─│┌┐└┘├┤┬┴┼".contains(ch) {
+        return None;
+    }
+    Some((
+        "─┐┘┤┬┴┼".contains(ch),
+        "─┌└├┬┴┼".contains(ch),
+        "│└┘├┤┴┼".contains(ch),
+        "│┌┐├┤┬┼".contains(ch),
+    ))
+}
+
 pub fn terminal(
     frame: Arc<Frame>,
     blink_on: bool,
@@ -38,6 +51,9 @@ pub fn terminal(
     canvas(
         move |bounds, _, _| origin.set(bounds.origin),
         move |bounds, _, window, cx| {
+            let ui = component::Theme::global(cx);
+            let selection = u32::from(Rgba::from(ui.primary)) >> 8;
+            let selected_text = u32::from(Rgba::from(ui.primary_foreground)) >> 8;
             let paint_images = |window: &mut Window, above: bool| {
                 for (image, texture) in frame.images.iter().zip(&textures) {
                     if (image.z >= 0) == above {
@@ -64,8 +80,8 @@ pub fn terminal(
                     };
                     let mut fg = cell.foreground;
                     if cell.selected {
-                        rect(0., 0., width, height, 0x46566d);
-                        fg = 0xffffff;
+                        rect(0., 0., width, height, selection);
+                        fg = selected_text;
                     } else if cell.background != frame.background {
                         rect(0., 0., width, height, cell.background);
                     }
@@ -115,6 +131,22 @@ pub fn terminal(
                     if cell.text.is_empty() || cell.text == " " {
                         continue;
                     }
+                    // Font ink doesn't span the terminal's extra line spacing.
+                    if let Some((left, right, up, down)) = border(&cell.text) {
+                        let x = (width / 2.).floor();
+                        let y = (height / 2.).floor();
+                        if left || right {
+                            let start = if left { 0. } else { x };
+                            let end = if right { width } else { x + 1. };
+                            rect(start, y, end - start, 1., fg);
+                        }
+                        if up || down {
+                            let start = if up { 0. } else { y };
+                            let end = if down { height } else { y + 1. };
+                            rect(x, start, 1., end - start, fg);
+                        }
+                        continue;
+                    }
                     let key = (cell.text.as_str(), fg, cell.bold, cell.italic, cell.faint);
                     let glyph = glyphs.entry(key).or_insert_with(|| {
                         let mut font = font(family.clone());
@@ -134,11 +166,11 @@ pub fn terminal(
                             color,
                             ..Default::default()
                         };
-                        window.text_system().shape_line(
+                        crate::fonts::shape_cell(
                             cell.text.clone().into(),
                             px(font_size),
-                            &[run],
-                            None,
+                            run,
+                            window,
                         )
                     });
                     let _ = glyph.paint(pos, px(height), TextAlign::Left, None, window, cx);

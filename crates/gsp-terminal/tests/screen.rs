@@ -1,3 +1,4 @@
+use gsp_core::Theme;
 use gsp_terminal::Screen;
 
 #[test]
@@ -5,13 +6,27 @@ fn switching_scheme_recolors_existing_text_but_keeps_truecolor() {
     let mut screen = Screen::new(12, 3).unwrap();
     screen.write(b"A\x1b[31mB\x1b[38;2;1;2;3mC");
     let dark = screen.frame().unwrap().unwrap();
-    screen.set_light(true).unwrap();
+    screen.set_theme(Theme::Nord).unwrap();
+    let nord = screen.frame().unwrap().unwrap();
+    assert_eq!(nord.background, 0x2e3440);
+    assert_eq!(nord.rows[0][1].foreground, 0xbf616a);
+    assert_eq!(nord.rows[0][2].foreground, 0x010203);
+    screen.write(b"\x1b[91mD");
+    for (theme, red) in [
+        (Theme::CodeLight, 0xf14c4c),
+        (Theme::TokyoNight, 0xff899d),
+        (Theme::Catppuccin, 0xf37799),
+    ] {
+        screen.set_theme(theme).unwrap();
+        assert_eq!(screen.frame().unwrap().unwrap().rows[0][3].foreground, red);
+    }
+    screen.set_theme(Theme::Light).unwrap();
     let light = screen.frame().unwrap().unwrap();
     assert_eq!(light.background, 0xffffff);
     assert_eq!(light.rows[0][0].foreground, 0x1b1c1f);
     assert_ne!(light.rows[0][1].foreground, dark.rows[0][1].foreground);
     assert_eq!(light.rows[0][2].foreground, 0x010203);
-    screen.set_light(false).unwrap();
+    screen.set_theme(Theme::Dark).unwrap();
     assert_eq!(
         screen.frame().unwrap().unwrap().rows[0][1].foreground,
         dark.rows[0][1].foreground
@@ -37,8 +52,8 @@ fn default_and_ansi_text_meet_contrast_in_both_schemes() {
     for code in (30..38).chain(90..98) {
         screen.write(format!("\x1b[{code}mX").as_bytes());
     }
-    for light in [true, false] {
-        screen.set_light(light).unwrap();
+    for theme in [Theme::Light, Theme::Dark] {
+        screen.set_theme(theme).unwrap();
         let frame = screen.frame().unwrap().unwrap();
         let bg = luminance(frame.background);
         for cell in &frame.rows[0][..17] {

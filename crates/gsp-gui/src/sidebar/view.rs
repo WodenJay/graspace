@@ -1,19 +1,27 @@
-use super::{Command, Desktop, Kind, WIDTH};
+use super::{Action, Command, Desktop};
+use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
-        Icon,
+        Disableable,
         button::{Button, ButtonVariants},
-        menu::PopupMenuItem,
     },
     prelude::FluentBuilder,
     *,
 };
-use std::{collections::HashSet, time::Duration};
 
 pub(super) trait Keyboard: StatefulInteractiveElement + Sized {
     fn keyboard(self, colors: Colors) -> Self {
+        // Insets keep focus inside clipped rows without reflowing their text.
+        let ring = |color| BoxShadow {
+            color: rgb(color).into(),
+            offset: Default::default(),
+            blur_radius: px(0.),
+            spread_radius: px(space::TIGHT),
+            inset: true,
+        };
         self.tab_index(0)
-            .focus_visible(move |s| s.border_1().border_color(rgb(colors.done)))
+            .active(move |s| s.shadow(vec![ring(colors.muted)]))
+            .focus_visible(move |s| s.shadow(vec![ring(colors.chart)]))
     }
 }
 impl Keyboard for Stateful<Div> {}
@@ -38,8 +46,20 @@ pub(super) fn actions(
         .group_hover(group, |el| el.opacity(1.))
 }
 
+// The kit connects Tab navigation to scroll owners through ScrollBounce.
+// Keep native wheel handling; only use its focus-reveal behavior.
+pub(super) fn focus_scroll<H: base::ScrollbarHandle + Clone>(
+    id: &'static str,
+    handle: &H,
+    content: impl IntoElement,
+) -> base::ScrollBounce {
+    base::ScrollBounce::new(id, handle, content)
+        .enabled(false)
+        .scroll_wheel(false)
+}
+
 fn glide() -> base::Transition {
-    base::Transition::new(Duration::from_millis(300)).ease(|t| 1. - (1. - t).powi(4))
+    base::Transition::new(crate::tokens::GLIDE).ease(|t| 1. - (1. - t).powi(4))
 }
 
 #[::core::prelude::v1::test]
@@ -55,10 +75,27 @@ fn chrome_text_meets_wcag_aa_even_on_selection() {
         };
         0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
     }
-    for theme in [gsp_core::Theme::Dark, gsp_core::Theme::Light] {
+    for theme in gsp_core::Theme::ALL {
         let colors = Colors::for_theme(theme);
+        assert_ne!(colors.surface, colors.menu_highlight, "{theme:?}");
+        let [empty, activity @ ..] = colors.usage_scale();
+        for fg in activity {
+            for bg in [empty, colors.pane] {
+                let (a, b) = (luminance(fg), luminance(bg));
+                assert!(
+                    (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 3.,
+                    "{theme:?}: {fg:x} on {bg:x}"
+                );
+            }
+        }
         for fg in [colors.ink, colors.secondary, colors.muted] {
-            for base in [colors.side, colors.pane, colors.selected, colors.surface] {
+            for base in [
+                colors.side,
+                colors.pane,
+                colors.selected,
+                colors.surface,
+                colors.menu_highlight,
+            ] {
                 let hovered = u32::from(rgb(base).blend(rgba(colors.hover))) >> 8;
                 for bg in [base, hovered] {
                     let (a, b) = (luminance(fg), luminance(bg));
@@ -72,58 +109,10 @@ fn chrome_text_meets_wcag_aa_even_on_selection() {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Colors {
-    pub(super) ink: u32,
-    pub(super) secondary: u32,
-    pub(super) muted: u32,
-    pub(super) side: u32,
-    pub(super) pane: u32,
-    pub(super) surface: u32,
-    pub(super) hover: u32,
-    pub(super) selected: u32,
-    pub(super) edge: u32,
-    pub(super) blocked: u32,
-    pub(super) done: u32,
-    ready: u32,
-}
+pub(super) use crate::tokens::Colors;
 impl Desktop {
     pub(super) fn colors(&self) -> Colors {
-        Colors::for_theme(self.settings.theme)
-    }
-}
-impl Colors {
-    pub(super) fn for_theme(theme: gsp_core::Theme) -> Self {
-        match theme {
-            gsp_core::Theme::Dark => Colors {
-                ink: 0xededef,
-                secondary: 0xb3b5bb,
-                muted: 0xa0a3ab,
-                surface: 0x232528,
-                side: 0x1a1b1e,
-                pane: 0x111214,
-                hover: 0xffffff0a,
-                selected: 0x2b2c2e,
-                edge: 0x202123,
-                blocked: 0xf2b155,
-                done: 0x74a8ff,
-                ready: 0x50ce89,
-            },
-            gsp_core::Theme::Light => Colors {
-                ink: 0x1b1c1f,
-                secondary: 0x50535b,
-                muted: 0x585b64,
-                surface: 0xffffff,
-                side: 0xf5f5f7,
-                pane: 0xffffff,
-                hover: 0x1018280a,
-                selected: 0xe5e5e8,
-                edge: 0xececef,
-                blocked: 0xb26a00,
-                done: 0x1f66d6,
-                ready: 0x087a45,
-            },
-        }
+        Colors::for_theme(self.settings.active_theme(self.system_light))
     }
 }
 
@@ -140,9 +129,9 @@ pub(super) fn line(name: &'static str, label: impl Into<SharedString>, color: u3
         .items_center()
         .h(px(34.))
         .flex_none()
-        .px(px(12.))
-        .gap(px(10.))
-        .rounded(px(9.))
+        .px(px(space::MD))
+        .gap(px(space::ICON_GAP))
+        .rounded(px(radius::ROW))
         .child(icon(name, color))
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
 }
@@ -152,8 +141,8 @@ pub(super) fn section(label: &'static str, colors: Colors) -> Div {
         .items_center()
         .h(px(28.))
         .flex_none()
-        .pl(px(12.))
-        .text_size(px(12.))
+        .pl(px(space::MD))
+        .text_size(px(type_size::LABEL))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(colors.muted))
         .child(label)
@@ -186,20 +175,22 @@ impl Desktop {
     ) -> impl IntoElement + use<> {
         div()
             .id("toggle-sidebar")
-            .track_focus(&self.toggle_focus)
             .keyboard(colors)
+            .test_support()
+            .track_focus(&self.toggle_focus)
+            .on_key_down(cx.listener(Self::resize_key))
             .size(px(28.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(7.))
+            .rounded(px(radius::CONTROL))
             .cursor_pointer()
             .hover(move |el| el.bg(rgba(colors.hover)))
             .role(Role::Button)
             .aria_label(if self.hidden {
                 "Show sidebar"
             } else {
-                "Hide sidebar"
+                "Hide sidebar. Left and right resize, Home resets width."
             })
             .child(icon("panel-left", colors.muted))
             .when(self.hidden && self.ready_version().is_some(), |el| {
@@ -209,96 +200,8 @@ impl Desktop {
             .on_click(cx.listener(|this, _, w, cx| this.toggle(w, cx)))
     }
 
-    fn workspace_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let desktop = cx.weak_entity();
-        let has_agent = self.has_agent;
-        super::dropdown::dropdown(
-            "workspace-menu",
-            Button::new("choose-workspace")
-                .ghost()
-                .size(px(28.))
-                .icon(Icon::default().path("icons/chevron-down.svg")),
-            move |menu, window, cx| {
-                let mut menu = menu.label("Start in a workspace");
-                for (kind, label, icon) in [
-                    (
-                        Kind::Agent,
-                        gsp_agents::DEFAULT.name(),
-                        "icons/square-pen.svg",
-                    ),
-                    (Kind::Terminal, "Terminal", "icons/terminal.svg"),
-                ] {
-                    if kind == Kind::Agent && !has_agent {
-                        continue;
-                    }
-                    let desktop = desktop.clone();
-                    menu = menu.submenu_with_icon(
-                        Some(Icon::default().path(icon)),
-                        label,
-                        window,
-                        cx,
-                        move |mut menu, _, cx| {
-                            let Some(view) = desktop.upgrade() else {
-                                return menu;
-                            };
-                            let mut seen = HashSet::new();
-                            let last = view.read(cx).last_workspace();
-                            let sidebar = &view.read(cx).sidebar;
-                            for row in sidebar.rows.iter().chain(&sidebar.archived) {
-                                let path = &row.session.workspace;
-                                if !seen.insert(path) {
-                                    continue;
-                                }
-                                let path = path.clone();
-                                let desktop = desktop.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(super::workspace_label(&path))
-                                        .checked(path == last)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = desktop.update(cx, |this, cx| {
-                                                this.start(Command::Create(path.clone(), kind), cx)
-                                            });
-                                        }),
-                                );
-                            }
-                            let desktop = desktop.clone();
-                            menu.scrollable(true).separator().item(
-                                PopupMenuItem::new("Browse...")
-                                    .icon(Icon::default().path("icons/folder.svg"))
-                                    .on_click(move |_, _, cx| {
-                                        let paths = cx.prompt_for_paths(PathPromptOptions {
-                                            files: false,
-                                            directories: true,
-                                            multiple: false,
-                                            prompt: None,
-                                        });
-                                        let desktop = desktop.clone();
-                                        cx.spawn(async move |cx| {
-                                            if let Ok(Ok(Some(mut paths))) = paths.await
-                                                && let Some(path) = paths.pop()
-                                            {
-                                                let _ = desktop.update(cx, |this, cx| {
-                                                    this.start(Command::Create(path, kind), cx)
-                                                });
-                                            }
-                                        })
-                                        .detach();
-                                    }),
-                            )
-                        },
-                    );
-                }
-                menu
-            },
-        )
-    }
-
     fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = self.colors();
-        let (symbol, label, id) = match self.new_button() {
-            Kind::Agent => ("square-pen", "New session", "new-session"),
-            Kind::Terminal => ("terminal", "New terminal", "new-terminal"),
-        };
         let selected = self
             .current_item()
             .filter(|_| self.page.is_none())
@@ -307,50 +210,17 @@ impl Desktop {
             "sessions",
             self.items.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                // The heading remains mounted while its children are folded away.
-                let mut expansion = 1.;
-                let mut projects = 1.;
                 range
                     .map(|i| {
                         let index = i as f32;
-                        let mut reveal = expansion;
                         let y = match &this.items[i] {
-                            super::projects::Item::Session(row) => base::transition(
+                            super::workspaces::Item::Session(row) => base::transition(
                                 ElementId::from(("row-y", this.sidebar.rows[*row].session.id)),
                                 index,
                                 glide(),
                                 window,
                                 cx,
                             ),
-                            super::projects::Item::Heading(group) => {
-                                reveal = if matches!(group, gsp_core::Group::Project(_)) {
-                                    projects
-                                } else {
-                                    1.
-                                };
-                                expansion = base::transition(
-                                    format!("expand-{group:?}"),
-                                    if this.sidebar.collapsed.contains(group) {
-                                        0.
-                                    } else {
-                                        1.
-                                    },
-                                    glide(),
-                                    window,
-                                    cx,
-                                );
-                                if *group == gsp_core::Group::Projects {
-                                    projects = expansion;
-                                }
-                                expansion *= reveal;
-                                base::transition(
-                                    format!("heading-{group:?}"),
-                                    index,
-                                    glide(),
-                                    window,
-                                    cx,
-                                )
-                            }
                             _ => index,
                         };
                         // Clip the shared highlight into each slot so it always paints behind text.
@@ -366,7 +236,7 @@ impl Desktop {
                                             .top(px((s - index) * 34.))
                                             .h(px(34.))
                                             .w_full()
-                                            .rounded(px(9.))
+                                            .rounded(px(radius::ROW))
                                             .bg(rgb(colors.selected)),
                                     ),
                                 )
@@ -374,8 +244,7 @@ impl Desktop {
                             .child(
                                 div()
                                     .relative()
-                                    .opacity(reveal)
-                                    .top(px((y - index) * 34. - (1. - reveal) * 12.))
+                                    .top(px((y - index) * 34.))
                                     .on_key_down(cx.listener(move |this, event, w, cx| {
                                         this.row_key(i, event, w, cx)
                                     }))
@@ -389,7 +258,7 @@ impl Desktop {
         .flex_1()
         .min_h_0();
         div()
-            .w(px(WIDTH))
+            .w(px(self.split.width(window)))
             .h_full()
             .flex_none()
             .flex()
@@ -397,67 +266,10 @@ impl Desktop {
             .bg(rgb(colors.side))
             .border_r_1()
             .border_color(rgb(colors.edge))
-            .px(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .h(px(52.))
-                    .pl(px(12.))
-                    .pr(px(2.))
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(15.))
-                            .child("Graspace"),
-                    )
-                    .child(
-                        div()
-                            .size(px(28.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .id("quick-search")
-                            .track_focus(&self.search_focus)
-                            .keyboard(colors)
-                            .test_support()
-                            .cursor_pointer()
-                            .rounded(px(7.))
-                            .hover(move |el| el.bg(rgba(colors.hover)))
-                            .on_click(cx.listener(|this, _, w, cx| this.open_quick(w, cx)))
-                            .child(icon("search", colors.muted)),
-                    )
-                    .when(!self.hidden, |el| el.child(self.toggle_button(colors, cx))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .rounded(px(9.))
-                    .group("new")
-                    .pr(px(3.))
-                    .hover(move |el| el.bg(rgba(colors.hover)))
-                    .child(
-                        line(symbol, label, colors.secondary)
-                            .id(id)
-                            .keyboard(colors)
-                            .test_support()
-                            .cursor_pointer()
-                            .flex_1()
-                            .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
-                    )
-                    .child(
-                        actions("workspace-arrow", "new", window, cx)
-                            .child(self.workspace_menu(cx)),
-                    ),
-            )
+            .px(px(space::SM))
             .child(
                 line("layout-list", "Sessions", colors.secondary)
-                    .mt(px(2.))
+                    .mt(px(space::TIGHT))
                     .id("browse")
                     .keyboard(colors)
                     .test_support()
@@ -466,7 +278,11 @@ impl Desktop {
                     .hover(move |el| el.bg(rgba(colors.hover)))
                     .on_click(cx.listener(|this, _, w, cx| this.open_page(w, cx))),
             )
-            .child(rows.mt(px(10.)))
+            .child(focus_scroll(
+                "sidebar-scroll",
+                &self.scroll,
+                rows.mt(px(space::ICON_GAP)),
+            ))
             .child(
                 line("settings", "Settings", colors.muted)
                     .id("settings")
@@ -484,7 +300,7 @@ impl Desktop {
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
                     .text_color(rgb(colors.secondary))
                     .h(px(38.))
-                    .mb(px(8.)),
+                    .mb(px(space::SM)),
             )
     }
 }
@@ -492,19 +308,43 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.colors();
+        let mut layer = div().size_full().flex().flex_col().track_focus(&self.focus);
+        let mut opacity = 1.;
+        if let Some((old, started)) = self.theme_fade {
+            let t = started.elapsed().as_secs_f32() / crate::tokens::FADE.as_secs_f32();
+            if t < 1. && !cx.reduce_motion() {
+                layer = layer.bg(rgb(old));
+                opacity = 1. - (1. - t).powi(3);
+                window.request_animation_frame();
+            } else {
+                self.theme_fade = None;
+            }
+        }
         let root = div()
-            .size_full()
+            .opacity(opacity)
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .flex()
             .bg(rgb(colors.pane))
-            .font_family("Geist")
+            .font_family(crate::tokens::FONT)
             .text_color(rgb(colors.ink))
-            .text_size(px(13.5))
-            .track_focus(&self.focus);
+            .text_size(px(type_size::BODY));
         if let Some(page) = &self.settings_page {
-            return self.render_settings(root, page, window, cx);
+            let width = super::settings::nav_width(window);
+            return layer
+                .child(self.title_bar(width, window, cx))
+                .child(self.render_settings(root, page, window, cx));
         }
-        let width = base::transition("sidebar-width", self.width(), glide(), window, cx);
-        let fade = base::Transition::new(Duration::from_millis(130));
+        let reveal = base::transition(
+            "sidebar-reveal",
+            if self.hidden { 0. } else { 1. },
+            glide(),
+            window,
+            cx,
+        );
+        let width = self.split.width(window) * reveal;
+        let fade = base::Transition::new(crate::tokens::FADE);
         let menu = base::Presence::new("menu", self.menu.is_some())
             .transition(fade.clone())
             .sample(window, cx);
@@ -517,35 +357,11 @@ impl Render for Desktop {
         if !quick.should_render() || self.quick.is_some() {
             self.leaving_quick = None;
         }
+        self.update_picker(window, cx);
+        self.update_past(window, cx);
         let row = self.sidebar.current();
-        let header = div()
-            .flex()
-            .items_center()
-            .h(px(52.))
-            .flex_none()
-            .gap(px(10.))
-            .px(px(24.))
-            .overflow_hidden()
-            .when(self.hidden, |el| {
-                el.pl(px(14.)).child(self.toggle_button(colors, cx))
-            })
-            .when_some(row, |header, row| {
-                header
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(row.title().into_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(colors.muted))
-                            .text_size(px(12.5))
-                            .truncate()
-                            .child(super::workspace_label(&row.session.workspace)),
-                    )
-            });
-        root.capture_key_down(cx.listener(Self::key))
+        let layer = layer
+            .capture_key_down(cx.listener(Self::key))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 if event.keystroke.key == "escape"
                     && event.keystroke.modifiers == Modifiers::default()
@@ -554,14 +370,15 @@ impl Render for Desktop {
                     this.pane_focus(cx).focus(w, cx);
                     cx.stop_propagation();
                 }
-            }))
-            .when(width > 0. || !self.hidden, |el| {
+            }));
+        layer.child(self.title_bar(width, window, cx)).child(
+            root.when(width > 0. || !self.hidden, |el| {
                 el.child(
                     div()
                         .w(px(width))
                         .flex_none()
                         .overflow_hidden()
-                        .opacity(width / WIDTH)
+                        .opacity(reveal)
                         .child(self.sidebar(window, cx)),
                 )
             })
@@ -570,7 +387,7 @@ impl Render for Desktop {
                 |el, popup| el.child(popup.layer(menu.progress, self.menu.is_some())),
             )
             .when_some(self.page.as_ref(), |el, page| {
-                el.child(self.sessions_page(page, cx))
+                el.child(self.sessions_page(page, window, cx))
             })
             .when(self.page.is_none(), |el| {
                 el.child(
@@ -579,7 +396,6 @@ impl Render for Desktop {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(header)
                         .when_some(
                             row.and_then(|r| r.jump_to()).filter(|id| {
                                 let rows = &self.sidebar.rows;
@@ -590,8 +406,8 @@ impl Render for Desktop {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .px(px(24.))
-                                        .gap(px(10.))
+                                        .px(px(space::XL))
+                                        .gap(px(space::ICON_GAP))
                                         .child("This conversation is already open.")
                                         .child(Button::new("jump").label("Jump there").on_click(
                                             cx.listener(move |this, _, window, cx| {
@@ -602,12 +418,18 @@ impl Render for Desktop {
                             },
                         )
                         .when_some(self.error.clone(), |el, message| {
-                            el.child(div().px(px(24.)).child(message))
+                            el.child(div().px(px(space::XL)).child(message))
                         })
                         .when_some(self.pane.clone(), |el, pane| {
                             el.child(div().flex_1().min_h_0().child(pane))
                         })
-                        .when(row.is_none(), |el| {
+                        .when_some(self.first_open.as_ref(), |el, picker| {
+                            el.child(self.render_picker(picker, window, cx))
+                        })
+                        .when(row.is_none() && self.first_open.is_none(), |el| {
+                            if let Some(id) = self.sidebar.selected_workspace {
+                                return el.child(self.overview(id, cx));
+                            }
                             el.child(
                                 div()
                                     .flex_1()
@@ -615,42 +437,114 @@ impl Render for Desktop {
                                     .flex_col()
                                     .items_center()
                                     .justify_center()
-                                    .pb(px(52.))
-                                    .gap(px(14.))
+                                    .pb(px(space::HEADER))
+                                    .gap(px(space::ACTION_GAP))
                                     .text_color(rgb(colors.muted))
                                     .child(self.ended())
                                     .child(
                                         Button::new("start-session")
-                                            .label(match self.new_button() {
-                                                Kind::Agent => "New session",
-                                                Kind::Terminal => "New terminal",
-                                            })
+                                            .label("Start in Playground")
                                             .on_click(
                                                 cx.listener(|this, _, _, cx| this.new_session(cx)),
                                             ),
                                     ),
                             )
                         })
-                        .when(
-                            row.is_some()
-                                && self.pane.is_none()
-                                && !self.pending
-                                && self.error.is_none(),
-                            |el| {
-                                el.child(
-                                    div()
-                                        .px(px(24.))
-                                        .pt(px(8.))
-                                        .text_color(rgb(colors.muted))
-                                        .child(self.ended()),
-                                )
-                            },
+                        .when_some(row.filter(|r| !r.live), |el, row| {
+                            let id = row.session.id;
+                            let label = if row.session.agent.is_some() {
+                                "Resume"
+                            } else {
+                                "New shell"
+                            };
+                            el.child(
+                                div()
+                                    .mx(px(space::LG))
+                                    .mb(px(space::LG))
+                                    .h(px(space::HEADER))
+                                    .flex_none()
+                                    .rounded(px(radius::ROW))
+                                    .border_1()
+                                    .border_color(rgb(colors.edge))
+                                    .bg(rgb(colors.surface))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .relative()
+                                    .when(
+                                        f32::from(window.viewport_size().width) - width > 400.,
+                                        |bar| {
+                                            bar.child(
+                                                div()
+                                                    .absolute()
+                                                    .left(px(space::LG))
+                                                    .child(self.ended()),
+                                            )
+                                        },
+                                    )
+                                    .child(
+                                        Button::new("resume")
+                                            .primary()
+                                            .label(label)
+                                            .child(
+                                                div()
+                                                    .text_size(px(type_size::LABEL))
+                                                    .child("Enter"),
+                                            )
+                                            .disabled(self.pending)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.start(
+                                                    Command::Manage(Action::Resume(id), false),
+                                                    cx,
+                                                )
+                                            })),
+                                    ),
+                            )
+                        }),
+                )
+            })
+            .when(!self.hidden, |root| self.resizable(root, width, cx))
+            .when_some(self.sidebar.undo_remove, |root, id| {
+                root.child(
+                    div()
+                        .absolute()
+                        .bottom(px(space::XL))
+                        .right(px(space::XL))
+                        .occlude()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::LG))
+                        .pl(px(space::LG))
+                        .pr(px(space::SM))
+                        .py(px(space::SM))
+                        .bg(rgb(colors.surface))
+                        .border_1()
+                        .border_color(rgb(colors.edge))
+                        .rounded(px(radius::ROW))
+                        .shadow_md()
+                        .child("Session removed")
+                        .child(
+                            Button::new("undo-remove")
+                                .label("Undo")
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.pane_focus(cx).focus(w, cx);
+                                    let _ = this.commands.send(Command::Undo(id));
+                                    cx.notify();
+                                })),
                         ),
                 )
             })
             .when_some(
                 self.quick.as_ref().or(self.leaving_quick.as_ref()),
-                |el, q| el.child(self.quick_layer(q, quick.progress, cx)),
-            )
+                |el, q| {
+                    el.child(self.quick_layer(
+                        q,
+                        f32::from(window.viewport_size().height),
+                        quick.progress,
+                        cx,
+                    ))
+                },
+            ),
+        )
     }
 }

@@ -1,0 +1,815 @@
+mod usage;
+
+use super::{
+    Desktop, Kind, WIDTH,
+    dropdown::dropdown,
+    settings_controls::{action, heading, picker, row, toggle},
+    view::{Colors, Keyboard, line},
+};
+use crate::tokens::{radius, space, type_size};
+use gpui_kit::{
+    base::A11yDisabledExt,
+    component::{WindowExt, menu::PopupMenuItem},
+    prelude::FluentBuilder,
+    *,
+};
+use gsp_core::{ColorMode, Settings, Theme};
+
+pub(super) fn system_light(window: &Window) -> bool {
+    matches!(
+        window.appearance(),
+        WindowAppearance::Light | WindowAppearance::VibrantLight
+    )
+}
+
+pub(super) fn set_theme(theme: Theme, cx: &mut App) {
+    component::Theme::change(
+        if theme.light() {
+            component::ThemeMode::Light
+        } else {
+            component::ThemeMode::Dark
+        },
+        None,
+        cx,
+    );
+    let colors = Colors::for_theme(theme);
+    component::Theme::update(cx, |ui| {
+        ui.font_family = crate::tokens::FONT.into();
+        ui.foreground = rgb(colors.ink).into();
+        ui.muted_foreground = rgb(colors.muted).into();
+        ui.background = rgb(colors.pane).into();
+        ui.popover = rgb(colors.surface).into();
+        ui.popover_foreground = ui.foreground;
+        ui.accent = rgb(colors.menu_highlight).into();
+        ui.radius = px(radius::POPOVER);
+        ui.accent_foreground = ui.foreground;
+        ui.primary = ui.foreground;
+        ui.primary_foreground = ui.background;
+        ui.ring = rgb(colors.done).into();
+        ui.border = rgb(colors.selected).into();
+        ui.danger = rgb(colors.danger).into();
+        ui.input = ui.border;
+        ui.caret = ui.foreground;
+        ui.muted = ui.accent;
+        ui.button = ui.popover;
+        ui.button_foreground = ui.foreground;
+        ui.button_hover = ui.accent;
+        ui.button_active = ui.accent;
+        ui.button_secondary = ui.accent;
+        ui.button_secondary_foreground = ui.foreground;
+        ui.button_secondary_hover = ui.popover;
+        ui.button_secondary_active = ui.popover;
+        ui.button_primary = ui.primary;
+        ui.button_primary_foreground = ui.primary_foreground;
+        ui.button_primary_hover = rgb(colors.secondary).into();
+        ui.button_primary_active = ui.button_primary_hover;
+
+        ui.list_active = ui.accent;
+        ui.list_hover = ui.accent;
+    });
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    General,
+    Appearance,
+    Usage,
+    Updates,
+}
+
+impl Section {
+    fn title(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::Usage => "Usage",
+            Self::Updates => "Updates",
+        }
+    }
+}
+
+pub(super) struct Page {
+    section: Section,
+    usage: Option<usage::Dashboard>,
+    scroll: ScrollHandle,
+    back: FocusHandle,
+    return_to_sidebar: bool,
+}
+
+fn preview(theme: Theme) -> Div {
+    let colors = Colors::for_theme(theme);
+    let line = |width, color| {
+        div()
+            .w(relative(width))
+            .h(px(space::INSET))
+            .rounded_full()
+            .bg(color)
+    };
+    let muted = rgb(colors.muted).opacity(0.47);
+    div()
+        .flex_1()
+        .flex()
+        .bg(rgb(colors.pane))
+        .child(div().w(relative(0.32)).bg(rgb(colors.side)))
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .px(px(space::COMPACT))
+                .gap(px(space::COMPACT))
+                .child(line(0.8, rgb(colors.done)))
+                .child(line(1., muted))
+                .child(line(0.6, muted))
+                .child(line(0.75, rgb(colors.ready))),
+        )
+}
+
+fn group(colors: Colors) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(rgba(colors.hover))
+        .border_1()
+        .border_color(rgb(colors.selected))
+        .p(px(space::HAIRLINE))
+}
+
+pub(super) fn nav_width(window: &Window) -> f32 {
+    if window.viewport_size().width >= px(800.) {
+        WIDTH
+    } else if cfg!(target_os = "macos") {
+        208.
+    } else {
+        168.
+    }
+}
+
+impl Desktop {
+    pub(super) fn refresh_theme(&mut self, old: Theme, cx: &mut Context<Self>) {
+        let theme = self.settings.active_theme(self.system_light);
+        if old == theme {
+            return;
+        }
+        base::apply_system_reduce_motion(cx);
+        self.theme_fade =
+            (!cx.reduce_motion()).then(|| (old.palette().pane, std::time::Instant::now()));
+        set_theme(theme, cx);
+        if let Some(pane) = &self.pane {
+            let _ = pane.read(cx).tx.send(crate::shell::Input::Theme(theme));
+        }
+        cx.notify();
+    }
+
+    fn change(&mut self, edit: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        let mut next = self.settings.clone();
+        edit(&mut next);
+        self.save_error = self.preferences.set_settings(&next).is_err();
+        if !self.save_error {
+            let old = self.settings.active_theme(self.system_light);
+            if let Some(pane) = &self.pane {
+                pane.update(cx, |pane, cx| {
+                    pane.apply_settings(&self.settings, &next, cx)
+                });
+            }
+            self.settings = next;
+            self.refresh_theme(old, cx);
+        }
+        cx.notify();
+        cx.refresh_windows();
+    }
+
+    pub(super) fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.close_all_dialogs(cx);
+        let count = match self.preferences.request_quit() {
+            Ok(0) => return cx.quit(),
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("Quit failed: {e}");
+                self.error = Some("Could not quit Graspace. Try again.".into());
+                cx.notify();
+                return;
+            }
+        };
+        let noun = if count == 1 { "task" } else { "tasks" };
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let view = view.clone();
+            dialog
+                .bg(component::Theme::global(cx).popover)
+                .rounded(px(radius::DIALOG))
+                .confirm()
+                .entrance(component::dialog::DialogEntrance::FadeSlide)
+                .centered()
+                .width(px(402.))
+                .close_button(false)
+                .title("Quit Graspace?")
+                .child(format!("{count} running {noun} will stop."))
+                .ok_variant(component::button::ButtonVariant::Secondary)
+                .ok_text("Quit All")
+                .on_ok(move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| match this.preferences.quit_all() {
+                        Ok(()) => cx.quit(),
+                        Err(e) => {
+                            eprintln!("Quit failed: {e}");
+                            this.error = Some("Could not quit Graspace. Try again.".into());
+                            cx.notify();
+                        }
+                    });
+                    true
+                })
+        });
+    }
+
+    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let back = cx.focus_handle().tab_index(0).tab_stop(true);
+        back.focus(window, cx);
+        self.settings_page = Some(Page {
+            usage: None,
+            section: if self.ready_version().is_some() {
+                Section::Updates
+            } else {
+                Section::General
+            },
+            scroll: ScrollHandle::new(),
+            back,
+            return_to_sidebar: window.last_input_was_keyboard(),
+        });
+        self.update_viewing(window);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.settings_page.take() {
+            if page.return_to_sidebar {
+                self.settings_focus.focus(window, cx);
+            } else {
+                self.pane_focus(cx).focus(window, cx);
+            }
+            self.update_viewing(window);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn render_settings(
+        &self,
+        root: Div,
+        page: &Page,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let colors = self.colors();
+        let compact = window.viewport_size().width < px(800.);
+        let mut nav = div()
+            .w(px(nav_width(window)))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(rgb(colors.side))
+            .border_r_1()
+            .border_color(rgb(colors.edge))
+            .px(px(space::SM))
+            .pt(px(space::NAV_TOP))
+            .child(
+                line("arrow-left", "Back to app", colors.secondary)
+                    .id("back-to-app")
+                    .track_focus(&page.back)
+                    .keyboard(colors)
+                    .text_color(rgb(colors.secondary))
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(rgba(colors.hover)))
+                    .mb(px(space::LG))
+                    .on_click(cx.listener(|this, _, w, cx| this.close_settings(w, cx))),
+            );
+        for (section, id, icon) in [
+            (Section::General, "general", "sliders-horizontal"),
+            (Section::Appearance, "appearance", "palette"),
+            (Section::Usage, "usage", "chart-column"),
+            (Section::Updates, "updates", "refresh-cw"),
+        ] {
+            let title = section.title();
+            let selected = page.section == section;
+            let color = if selected {
+                colors.ink
+            } else {
+                colors.secondary
+            };
+            nav = nav.child(
+                line(icon, title, color)
+                    .id(id)
+                    .keyboard(colors)
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(title)
+                    .when(
+                        section == Section::Updates && self.ready_version().is_some(),
+                        |el| {
+                            el.aria_label("Updates, update ready")
+                                .child(self.update_dot())
+                        },
+                    )
+                    .text_color(rgb(color))
+                    .cursor_pointer()
+                    .when(selected, |el| {
+                        el.bg(rgb(colors.selected)).font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!selected, |el| {
+                        el.hover(move |el| el.bg(rgba(colors.hover)))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.settings_page {
+                            if page.section != section {
+                                page.usage = (section == Section::Usage)
+                                    .then(|| usage::Dashboard::start(this.preferences.clone(), cx));
+                                page.section = section;
+                                page.scroll.set_offset(Default::default());
+                            }
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        let (subtitle, rows) = match page.section {
+            Section::General => (
+                "Choose how sessions start and when to get notified",
+                self.general(cx),
+            ),
+            Section::Appearance => (
+                "Choose the colors and fonts you see in the app",
+                self.appearance(cx),
+            ),
+            Section::Usage => (
+                "All pi conversations on this computer, including those started outside Graspace",
+                page.usage.as_ref().unwrap().render(self, window, cx),
+            ),
+            Section::Updates => (
+                "Check for new versions and choose how to get them",
+                self.updates(cx),
+            ),
+        };
+        let scroll = page
+            .usage
+            .as_ref()
+            .map_or(&page.scroll, |usage| &usage.scroll);
+        let content = div()
+            .id(if page.section == Section::Usage {
+                "usage-content"
+            } else {
+                "settings-content"
+            })
+            .track_scroll(scroll)
+            .flex_1()
+            .min_w_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .px(px(if compact {
+                space::COMPACT_PAGE
+            } else {
+                space::PAGE_X
+            }))
+            .py(px(if compact || window.viewport_size().height < px(800.) {
+                space::XL
+            } else {
+                space::PAGE_Y
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(756.))
+                    .flex_none()
+                    .child(
+                        div()
+                            .text_size(px(type_size::TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .mb(px(space::XS))
+                            .child(page.section.title()),
+                    )
+                    .child(div().text_color(rgb(colors.secondary)).child(subtitle))
+                    .child(rows)
+                    .when(self.save_error, |el| {
+                        el.child(
+                            div()
+                                .mt(px(space::LG))
+                                .child("Could not save settings. Try again."),
+                        )
+                    })
+                    .when_some(self.error.clone(), |el, message| {
+                        el.child(div().mt(px(space::LG)).child(message))
+                    }),
+            );
+        root.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.modifiers != Modifiers::default() {
+                return;
+            }
+            if let Some(page) = this.settings_page.as_ref().and_then(|p| p.usage.as_ref())
+                && matches!(event.keystroke.key.as_str(), "pageup" | "pagedown")
+            {
+                let step = window.viewport_size().height * 0.75;
+                let mut offset = page.scroll.offset();
+                offset.y += if event.keystroke.key == "pageup" {
+                    step
+                } else {
+                    -step
+                };
+                page.scroll.set_offset(offset);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            if event.keystroke.key == "escape" {
+                this.close_settings(window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .child(nav)
+        .child(super::view::focus_scroll(
+            "settings-scroll",
+            scroll,
+            content,
+        ))
+    }
+
+    fn choice(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        active: bool,
+        change: impl Fn(&mut Settings) + 'static,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let colors = self.colors();
+        div()
+            .id(id)
+            .keyboard(colors)
+            .test_support()
+            .cursor_pointer()
+            .px(px(space::CHOICE_X))
+            .h(px(26.))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .role(Role::Button)
+            .aria_label(label)
+            .when(active, |el| el.bg(rgb(colors.selected)))
+            .hover(move |el| el.bg(rgb(colors.selected)))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.change(&change, cx)))
+            .a11y_disabled(false)
+    }
+
+    fn general(&self, cx: &Context<Self>) -> Div {
+        let colors = self.colors();
+        let path = super::workspace_label(&self.sidebar.workspace(gsp_core::PLAYGROUND).directory);
+        let buttons = group(colors)
+            .when(self.has_agent, |group| {
+                group.child(self.choice(
+                    "prefer-agent",
+                    gsp_agents::DEFAULT.name(),
+                    self.new_button() == Kind::Agent,
+                    |s| s.new_button = Kind::Agent,
+                    cx,
+                ))
+            })
+            .child(self.choice(
+                "prefer-terminal",
+                "Terminal",
+                self.new_button() == Kind::Terminal,
+                |s| s.new_button = Kind::Terminal,
+                cx,
+            ));
+        let notifications = div().id("notifications").test_support().child(
+            toggle(colors, "notify", "Notifications")
+                .checked(self.settings.notifications)
+                .on_click(cx.listener(|this, enabled: &bool, _, cx| {
+                    this.change(|s| s.notifications = *enabled, cx)
+                })),
+        );
+        div()
+            .child(heading(colors, "Sessions"))
+            .child(row(
+                colors,
+                "New session",
+                "What the + button opens",
+                buttons,
+            ))
+            .child(row(
+                colors,
+                "Shell",
+                "The program to run in new terminals",
+                self.shell_picker(cx),
+            ))
+            .child(row(
+                colors,
+                "Playground folder",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::TIGHT))
+                    .child("Only new Playground sessions start here")
+                    .child(
+                        div()
+                            .id("playground-path")
+                            .truncate()
+                            .child(path.clone())
+                            .tooltip(move |w, cx| {
+                                component::tooltip::Tooltip::new(path.clone()).build(w, cx)
+                            }),
+                    ),
+                div().id("change-playground").test_support().child(
+                    action("choose-folder", "Change folder…").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.choose_folder(
+                                |path| {
+                                    super::Command::Organize(
+                                        gsp_core::Organize::SetPlaygroundDirectory(path),
+                                    )
+                                },
+                                cx,
+                            );
+                        },
+                    )),
+                ),
+            ))
+            .child(heading(colors, "Application"))
+            .child(row(
+                colors,
+                "Notifications",
+                "When a session finishes or needs you",
+                notifications,
+            ))
+            .child(row(
+                colors,
+                "Quit Graspace",
+                "Stop all running sessions and close the app",
+                div().id("quit").test_support().child(
+                    action("quit-all", "Quit All")
+                        .on_click(cx.listener(|this, _, window, cx| this.quit(window, cx))),
+                ),
+            ))
+    }
+
+    fn shell_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity();
+        let label = |path: &Option<std::path::PathBuf>| {
+            path.as_ref()
+                .and_then(|p| p.file_name())
+                .map_or_else(|| "Default".into(), |p| p.to_string_lossy().into_owned())
+        };
+        dropdown(
+            "shell-menu",
+            picker(self.colors(), "shell", label(&self.settings.shell), None),
+            move |mut menu, _, cx| {
+                let this = view.read(cx);
+                for path in std::iter::once(None).chain(this.shells.iter().cloned().map(Some)) {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label(&path))
+                            .checked(path == this.settings.shell)
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.change(|s| s.shell = path.clone(), cx)
+                                })
+                            }),
+                    );
+                }
+                let view = view.clone();
+                menu.scrollable(true).separator().item(
+                    PopupMenuItem::new("Custom path...").on_click(move |_, _, cx| {
+                        let paths = cx.prompt_for_paths(PathPromptOptions {
+                            files: true,
+                            directories: false,
+                            multiple: false,
+                            prompt: None,
+                        });
+                        let view = view.clone();
+                        cx.spawn(async move |cx| {
+                            if let Ok(Ok(Some(mut paths))) = paths.await
+                                && let Some(path) = paths.pop()
+                            {
+                                view.update(cx, |this, cx| {
+                                    this.change(|s| s.shell = Some(path), cx)
+                                });
+                            }
+                        })
+                        .detach();
+                    }),
+                )
+            },
+        )
+    }
+
+    fn theme_picker(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity();
+        let (id, menu_id) = if theme.light() {
+            ("light-palette", "light-menu")
+        } else {
+            ("dark-palette", "dark-menu")
+        };
+        dropdown(
+            menu_id,
+            picker(self.colors(), id, theme.name().into(), Some(theme)),
+            move |mut menu, _, _| {
+                for item in Theme::ALL
+                    .into_iter()
+                    .filter(|t| t.light() == theme.light())
+                {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(item.name())
+                            .checked(item == theme)
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.change(
+                                        |s| {
+                                            if item.light() {
+                                                s.light_theme = item
+                                            } else {
+                                                s.dark_theme = item
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                })
+                            }),
+                    );
+                }
+                menu.scrollable(true)
+            },
+        )
+    }
+
+    fn appearance(&self, cx: &Context<Self>) -> Div {
+        let colors = self.colors();
+        let mut mode = div().flex().flex_wrap().gap(px(space::ACTION_GAP));
+        for (id, label, value) in [
+            ("theme-system", "System", ColorMode::System),
+            ("theme-light", "Light", ColorMode::Light),
+            ("theme-dark", "Dark", ColorMode::Dark),
+        ] {
+            let active = self.settings.color_mode == value;
+            let thumb = div()
+                .flex()
+                .w(px(88.))
+                .h(px(60.))
+                .overflow_hidden()
+                .rounded(px(radius::ROW))
+                .border_1()
+                .border_color(rgb(colors.edge))
+                .when(value != ColorMode::Dark, |el| {
+                    el.child(preview(self.settings.light_theme))
+                })
+                .when(value != ColorMode::Light, |el| {
+                    el.child(preview(self.settings.dark_theme))
+                });
+            mode =
+                mode.child(
+                    div()
+                        .id(id)
+                        .keyboard(colors)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .cursor_pointer()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(space::XS))
+                        .text_size(px(type_size::LABEL))
+                        .text_color(rgb(if active { colors.ink } else { colors.muted }))
+                        .hover(move |el| el.text_color(rgb(colors.ink)))
+                        .child(
+                            div()
+                                .p(px(space::TIGHT))
+                                .border_2()
+                                .border_color(rgb(if active { colors.done } else { colors.pane }))
+                                .rounded(px(radius::POPOVER))
+                                .child(thumb),
+                        )
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change(|s| s.color_mode = value, cx)
+                        }))
+                        .a11y_disabled(false),
+                );
+        }
+        let step = |id: &'static str, symbol, label: &'static str, delta: i8| {
+            use component::{
+                Disableable,
+                button::{Button, ButtonVariants},
+            };
+            let current = self.settings.font_size;
+            let next = current.saturating_add_signed(delta).clamp(8, 32);
+            Button::new(id)
+                .ghost()
+                .size(px(26.))
+                .rounded_full()
+                .icon(component::Icon::default().path(format!("icons/{symbol}.svg")))
+                .accessibility_label(label)
+                .disabled(next == current)
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.change(|s| s.font_size = next, cx)),
+                )
+        };
+        let size = group(colors)
+            .child(step("smaller", "minus", "Decrease font size", -1))
+            .child(
+                div()
+                    .w(px(35.))
+                    .text_center()
+                    .child(self.settings.font_size.to_string()),
+            )
+            .child(step("larger", "plus", "Increase font size", 1));
+        div()
+            .child(heading(colors, "Theme"))
+            .child(row(
+                colors,
+                "Color mode",
+                "Use light or dark colors, or follow your system",
+                mode,
+            ))
+            .child(row(
+                colors,
+                "Dark theme",
+                "Used when the app is dark",
+                self.theme_picker(self.settings.dark_theme, cx),
+            ))
+            .child(row(
+                colors,
+                "Light theme",
+                "Used when the app is light",
+                self.theme_picker(self.settings.light_theme, cx),
+            ))
+            .child(heading(colors, "Terminal"))
+            .child(row(
+                colors,
+                "Font",
+                "Icons missing from a font come from the included Nerd Font",
+                self.font_picker(cx),
+            ))
+            .child(row(colors, "Font size", "Text size inside sessions", size))
+            .child(self.font_sample())
+    }
+
+    fn font_sample(&self) -> Div {
+        let palette = self.settings.active_theme(self.system_light).palette();
+        let word = |label: &'static str, index: usize| {
+            div().text_color(rgb(palette.ansi[index])).child(label)
+        };
+        div()
+            .mt(px(space::LG))
+            .p(px(space::LG))
+            .rounded(px(radius::ROW))
+            .border_1()
+            .border_color(rgb(self.colors().edge))
+            .font_family(self.settings.font.clone())
+            .text_size(px(self.settings.font_size as f32))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(space::SM))
+                    .child(word("~/graspace", 4))
+                    .child(word("main", 5)),
+            )
+            .child("cargo test")
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(space::SM))
+                    .child(word("error", 1))
+                    .child(word("warning", 3))
+                    .child(word("ok", 2))
+                    .child(word("info", 6))
+                    .child(word("debug", 4))
+                    .child(word("trace", 5)),
+            )
+    }
+
+    fn font_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity();
+        dropdown(
+            "font-menu",
+            picker(self.colors(), "font", self.settings.font.clone(), None),
+            move |mut menu, window, cx| {
+                for name in crate::fonts::families(window, cx) {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(view.read(cx).settings.font == name)
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.change(|s| s.font = name.clone(), cx)
+                                })
+                            }),
+                    );
+                }
+                menu.scrollable(true)
+            },
+        )
+    }
+}

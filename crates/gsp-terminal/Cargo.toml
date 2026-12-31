@@ -8,4 +8,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+gsp-core = { path = "../gsp-core" }
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "d02969b987f5bb413bff1a08e42c5ad70af4acf8", features = ["vendored", "png"] }

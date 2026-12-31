@@ -39,6 +39,8 @@ pub fn supervise() -> io::Result<()> {
     let mut tests = hidden()?
         .arg("tests")
         .env("GSP_TEST_ROOT", root.path())
+        .env("PI_CODING_AGENT_DIR", root.path().join("pi"))
+        .env_remove("PI_CODING_AGENT_SESSION_DIR")
         .stdin(Stdio::null())
         .spawn()?;
     let interrupted = std::thread::spawn(|| io::copy(&mut io::stdin(), &mut io::sink()));

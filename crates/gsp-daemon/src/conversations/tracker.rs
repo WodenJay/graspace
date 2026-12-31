@@ -226,6 +226,7 @@ mod tests {
             for (id, terminal, agent) in [(1, "a", Some(Agent::default())), (2, "b", None)] {
                 records.launched(Session {
                     id,
+                    workspace_id: 0,
                     workspace: "/w".into(),
                     terminal: terminal.into(),
                     agent,
@@ -244,10 +245,14 @@ mod tests {
 
         fn set(&mut self, terminal: &str, at_root: Option<bool>, status: &str, turn: u64) {
             let state = LiveTerminal {
+                size: (80, 24),
                 command: None,
                 at_root,
                 foreground_pid: Some(PID),
                 status: Some(status.into()),
+                since_ms: None,
+                kind: None,
+                message: None,
                 turn,
             };
             self.live.insert(terminal.into(), state);
@@ -332,13 +337,10 @@ mod tests {
     }
 
     #[test]
-    fn a_new_conversation_inherits_only_the_project() {
+    fn a_new_conversation_inherits_only_the_workspace() {
         let mut f = Fixture::new();
         f.check("a", conversation("x"));
         f.records.organize(Rename(1, "Mine".into())).unwrap();
-        f.records
-            .organize(CreateProject("Work".into(), Some(1)))
-            .unwrap();
         f.check("a", clear());
         assert_eq!(f.ids(), [1, 2], "wait in case the agent is exiting");
         f.now += Duration::from_secs(1);
@@ -347,7 +349,7 @@ mod tests {
         assert_eq!(f.records.at("a").unwrap().id, 3);
         assert_eq!(f.records.label(1).name.as_deref(), Some("Mine"));
         assert_eq!(f.records.label(3).name, None);
-        assert_eq!(f.records.label(3).project.as_deref(), Some("Work"));
+        assert_eq!(f.records.get(3).unwrap().workspace_id, 0);
     }
 
     #[test]
@@ -399,7 +401,11 @@ mod tests {
         assert_eq!(f.ids(), [1]);
         let sidebar = f.records.sidebar(Vec::new());
         assert_eq!(sidebar.selected, Some(1), "selection follows the terminal");
-        assert_eq!(f.records.next_id(), 2);
+        assert_eq!(
+            f.records.next_id(),
+            3,
+            "a stale command must not target a new session"
+        );
         assert_eq!(f.records.label(2), Default::default());
         assert_eq!(f.records.updated(2), 0);
         assert!(!f.records.unread(2));

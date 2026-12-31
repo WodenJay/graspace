@@ -18,6 +18,7 @@ pub use tracker::View;
 
 struct Observer {
     viewer: Viewer,
+    recent: u32,
     parser: Parser,
     inbox: Inbox,
     messages: Messages,
@@ -45,9 +46,22 @@ impl Observers {
             .map_or(Status::None, |observer| observer.tracker.status())
     }
 
+    pub fn detail(
+        &self,
+        session: &Session,
+        status: Status,
+        message: Option<&str>,
+    ) -> Option<String> {
+        self.terminals
+            .get(&session.terminal)?
+            .messages
+            .detail(status, message)
+    }
+
     pub fn attach(&mut self, backend: &Backend, terminal: &str) -> io::Result<()> {
         let observer = Observer {
             viewer: backend.observe(terminal)?,
+            recent: 0,
             parser: Parser::default(),
             inbox: Default::default(),
             messages: Default::default(),
@@ -63,6 +77,7 @@ impl Observers {
         &mut self,
         backend: &Backend,
         records: &mut Store,
+        output: &crate::output::Output,
     ) -> io::Result<Vec<Notification>> {
         let now = Instant::now();
         let check = self.check_at.is_none_or(|at| at <= now);
@@ -77,7 +92,7 @@ impl Observers {
                 closed.push(terminal.clone());
                 continue;
             };
-            let (events, open) = observer.poll(row);
+            let (events, open) = observer.poll(row, output);
             if !open {
                 closed.push(terminal.clone());
             }
@@ -121,11 +136,21 @@ impl Observers {
 
 impl Observer {
     /// Also tells whether the terminal can still report more.
-    fn poll(&mut self, row: &Session) -> (Vec<Report>, bool) {
+    fn poll(&mut self, row: &Session, output: &crate::output::Output) -> (Vec<Report>, bool) {
         let mut reports = Vec::new();
         for _ in 0..64 {
             match self.viewer.poll() {
                 Ok(Some(Output::Bytes(data))) => {
+                    // ED 3 erases saved lines, unlike ED 2 used by redraws.
+                    // The sequence may straddle two observer frames.
+                    if row.agent.is_none() {
+                        for &byte in &data {
+                            self.recent = (self.recent << 8) | u32::from(byte);
+                            if self.recent == u32::from_be_bytes(*b"\x1b[3J") {
+                                output.clear_scrollback(row.id);
+                            }
+                        }
+                    }
                     self.parser
                         .feed(&data, &row.workspace, |report| reports.push(report))
                 }
@@ -230,6 +255,7 @@ mod tests {
     fn waits_briefly_for_herdr_core_to_confirm_a_report_once() {
         let row = Session {
             id: 1,
+            workspace_id: 0,
             workspace: "/w".into(),
             terminal: "a".into(),
             agent: None,

@@ -1,5 +1,7 @@
-use super::{Command, Desktop, view::*};
+use super::{Action, Command, Desktop, ListTarget, view::*};
+use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
+    base::A11yDisabledExt,
     component::{
         Icon, WindowExt,
         button::Button,
@@ -16,7 +18,7 @@ pub(super) struct Page {
     scroll: ScrollHandle,
     archived: bool,
     sort: Sort,
-    project: Option<String>,
+    pub(super) workspace: Option<u64>,
 }
 
 pub(super) struct Quick {
@@ -46,46 +48,80 @@ fn subtitle(row: &SessionRow) -> String {
 }
 
 impl Desktop {
-    pub(super) fn archive(&mut self, id: u64, confirmed: bool) {
+    pub(super) fn manage(&mut self, action: Action) {
         self.error = None;
-        let _ = self.commands.send(Command::Archive(id, confirmed));
+        let _ = self.commands.send(Command::Manage(action, false));
     }
 
-    pub(super) fn confirm_action(
-        &self,
-        id: u64,
-        resume: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(row) = self.sidebar.rows.iter().find(|r| r.session.id == id) else {
-            return;
-        };
-        let (title, text, action) = if resume {
-            (
-                "Resume with default settings?",
+    pub(super) fn confirm_action(&self, pending: Action, w: &mut Window, cx: &mut Context<Self>) {
+        let (title, text, action) = match pending {
+            Action::Archive(ListTarget::Workspace(id)) => (
+                "Archive this workspace?",
                 format!(
-                    "“{}” used custom options. Resuming without them may give the agent access to more tools.",
-                    row.title()
-                ),
-                "Resume with defaults",
-            )
-        } else {
-            (
-                "Archive this session?",
-                format!(
-                    "“{}” is still running. Archiving stops it. You can restore it from Sessions.",
-                    row.title()
+                    "All running sessions in “{}” will stop. Restore a session from Sessions to bring the workspace back.",
+                    self.sidebar.workspace(id).name
                 ),
                 "Stop and archive",
-            )
+            ),
+            Action::Remove(ListTarget::Workspace(id)) => (
+                "Remove this workspace?",
+                format!(
+                    "This stops any running sessions in “{}” and removes all sessions, including archived ones, and their saved output. Your files and pi conversations stay on disk.",
+                    self.sidebar.workspace(id).name
+                ),
+                "Remove workspace",
+            ),
+            Action::Resume(id)
+            | Action::Archive(ListTarget::Session(id))
+            | Action::Remove(ListTarget::Session(id)) => {
+                let Some(row) = self
+                    .sidebar
+                    .rows
+                    .iter()
+                    .chain(&self.sidebar.archived)
+                    .find(|r| r.session.id == id)
+                else {
+                    return;
+                };
+                let name = row.title();
+                match pending {
+                    Action::Resume(_) => (
+                        "Resume with default settings?",
+                        format!(
+                            "“{name}” used custom options. Resuming without them may give the agent access to more tools."
+                        ),
+                        "Resume with defaults",
+                    ),
+                    Action::Archive(_) => (
+                        "Archive this session?",
+                        format!(
+                            "“{name}” is still running. Archiving stops it. You can restore it from Sessions."
+                        ),
+                        "Stop and archive",
+                    ),
+                    Action::Remove(_) if row.live => (
+                        "Remove this session?",
+                        format!(
+                            "“{name}” will stop and its saved output will be deleted. Your files and pi conversations stay on disk."
+                        ),
+                        "Stop and remove",
+                    ),
+                    Action::Remove(_) => (
+                        "Remove this terminal?",
+                        format!(
+                            "Saved output for “{name}” will be deleted. Your files stay on disk."
+                        ),
+                        "Remove terminal",
+                    ),
+                }
+            }
         };
         let view = cx.weak_entity();
         w.open_alert_dialog(cx, move |dialog, _, cx| {
             let view = view.clone();
             dialog
                 .bg(component::Theme::global(cx).popover)
-                .rounded(px(16.))
+                .rounded(px(radius::DIALOG))
                 .confirm()
                 .entrance(component::dialog::DialogEntrance::FadeSlide)
                 .centered()
@@ -98,10 +134,11 @@ impl Desktop {
                 .ok_text(action)
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| {
-                        if resume {
-                            this.start(Command::Reopen(id, true), cx);
+                        let command = Command::Manage(pending, true);
+                        if matches!(pending, Action::Resume(_)) {
+                            this.start(command, cx);
                         } else {
-                            this.archive(id, true);
+                            let _ = this.commands.send(command);
                         }
                     });
                     true
@@ -136,7 +173,7 @@ impl Desktop {
             scroll: ScrollHandle::new(),
             archived: false,
             sort: Sort::Updated,
-            project: None,
+            workspace: None,
         });
         self.update_viewing(w);
         cx.notify();
@@ -145,14 +182,14 @@ impl Desktop {
     fn open_row(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
         self.leaving_quick = self.quick.take();
         if !self.open(id, w, cx) {
-            self.start(Command::Reopen(id, false), cx);
+            self.start(Command::Restore(id), cx);
         }
     }
 
     pub(super) fn open_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.quick = Some(Quick {
             restore: self.return_focus(w, cx),
-            input: self.search_input("Search sessions, projects and workspaces", w, cx),
+            input: self.search_input("Search sessions and workspaces", w, cx),
             index: 0,
             scroll: Default::default(),
         });
@@ -198,39 +235,47 @@ impl Desktop {
     pub(super) fn quick_layer(
         &self,
         q: &Quick,
+        height: f32,
         opacity: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = self.colors();
+        let top = if height < 600. {
+            space::XL
+        } else {
+            space::SEARCH_TOP
+        };
         let hits = self.sidebar.search(&q.input.read(cx).value());
         let selected = q.index.min(hits.len().saturating_sub(1));
         let mut results = div()
             .id("results")
             .track_scroll(&q.scroll)
             .overflow_y_scroll()
-            .max_h(px(340.));
+            .max_h(px((height
+                - top
+                - space::HEADER
+                - space::PAGE_Y
+                - space::LG)
+                .clamp(34., 340.)));
         if hits.is_empty() {
             results = results.child(
                 div()
-                    .p_3()
+                    .p(px(space::MD))
                     .text_color(rgb(colors.muted))
                     .child("No matches"),
             );
         }
         for (i, row) in hits.into_iter().enumerate() {
             let id = row.session.id;
-            let project = row.label.project.clone().unwrap_or_else(|| {
-                row.session
-                    .workspace
-                    .file_name()
-                    .unwrap_or(row.session.workspace.as_os_str())
-                    .to_string_lossy()
-                    .into_owned()
-            });
+            let workspace = self
+                .sidebar
+                .workspace(row.session.workspace_id)
+                .name
+                .clone();
             let hint = if self.sidebar.archived.iter().any(|r| r.session.id == id) {
-                format!("Archived, {project}")
+                format!("Archived, {workspace}")
             } else {
-                project
+                workspace
             };
             results = results.child(
                 line(symbol(row), row.title().into_owned(), colors.secondary)
@@ -238,12 +283,12 @@ impl Desktop {
                     .cursor_pointer()
                     .when(i == selected, |el| el.bg(rgb(colors.selected)))
                     .hover(move |el| el.bg(rgba(colors.hover)))
-                    .child(div().flex_1())
                     .child(
                         div()
+                            .max_w(relative(0.4))
                             .truncate()
                             .text_color(rgb(colors.muted))
-                            .text_size(px(12.))
+                            .text_size(px(type_size::LABEL))
                             .child(hint),
                     )
                     .on_click(cx.listener(move |this, _, w, cx| this.open_row(id, w, cx))),
@@ -258,21 +303,21 @@ impl Desktop {
             .justify_center()
             .items_start()
             .opacity(opacity)
-            .pt(px(100.))
-            .bg(rgba(0x00000066))
+            .pt(px(top))
+            .bg(rgba(crate::tokens::SCRIM))
             .child(
                 div()
                     .w(px(560.))
                     .h_auto()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .rounded(px(14.))
+                    .gap(px(space::SM))
+                    .rounded(px(radius::POPOVER))
                     .bg(rgb(colors.surface))
                     .border_1()
                     .border_color(rgb(colors.selected))
                     .shadow_lg()
-                    .p_2()
+                    .p(px(space::SM))
                     .on_mouse_down_out(cx.listener(|this, _, w, cx| this.close_quick(w, cx)))
                     .child(Input::new(&q.input).prefix(Icon::default().path("icons/search.svg")))
                     .child(results),
@@ -282,13 +327,13 @@ impl Desktop {
             })
     }
 
-    fn filters(&self, page: &Page, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn filters(&self, page: &Page, compact: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let colors = self.colors();
         let mut tabs = div()
             .flex()
             .flex_none()
-            .rounded(px(9.))
-            .p(px(3.))
+            .rounded(px(radius::ROW))
+            .p(px(space::INSET))
             .bg(rgb(colors.side));
         for (archived, text, id) in [(false, "Active", "active"), (true, "Archived", "archived")] {
             tabs = tabs.child(
@@ -298,9 +343,9 @@ impl Desktop {
                     .keyboard(colors)
                     .test_support()
                     .cursor_pointer()
-                    .px(px(12.))
-                    .py(px(5.))
-                    .rounded(px(7.))
+                    .px(px(space::MD))
+                    .py(px(space::CONTROL_Y))
+                    .rounded(px(radius::CONTROL))
                     .when(page.archived == archived, |el| el.bg(rgb(colors.selected)))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         let page = this.page.as_mut().unwrap();
@@ -350,33 +395,32 @@ impl Desktop {
                 menu
             },
         );
-        let label = |p: Option<&str>| match p {
-            None => "All projects".to_owned(),
-            Some("") => "No project".to_owned(),
-            Some(s) => s.to_owned(),
-        };
-        let current = page.project.clone();
-        let projects = self.sidebar.projects.clone();
+        let current = page.workspace;
+        let mut workspaces = self.sidebar.workspaces.clone();
+        workspaces.extend(self.sidebar.archived_workspaces.iter().cloned());
+        let label = current.map_or_else(
+            || "All workspaces".to_owned(),
+            |id| self.sidebar.workspace(id).name.clone(),
+        );
         let view = cx.weak_entity();
         let filter = super::dropdown::dropdown(
             "filter-menu",
             Button::new("filter")
                 .max_w(px(180.))
-                .label(label(current.as_deref()))
+                .label(label)
                 .icon(Icon::default().path("icons/folder.svg")),
             move |mut menu, _, _| {
-                for project in [None, Some(String::new())]
-                    .into_iter()
-                    .chain(projects.iter().cloned().map(Some))
+                for (workspace, name) in std::iter::once((None, "All workspaces".to_owned()))
+                    .chain(workspaces.iter().map(|w| (Some(w.id), w.name.clone())))
                 {
                     let view = view.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(label(project.as_deref()))
-                            .checked(current == project)
+                        PopupMenuItem::new(name)
+                            .checked(current == workspace)
                             .on_click(move |_, _, cx| {
                                 let _ = view.update(cx, |this, cx| {
                                     if let Some(page) = &mut this.page {
-                                        page.project = project.clone();
+                                        page.workspace = workspace;
                                         cx.notify();
                                     }
                                 });
@@ -386,33 +430,38 @@ impl Desktop {
                 menu.scrollable(true)
             },
         );
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .flex_none()
-            .child(tabs)
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&page.input).prefix(Icon::default().path("icons/search.svg")),
-                ),
-            )
-            .child(sort)
-            .child(filter)
+        let line = || div().flex().items_center().gap(px(space::SM));
+        let search = div()
+            .flex_1()
+            .min_w_0()
+            .child(Input::new(&page.input).prefix(Icon::default().path("icons/search.svg")));
+        let fields = line().child(tabs).child(search);
+        if compact {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::SM))
+                .child(fields)
+                .child(line().justify_between().child(sort).child(filter))
+        } else {
+            fields.child(sort).child(filter)
+        }
     }
 
     pub(super) fn sessions_page(
         &self,
         page: &Page,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = self.colors();
+        let compact = f32::from(window.viewport_size().width) - self.width(window) < 740.;
         let archived = page.archived;
         let rows = self.sidebar.page(
             archived,
             &page.input.read(cx).value(),
             page.sort,
-            page.project.as_deref(),
+            page.workspace,
         );
         let mut list = div()
             .id("page-rows")
@@ -431,22 +480,22 @@ impl Desktop {
             list = list.child(
                 div()
                     .text_color(rgb(colors.muted))
-                    .pt_8()
+                    .pt(px(space::SECTION))
                     .text_center()
                     .child(msg),
             );
         }
-        for group in rows.chunk_by(|a, b| a.label.project == b.label.project) {
-            let name = group[0].label.project.as_deref().unwrap_or("No project");
+        for group in rows.chunk_by(|a, b| a.session.workspace_id == b.session.workspace_id) {
+            let name = &self.sidebar.workspace(group[0].session.workspace_id).name;
             let count = group.len();
             list = list.child(
                 line("folder", name.to_owned(), colors.muted)
-                    .mt_4()
+                    .mt(px(space::LG))
                     .text_color(rgb(colors.secondary))
                     .font_weight(FontWeight::MEDIUM)
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(type_size::LABEL))
                             .text_color(rgb(colors.muted))
                             .child(format!(
                                 "{count} session{}",
@@ -463,10 +512,10 @@ impl Desktop {
                         .cursor_pointer()
                         .flex()
                         .items_center()
-                        .gap_3()
+                        .gap(px(space::MD))
                         .h(px(60.))
-                        .px_3()
-                        .rounded(px(9.))
+                        .px(px(space::MD))
+                        .rounded(px(radius::ROW))
                         .hover(move |el| el.bg(rgba(colors.hover)))
                         .child(icon(symbol(row), colors.secondary))
                         .child(
@@ -482,12 +531,12 @@ impl Desktop {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(12.5))
+                                        .text_size(px(type_size::DETAIL))
                                         .text_color(rgb(colors.muted))
                                         .child(subtitle(row)),
                                 ),
                         )
-                        .children(super::projects::marker(row.status, colors))
+                        .children(super::workspaces::marker(row.status, colors))
                         .child(
                             Button::new(SharedString::from(format!("archive-{id}")))
                                 .label(if archived { "Unarchive" } else { "Archive" })
@@ -498,11 +547,23 @@ impl Desktop {
                                     if archived {
                                         this.organize(Organize::Unarchive(id));
                                     } else {
-                                        this.archive(id, false);
+                                        this.manage(Action::Archive(ListTarget::Session(id)));
                                     }
                                 })),
                         )
-                        .on_click(cx.listener(move |this, _, w, cx| this.open_row(id, w, cx))),
+                        .when(archived, |el| {
+                            el.child(
+                                Button::new(SharedString::from(format!("remove-{id}")))
+                                    .label("Remove")
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        cx.stop_propagation();
+                                        this.pane_focus(cx).focus(w, cx);
+                                        this.manage(Action::Remove(ListTarget::Session(id)));
+                                    })),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, w, cx| this.open_row(id, w, cx)))
+                        .a11y_disabled(false),
                 );
             }
         }
@@ -511,24 +572,36 @@ impl Desktop {
             .min_w_0()
             .flex()
             .flex_col()
-            .px(px(44.))
-            .pt(px(64.))
+            .px(px(if compact { space::MD } else { space::PAGE_X }))
+            .pt(px(if compact {
+                space::SM
+            } else {
+                space::PAGE_Y - space::HEADER
+            }))
             .items_center()
-            .gap_4()
+            .gap(px(space::LG))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .when(self.hidden, |el| el.child(self.toggle_button(colors, cx)))
+                    .gap(px(space::SM))
                     .w_full()
                     .max_w(px(756.))
-                    .text_size(px(24.))
+                    .text_size(px(type_size::TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Sessions"),
             )
-            .child(div().w_full().max_w(px(756.)).child(self.filters(page, cx)))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(756.))
+                    .child(self.filters(page, compact, cx)),
+            )
             .when_some(self.error.clone(), |el, message| el.child(message))
-            .child(list.w_full().max_w(px(756.)))
+            .child(focus_scroll(
+                "browse-scroll",
+                &page.scroll,
+                list.w_full().max_w(px(756.)),
+            ))
     }
 }

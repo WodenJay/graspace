@@ -6,19 +6,26 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-fn directory(workspace: &Path) -> Option<PathBuf> {
+pub fn sessions_dir() -> Option<PathBuf> {
     if let Some(dir) = env::var_os("PI_CODING_AGENT_SESSION_DIR") {
         return Some(dir.into());
     }
     let base = env::var_os("PI_CODING_AGENT_DIR")
         .map(PathBuf::from)
         .or_else(|| Some(env::home_dir()?.join(".pi/agent")))?;
+    Some(base.join("sessions"))
+}
+
+fn directory(workspace: &Path) -> Option<PathBuf> {
+    if let Some(dir) = env::var_os("PI_CODING_AGENT_SESSION_DIR") {
+        return Some(dir.into());
+    }
     let key = workspace
         .to_str()?
         .strip_prefix(['/', '\\'])
         .unwrap_or(workspace.to_str()?)
         .replace(['/', '\\', ':'], "-");
-    Some(base.join("sessions").join(format!("--{key}--")))
+    Some(sessions_dir()?.join(format!("--{key}--")))
 }
 
 // Never open a path supplied by terminal output. Confirm the exact local id
@@ -48,7 +55,11 @@ fn open(workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
 }
 
 pub fn lookup(workspace: &Path, id: &str) -> Option<Option<String>> {
-    let lines = open(workspace, id)?.take(1024 * 1024).lines();
+    Some(lookup_title(open(workspace, id)?))
+}
+
+fn lookup_title(reader: impl BufRead) -> Option<String> {
+    let lines = reader.take(1024 * 1024).lines();
     let mut name = None;
     let mut first = None;
     for line in lines.map_while(Result::ok) {
@@ -56,25 +67,17 @@ pub fn lookup(workspace: &Path, id: &str) -> Option<Option<String>> {
             continue;
         };
         if entry["type"] == "session_info" {
-            name = entry["name"].as_str().and_then(label);
+            name = entry["name"].as_str().and_then(conversation_name);
         }
         let message = &entry["message"];
         if first.is_none() && entry["type"] == "message" && message["role"] == "user" {
-            let content = &message["content"];
-            let text = content.as_str().or_else(|| {
-                content
-                    .as_array()?
-                    .iter()
-                    .find(|part| part["type"] == "text")?["text"]
-                    .as_str()
-            });
-            first = text.and_then(label);
+            first = prompt_title(&message["content"]);
         }
     }
-    Some(name.or(first))
+    name.or(first)
 }
 
-// Skip content entirely, especially embedded screenshots and tool results.
+// Decode content only for assistant messages, never screenshots or tool results.
 #[derive(serde::Deserialize)]
 struct Entry<'a> {
     r#type: &'a str,
@@ -85,12 +88,15 @@ struct Entry<'a> {
 struct Message<'a> {
     role: &'a str,
     timestamp: Option<u64>,
+    #[serde(rename = "toolCallId")]
+    tool_call_id: Option<&'a str>,
 }
 
 // The first user message is persisted *before* the first identity report.
 // Later messages append to that same file, even while no GUI is attached.
 pub struct Messages {
     since: SystemTime,
+    preview: super::preview::Preview,
     current: Option<(String, BufReader<fs::File>)>,
 }
 
@@ -98,12 +104,26 @@ impl Default for Messages {
     fn default() -> Self {
         Self {
             since: SystemTime::now(),
+            preview: Default::default(),
             current: None,
         }
     }
 }
 
 impl Messages {
+    pub fn detail(&self, status: gsp_core::Status, message: Option<&str>) -> Option<String> {
+        if let Some(detail) = self.preview.detail(status) {
+            return Some(detail.to_owned());
+        }
+        let text = super::preview::plain_tail(message?)?;
+        match status {
+            gsp_core::Status::None | gsp_core::Status::Working => {
+                text.lines().next_back().map(str::to_owned)
+            }
+            _ => Some(text),
+        }
+    }
+
     pub fn sent(&mut self, row: &gsp_core::Session) -> bool {
         let Some(id) = row
             .running_agent()
@@ -112,23 +132,28 @@ impl Messages {
         else {
             if self.current.take().is_some() {
                 self.since = SystemTime::now();
+                self.preview = Default::default();
             }
             return false;
         };
         let initial = self.current.as_ref().is_none_or(|(key, _)| key != id);
         if initial {
+            self.current = None;
+            self.preview = Default::default();
             let Some(mut reader) = open(&row.workspace, id) else {
                 return false;
             };
-            // Don't replay the history of a reopened conversation.
+            // Bound the initial read when resuming, then follow only appended records.
+            const TAIL: i64 = 8 * 1024 * 1024;
             if reader
                 .get_ref()
                 .metadata()
-                .and_then(|m| m.modified())
-                .is_ok_and(|mtime| mtime < self.since)
-                && reader.seek(SeekFrom::End(0)).is_err()
+                .is_ok_and(|m| m.len() > TAIL as u64)
             {
-                return false;
+                if reader.seek(SeekFrom::End(-TAIL)).is_err() {
+                    return false;
+                }
+                let _ = reader.skip_until(b'\n');
             }
             self.current = Some((id.clone(), reader));
         }
@@ -160,22 +185,73 @@ impl Messages {
             }
             if let Ok(record) = serde_json::from_slice::<Entry>(&line)
                 && record.r#type == "message"
-                && record.message.role == "user"
-                && (!initial || record.message.timestamp.is_some_and(|t| t as u128 >= since))
             {
-                sent = true;
+                let message = record.message;
+                match message.role {
+                    "user" => {
+                        self.preview = Default::default();
+                        sent |= !initial || message.timestamp.is_some_and(|t| t as u128 >= since);
+                    }
+                    "assistant" => self.preview.assistant(&line),
+                    "toolResult" => {
+                        if let Some(id) = message.tool_call_id {
+                            self.preview.result(id);
+                        }
+                    }
+                    _ => {}
+                }
             }
             line.clear();
         }
         sent
     }
 }
-fn label(text: &str) -> Option<String> {
+
+pub fn prompt_title(content: &Value) -> Option<String> {
+    let text = content
+        .as_str()
+        .or_else(|| {
+            content
+                .as_array()?
+                .iter()
+                .find(|part| part["type"] == "text")?["text"]
+                .as_str()
+        })?
+        .trim();
+    let text = text
+        .strip_prefix("<skill ")
+        .and_then(|s| s.split_once("</skill>"))
+        .map_or(text, |(_, body)| body);
+    conversation_name(text)
+}
+
+pub fn conversation_name(text: &str) -> Option<String> {
     let text: String = text
         .trim()
         .chars()
-        .filter(|c| !c.is_control())
+        .map(|c| if c.is_control() { ' ' } else { c })
         .take(160)
         .collect();
     (!text.is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_uses_the_first_prompt_without_skill_instructions() {
+        let prompt = format!(
+            "<skill name=\"read\">instructions</skill>\nFind\ntests {}",
+            "界".repeat(160)
+        );
+        let first = serde_json::json!({"type":"message","message":{"role":"user","content":[{"type":"text","text":prompt}]}});
+        let next =
+            serde_json::json!({"type":"message","message":{"role":"user","content":"later"}});
+        let lines = format!("{first}\n{next}\n");
+        assert_eq!(
+            lookup_title(lines.as_bytes()),
+            Some(format!("Find tests {}", "界".repeat(149)))
+        );
+    }
 }

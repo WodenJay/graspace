@@ -14,6 +14,8 @@ $failedTag = 'v0.0.0'
 $expected = (Get-Content "$PSScriptRoot/../../crates/gsp-herdr-client/version.txt" -Raw).Trim()
 $root = [IO.Directory]::CreateTempSubdirectory('graspace-').FullName
 $env:GSP_DATA_DIR = "$root/data"
+$env:PI_CODING_AGENT_DIR = "$root/pi"
+Remove-Item Env:PI_CODING_AGENT_SESSION_DIR -ErrorAction SilentlyContinue
 
 function Invoke-Setup($file, $options = '') {
     $p = Start-Process $file -ArgumentList "/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART $options" -NoNewWindow -PassThru -Wait
@@ -114,6 +116,8 @@ function Test-WindowsInstall($app, $options, [string[]]$shortcuts, $name) {
                 Invoke-Setup $setup $options
             }
             & "$PSScriptRoot/check.ps1" $bin
+            $uninstall = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Graspace_is1'
+            if (($uninstall.DisplayIcon -replace ',0$', '').Trim('"') -ne "$bin\gsp-gui.exe") { throw 'Wrong uninstall icon' }
             foreach ($folder in $links.Keys) {
                 $path = $links[$folder]
                 $exists = Test-Path -LiteralPath $path
@@ -185,6 +189,13 @@ try {
             if ($target -ne $expectedTarget -or !(Test-Path $target)) { throw "Broken install link: $link -> $target" }
             $bin = "$releases/$active$subdir"
             & "$PSScriptRoot/check.ps1" "$releases/$active"
+            if ($IsLinux) {
+                $entry = "$env:XDG_DATA_HOME/applications/dev.graspace.desktop"
+                $icon = "$env:XDG_DATA_HOME/icons/hicolor/512x512/apps/dev.graspace.png"
+                $lines = Get-Content -LiteralPath $entry
+                if ($lines -cnotcontains 'Icon=dev.graspace' -or $lines -cnotcontains "Exec=`"$link`"" -or
+                    (Get-Item $icon).ResolvedTarget -ne "$bin/graspace.png") { throw 'Broken desktop launcher' }
+            }
             if ($IsLinux -and (ldd "$bin/gsp-gui" | Select-String 'not found')) { throw 'Missing GUI library' }
             Test-Core "$bin/herdr/herdr-core" ($case.Failed ? '0.1.22' : $expected)
         }
