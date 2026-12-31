@@ -43,6 +43,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             $tag = $env:GITHUB_REF_NAME
+            $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+            $version = ($metadata.packages | Where-Object name -eq 'gsp-core').version
+            if ($tag -cne "v$version") { throw "Tag $tag does not match app version $version" }
             $buildProfile = 'release'
             cargo build --locked --workspace --release
             ./scripts/bundle-herdr.ps1 release
@@ -109,5 +112,9 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+          flags=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then
+            flags=(--prerelease --latest=false)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}" \
             --notes 'Windows: run the installer. macOS and Linux: extract the archive and run ./install.sh inside it. Use the same steps to upgrade. Downloads are unsigned.'

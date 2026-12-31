@@ -8,7 +8,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use gsp_core::{Scheme, Settings, Theme};
+use gsp_core::{Scheme, Settings, Theme, VERSION};
 
 pub fn set_theme(theme: Theme, cx: &mut App) {
     component::Theme::change(
@@ -39,6 +39,7 @@ pub fn set_theme(theme: Theme, cx: &mut App) {
 enum Section {
     General,
     Appearance,
+    Updates,
 }
 
 pub(super) struct Page {
@@ -200,6 +201,7 @@ impl Desktop {
         for (section, id, icon, title) in [
             (Section::General, "general", "sliders-horizontal", "General"),
             (Section::Appearance, "appearance", "palette", "Appearance"),
+            (Section::Updates, "updates", "refresh-cw", "Updates"),
         ] {
             let selected = page.section == section;
             let color = if selected {
@@ -231,6 +233,7 @@ impl Desktop {
         let (title, rows) = match page.section {
             Section::General => ("General", self.general(cx)),
             Section::Appearance => ("Appearance", self.appearance(cx)),
+            Section::Updates => ("Updates", self.updates()),
         };
         let content = div()
             .id("settings-content")
@@ -455,6 +458,22 @@ impl Desktop {
             .child(row(colors, "Color scheme", scheme))
             .child(row(colors, "Font", self.font_picker(cx)))
             .child(row(colors, "Font size", size))
+    }
+
+    fn updates(&self) -> Div {
+        let colors = self.colors();
+        let view = Button::new("release-notes")
+            .label("View")
+            .on_click(|_, _, cx| {
+                if std::env::var_os("GSP_SMOKE").is_none() {
+                    cx.open_url(&format!(
+                        "https://github.com/WodenJay/graspace/releases/tag/v{VERSION}"
+                    ));
+                }
+            });
+        div()
+            .child(row(colors, "Current version", VERSION))
+            .child(row(colors, "What's new", view))
     }
 
     fn font_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

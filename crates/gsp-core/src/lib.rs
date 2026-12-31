@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 pub use settings::{NewButton, Scheme, Settings, Theme};
 use std::path::PathBuf;
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
 pub struct Session {
     pub id: u64,
