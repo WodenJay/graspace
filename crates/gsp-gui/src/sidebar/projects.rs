@@ -95,12 +95,15 @@ impl Desktop {
         let _ = self.commands.send(Command::Organize(change));
     }
 
-    pub(super) fn reveal(&self, index: usize) {
-        if let Some(i) = self
-            .items
+    pub(super) fn current_item(&self) -> Option<usize> {
+        let index = self.sidebar.index()?;
+        self.items
             .iter()
-            .position(|item| matches!(item,Item::Session(row) if *row==index))
-        {
+            .position(|item| matches!(item, Item::Session(row) if *row == index))
+    }
+
+    pub(super) fn reveal_current(&self) {
+        if let Some(i) = self.current_item() {
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
     }
@@ -266,7 +269,7 @@ impl Desktop {
         let row = &self.sidebar.rows[index];
         let id = row.session.id;
         let pinned = row.label.pinned;
-        let selected = self.page.is_none() && Some(index) == self.selected;
+        let selected = self.page.is_none() && Some(index) == self.sidebar.index();
         let base = div()
             .w_full()
             .flex()
@@ -357,8 +360,8 @@ impl Desktop {
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 if e.click_count() == 2 {
                     this.rename(id, w, cx)
-                } else if let Some(i) = this.sidebar.rows.iter().position(|r| r.session.id == id) {
-                    this.select(i, w, cx)
+                } else {
+                    this.open(id, w, cx);
                 }
             }))
             .into_any_element()

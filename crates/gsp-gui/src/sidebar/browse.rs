@@ -144,9 +144,7 @@ impl Desktop {
 
     fn open_row(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
         self.leaving_quick = self.quick.take();
-        if let Some(i) = self.sidebar.rows.iter().position(|r| r.session.id == id) {
-            self.select(i, w, cx);
-        } else {
+        if !self.open(id, w, cx) {
             self.start(Command::Reopen(id, false), cx);
         }
     }

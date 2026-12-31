@@ -2,9 +2,11 @@ mod browse;
 mod dropdown;
 mod menus;
 mod projects;
+mod selection;
 mod settings;
 mod updates;
 mod view;
+use selection::Selection;
 pub use settings::set_theme;
 
 use crate::{pane::Pane, shell::Shell};
@@ -99,7 +101,7 @@ impl Command {
 }
 
 pub struct Desktop {
-    sidebar: Sidebar,
+    sidebar: Selection,
     page: Option<browse::Page>,
     quick: Option<browse::Quick>,
     items: Vec<projects::Item>,
@@ -114,7 +116,6 @@ pub struct Desktop {
     shells: Vec<PathBuf>,
     preferences: Client,
     save_error: bool,
-    selected: Option<usize>,
     socket: PathBuf,
     commands: mpsc::Sender<Command>,
     pub pane: Option<Entity<Pane>>,
@@ -140,6 +141,12 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Self {
         let (commands, rx) = mpsc::channel();
+        let target = client.take_activation().ok().flatten();
+        let requested = match target {
+            Some(Activation::Session(id)) => Some(id),
+            _ => None,
+        };
+        let sidebar = Selection::new(sidebar, requested);
         let mut desktop = Self {
             settings,
             settings_page: None,
@@ -159,7 +166,6 @@ impl Desktop {
             quick: None,
             menu: None,
             rename: None,
-            selected: None,
             pane: None,
             pending: false,
             error: None,
@@ -173,29 +179,8 @@ impl Desktop {
             scroll: Default::default(),
         };
         desktop.show_updates(client.updates().ok(), cx);
-        let target = client.take_activation().ok().flatten();
-        if let Some(index) = desktop
-            .sidebar
-            .rows
-            .iter()
-            .position(|row| {
-                target == Some(Activation::Session(row.session.id))
-                    && !row.session.terminal.is_empty()
-            })
-            .or_else(|| {
-                desktop.sidebar.rows.iter().position(|r| {
-                    Some(r.session.id) == desktop.sidebar.selected && !r.session.terminal.is_empty()
-                })
-            })
-            .or_else(|| {
-                desktop
-                    .sidebar
-                    .rows
-                    .iter()
-                    .position(|row| !row.session.terminal.is_empty())
-            })
-        {
-            desktop.select(index, window, cx);
+        if desktop.sidebar.current().is_some() {
+            desktop.show(window, cx);
         } else {
             desktop.focus.focus(window, cx);
         }
@@ -295,84 +280,52 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if select.is_none() && sidebar == self.sidebar {
+        let browsing = self.page.is_some();
+        let Some(change) = self.sidebar.refresh(sidebar, select, browsing) else {
             return;
+        };
+        self.items = projects::items(&self.sidebar);
+        if change.open {
+            self.show(window, cx);
         }
-        let old = self.selected.map(|i| &self.sidebar.rows[i]);
-        let rows = &sidebar.rows;
-        // Follow the terminal across conversation switches, even if its provisional row vanished.
-        let index = select
-            .and_then(|id| rows.iter().position(|r| r.session.id == id))
-            .or_else(|| {
-                let old = old?;
-                rows.iter()
-                    .position(|r| old.live && r.session.terminal == old.session.terminal)
-            })
-            .or_else(|| {
-                let old = old?;
-                rows.iter().position(|r| r.session.id == old.session.id)
-            })
-            .or_else(|| {
-                old?;
-                if self.page.is_some() {
-                    return None;
-                }
-                rows.iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.live)
-                    .max_by_key(|(_, r)| r.updated)
-                    .map(|(i, _)| i)
-            });
-        let next = index.map(|i| &rows[i]);
-        let switch = select.is_some()
-            || old.zip(next).is_none_or(|(a, b)| {
-                a.session.terminal != b.session.terminal
-                    || a.live != b.live
-                    || a.session.id != b.session.id && !a.live
-            });
-        let changed_id = old
-            .zip(next)
-            .is_some_and(|(a, b)| a.session.id != b.session.id);
-        let moved = self.selected != index || old.map(|r| r.group()) != next.map(|r| r.group());
-        self.items = projects::items(&sidebar);
-        self.sidebar = sidebar;
-        self.selected = index;
-        if let Some(index) = index {
-            if switch
-                && (select.is_some() || self.page.is_none())
-                && (select.is_some() || !self.sidebar.rows[index].session.terminal.is_empty())
-            {
-                self.select(index, window, cx);
-            } else {
-                if moved {
-                    self.reveal(index);
-                }
-                if changed_id {
-                    self.remember_selection(index);
-                }
-                if switch {
-                    self.pane = None;
-                    self.update_viewing(window);
-                }
-            }
-        } else {
+        if change.reveal {
+            self.reveal_current();
+        }
+        if change.remember {
+            self.remember_selection();
+        }
+        if change.close {
             self.pane = None;
+            self.update_viewing(window);
         }
         cx.notify();
     }
 
-    fn remember_selection(&self, index: usize) {
-        let id = self.sidebar.rows[index].session.id;
-        let _ = self.commands.send(Command::Organize(Organize::Select(id)));
+    fn remember_selection(&self) {
+        if let Some(row) = self.sidebar.current() {
+            let change = Organize::Select(row.session.id);
+            let _ = self.commands.send(Command::Organize(change));
+        }
     }
 
-    fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// False if the session is not in the active list.
+    fn open(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let found = self.sidebar.open(id);
+        if found {
+            self.show(window, cx);
+        }
+        found
+    }
+
+    /// Attaches the current session's terminal, or starts one if it is dormant.
+    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page = None;
-        self.selected = Some(index);
-        self.remember_selection(index);
-        self.reveal(index);
+        self.remember_selection();
+        self.reveal_current();
         self.error = None;
-        let row = &self.sidebar.rows[index];
+        let Some(row) = self.sidebar.current() else {
+            return;
+        };
         self.pane = if row.live {
             let shell = Shell {
                 session: row.session.clone(),
@@ -380,18 +333,16 @@ impl Desktop {
             };
             let pane = cx.new(|cx| Pane::new(shell, self.width(), &self.settings, window, cx));
             cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
-                if let Some(index) = this.selected
-                    && this.sidebar.rows[index].status != gsp_core::Status::Blocked
+                if let Some(row) = this.sidebar.current()
+                    && row.status != gsp_core::Status::Blocked
                 {
-                    let _ = this
-                        .commands
-                        .send(Command::Activity(this.sidebar.rows[index].session.id));
+                    let _ = this.commands.send(Command::Activity(row.session.id));
                 }
             })
             .detach();
             Some(pane)
         } else {
-            if row.session.terminal.is_empty() {
+            if row.session.is_dormant() {
                 self.start(Command::Reopen(row.session.id, false), cx);
             }
             None
@@ -406,14 +357,15 @@ impl Desktop {
 
     fn update_viewing(&self, window: &Window) {
         let id = self
-            .selected
+            .sidebar
+            .current()
             .filter(|_| {
                 window.is_window_active()
                     && self.pane.is_some()
                     && self.page.is_none()
                     && self.settings_page.is_none()
             })
-            .map(|index| self.sidebar.rows[index].session.id);
+            .map(|row| row.session.id);
         let _ = self.commands.send(Command::Viewing(id));
     }
 
@@ -445,8 +397,9 @@ impl Desktop {
 
     fn last_workspace(&self) -> &std::path::Path {
         let last = self
-            .selected
-            .map(|i| self.sidebar.rows[i].session.id)
+            .sidebar
+            .current()
+            .map(|row| row.session.id)
             .or(self.sidebar.selected);
         &self
             .sidebar
@@ -461,21 +414,20 @@ impl Desktop {
 
     #[cfg(all(debug_assertions, feature = "ui-smoke"))]
     pub fn dormant_selection(&self) -> Option<(u64, usize)> {
-        let rows = &self.sidebar.rows;
-        let row = &rows[self.selected?];
+        let row = self.sidebar.current()?;
         (!row.live && self.pane.is_none() && !self.pending && self.error.is_none())
-            .then_some((row.session.id, rows.len()))
+            .then_some((row.session.id, self.sidebar.rows.len()))
     }
 
     pub fn ended(&self) -> &'static str {
-        let Some(index) = self.selected else {
+        let Some(row) = self.sidebar.current() else {
             return if self.sidebar.rows.is_empty() {
                 "No active sessions"
             } else {
                 "No session open"
             };
         };
-        if self.sidebar.rows[index].session.agent.is_some() {
+        if row.session.agent.is_some() {
             "Session ended. Press Enter to resume."
         } else {
             "Shell closed. Press Enter to open a new one."
@@ -520,15 +472,10 @@ impl Desktop {
                 "n" if mods.shift => self.new_session(cx),
                 "b" if mods.shift => self.toggle(window, cx),
                 "tab" => {
-                    let count = self.sidebar.rows.len();
-                    if count > 0 && (count > 1 || self.selected.is_none() || self.page.is_some()) {
-                        let step = if mods.shift { count - 1 } else { 1 };
-                        let index = self
-                            .selected
-                            .map_or(if mods.shift { count - 1 } else { 0 }, |i| {
-                                (i + step) % count
-                            });
-                        self.select(index, window, cx);
+                    // Leaving the page returns even to the only session.
+                    let leave_page = self.page.is_some() && self.sidebar.current().is_some();
+                    if self.sidebar.step(mods.shift) || leave_page {
+                        self.show(window, cx);
                     }
                 }
                 _ => return,
@@ -538,12 +485,9 @@ impl Desktop {
             && self.focus.is_focused(window)
             && self.page.is_none()
             && self.pane.is_none()
-            && let Some(index) = self.selected
+            && let Some(row) = self.sidebar.current()
         {
-            self.start(
-                Command::Reopen(self.sidebar.rows[index].session.id, false),
-                cx,
-            );
+            self.start(Command::Reopen(row.session.id, false), cx);
         } else {
             return;
         }

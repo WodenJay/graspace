@@ -36,7 +36,7 @@ impl Sessions {
 
     /// Follows the terminals that kept running without this daemon.
     pub fn resume(&mut self) -> io::Result<()> {
-        if self.records.rows().iter().all(|s| s.terminal.is_empty()) {
+        if self.records.rows().iter().all(Session::is_dormant) {
             return Ok(());
         }
         let live = self.backend.live()?;

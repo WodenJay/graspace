@@ -300,13 +300,8 @@ impl Desktop {
             Kind::Terminal => ("terminal", "New terminal", "new-terminal"),
         };
         let selected = self
-            .selected
+            .current_item()
             .filter(|_| self.page.is_none())
-            .and_then(|index| {
-                self.items.iter().position(
-                    |item| matches!(item, super::projects::Item::Session(row) if *row == index),
-                )
-            })
             .map(|i| base::transition("selection", i as f32, glide(), window, cx));
         let rows = uniform_list(
             "sessions",
@@ -522,7 +517,7 @@ impl Render for Desktop {
         if !quick.should_render() || self.quick.is_some() {
             self.leaving_quick = None;
         }
-        let row = self.selected.map(|index| &self.sidebar.rows[index]);
+        let row = self.sidebar.current();
         let header = div()
             .flex()
             .items_center()
@@ -586,13 +581,11 @@ impl Render for Desktop {
                         .flex_col()
                         .child(header)
                         .when_some(
-                            row.and_then(|r| r.jump_to()).and_then(|id| {
-                                self.sidebar
-                                    .rows
-                                    .iter()
-                                    .position(|r| r.live && r.session.id == id)
+                            row.and_then(|r| r.jump_to()).filter(|id| {
+                                let rows = &self.sidebar.rows;
+                                rows.iter().any(|r| r.live && r.session.id == *id)
                             }),
-                            |el, index| {
+                            |el, id| {
                                 el.child(
                                     div()
                                         .flex()
@@ -602,7 +595,7 @@ impl Render for Desktop {
                                         .child("This conversation is already open.")
                                         .child(Button::new("jump").label("Jump there").on_click(
                                             cx.listener(move |this, _, window, cx| {
-                                                this.select(index, window, cx)
+                                                this.open(id, window, cx);
                                             }),
                                         )),
                                 )

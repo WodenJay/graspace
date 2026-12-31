@@ -53,6 +53,11 @@ pub enum Launch {
 }
 
 impl Session {
+    /// It has no terminal, not even an ended one, so opening it starts one.
+    pub fn is_dormant(&self) -> bool {
+        self.terminal.is_empty()
+    }
+
     /// The agent in control of the terminal. It hands control back to the
     /// shell that started it when it exits.
     pub fn running_agent(&self) -> Option<&Agent> {

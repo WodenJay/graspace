@@ -129,7 +129,7 @@ impl Records {
 
     /// A new herdr-core can reuse the addresses of the terminals it lost.
     pub fn forget_terminals(&mut self) {
-        if self.rows.iter().all(|row| row.terminal.is_empty()) {
+        if self.rows.iter().all(Session::is_dormant) {
             return;
         }
         self.organization.completed.clear();
