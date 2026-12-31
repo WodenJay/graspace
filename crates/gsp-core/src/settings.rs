@@ -10,11 +10,56 @@ pub enum NewButton {
 pub enum Theme {
     Dark,
     Light,
+    CodeDark,
+    CodeLight,
+    OneDark,
+    Dracula,
+    TokyoNight,
+    Catppuccin,
+    Gruvbox,
+    Nord,
+    GithubDark,
+    GithubLight,
+}
+impl Theme {
+    pub const ALL: [Self; 12] = [
+        Self::Dark,
+        Self::Light,
+        Self::CodeDark,
+        Self::CodeLight,
+        Self::OneDark,
+        Self::Dracula,
+        Self::TokyoNight,
+        Self::Catppuccin,
+        Self::Gruvbox,
+        Self::Nord,
+        Self::GithubDark,
+        Self::GithubLight,
+    ];
+    pub fn light(self) -> bool {
+        matches!(self, Self::Light | Self::CodeLight | Self::GithubLight)
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dark => "Graspace Dark",
+            Self::Light => "Graspace Light",
+            Self::CodeDark => "VS Code Dark Modern",
+            Self::CodeLight => "VS Code Light Modern",
+            Self::OneDark => "One Dark",
+            Self::Dracula => "Dracula",
+            Self::TokyoNight => "Tokyo Night",
+            Self::Catppuccin => "Catppuccin",
+            Self::Gruvbox => "Gruvbox",
+            Self::Nord => "Nord",
+            Self::GithubDark => "GitHub Dark",
+            Self::GithubLight => "GitHub Light",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Scheme {
-    FollowTheme,
+pub enum ColorMode {
+    System,
     Dark,
     Light,
 }
@@ -24,20 +69,36 @@ pub struct Settings {
     pub shell: Option<std::path::PathBuf>,
     pub font: String,
     pub font_size: u8,
-    pub scheme: Scheme,
-    pub theme: Theme,
+    pub color_mode: ColorMode,
+    pub dark_theme: Theme,
+    pub light_theme: Theme,
     pub new_button: NewButton,
     pub notifications: bool,
 }
 
 impl Settings {
-    pub fn light_terminal(&self) -> bool {
-        match self.scheme {
-            Scheme::FollowTheme => self.theme == Theme::Light,
-            Scheme::Dark => false,
-            Scheme::Light => true,
+    pub fn active_theme(&self, system_light: bool) -> Theme {
+        match self.color_mode {
+            ColorMode::Light => self.light_theme,
+            ColorMode::System if system_light => self.light_theme,
+            _ => self.dark_theme,
         }
     }
+}
+
+#[test]
+fn system_switches_between_independent_choices() {
+    let mut settings = Settings {
+        dark_theme: Theme::Nord,
+        light_theme: Theme::GithubLight,
+        ..Settings::default()
+    };
+    assert_eq!(settings.active_theme(false), Theme::Nord);
+    assert_eq!(settings.active_theme(true), Theme::GithubLight);
+    settings.color_mode = ColorMode::Light;
+    assert_eq!(settings.active_theme(false), Theme::GithubLight);
+    settings.color_mode = ColorMode::Dark;
+    assert_eq!(settings.active_theme(true), Theme::Nord);
 }
 
 impl Default for Settings {
@@ -46,8 +107,9 @@ impl Default for Settings {
             shell: None,
             font: "JetBrainsMono Nerd Font Mono".into(),
             font_size: 13,
-            scheme: Scheme::FollowTheme,
-            theme: Theme::Dark,
+            color_mode: ColorMode::System,
+            dark_theme: Theme::Dark,
+            light_theme: Theme::Light,
             new_button: NewButton::Agent,
             notifications: true,
         }

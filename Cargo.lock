@@ -3435,6 +3435,7 @@ dependencies = [
 name = "gsp-terminal"
 version = "0.1.0"
 dependencies = [
+ "gsp-core",
  "libghostty-vt",
 ]
 

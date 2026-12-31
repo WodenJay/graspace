@@ -8,7 +8,6 @@ mod settings;
 mod updates;
 mod view;
 use selection::{Change, Selection};
-pub use settings::set_theme;
 
 use crate::{pane::Pane, shell::Shell};
 use gpui_kit::component::WindowExt;
@@ -108,6 +107,8 @@ pub struct Desktop {
     menu: Option<menus::Menu>,
     rename: Option<(u64, Entity<component::input::InputState>)>,
     settings: gsp_core::Settings,
+    system_light: bool,
+    theme_fade: Option<(u32, std::time::Instant)>,
     settings_page: Option<settings::Page>,
     updates: Option<gsp_core::Updates>,
     update_poll: Option<Task<()>>,
@@ -149,8 +150,18 @@ impl Desktop {
             _ => None,
         };
         let sidebar = Selection::new(sidebar, requested);
+        let system_light = settings::system_light(window);
+        settings::set_theme(settings.active_theme(system_light), cx);
+        cx.observe_window_appearance(window, |this, window, cx| {
+            let old = this.settings.active_theme(this.system_light);
+            this.system_light = settings::system_light(window);
+            this.refresh_theme(old, cx);
+        })
+        .detach();
         let mut desktop = Self {
             settings,
+            system_light,
+            theme_fade: None,
             settings_page: None,
             updates: None,
             update_poll: None,
@@ -340,8 +351,16 @@ impl Desktop {
                 session: row.session.clone(),
                 socket: self.socket.clone(),
             };
-            let pane =
-                cx.new(|cx| Pane::new(shell, self.width(window), &self.settings, window, cx));
+            let pane = cx.new(|cx| {
+                Pane::new(
+                    shell,
+                    self.width(window),
+                    &self.settings,
+                    self.settings.active_theme(self.system_light),
+                    window,
+                    cx,
+                )
+            });
             cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
                 if let Some(row) = this.sidebar.current()
                     && row.status != gsp_core::Status::Blocked
