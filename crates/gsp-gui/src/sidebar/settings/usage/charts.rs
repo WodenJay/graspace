@@ -1,6 +1,14 @@
 use super::*;
 use jiff::ToSpan;
 
+fn count_label(n: u64, measure: Measure) -> String {
+    let mut label = measure.label().to_lowercase();
+    if n == 1 {
+        label.pop();
+    }
+    format!("{n} {label}")
+}
+
 fn detail(text: impl Into<SharedString>, c: Colors) -> Div {
     div()
         .text_size(px(type_size::LABEL))
@@ -14,14 +22,7 @@ impl Dashboard {
         let max = r.bars.iter().copied().max().unwrap_or_default().max(1);
         let selected = self.bar.min(count - 1);
         let tick = |i| self.period.tick(r.start, i);
-        let value = |i: usize| {
-            format!(
-                "{}: {} {}",
-                tick(i),
-                r.bars[i],
-                self.measure.label().to_lowercase()
-            )
-        };
+        let value = |i: usize| format!("{}: {}", tick(i), count_label(r.bars[i], self.measure));
         let label = format!("{} by {}", self.measure.label(), self.period.unit());
         let mut plot = div()
             .relative()
@@ -118,9 +119,9 @@ impl Dashboard {
         }
         let chart = div()
             .id("usage-bars")
-            .track_focus(&self.bars)
             .keyboard(c)
             .test_support()
+            .track_focus(&self.bars)
             .role(Role::Button)
             .aria_label(format!(
                 "{label}. {}. Use left and right arrows",
@@ -198,10 +199,9 @@ impl Dashboard {
             .unwrap_or(1);
         let value = |date: Date| {
             format!(
-                "{}: {} {}",
+                "{}: {}",
                 date.strftime("%-d %b %Y"),
-                r.days.get(&date).copied().unwrap_or_default(),
-                self.measure.label().to_lowercase()
+                count_label(r.days.get(&date).copied().unwrap_or_default(), self.measure)
             )
         };
         let scale = c.usage_scale();
@@ -258,9 +258,9 @@ impl Dashboard {
                     .hover(move |cell| cell.border_2().border_color(rgb(c.ink)))
                     .tooltip(move |w, cx| {
                         component::tooltip::Tooltip::new(format!(
-                            "{}: {n} {}",
+                            "{}: {}",
                             date.strftime("%-d %b %Y"),
-                            measure.label().to_lowercase()
+                            count_label(n, measure)
                         ))
                         .build(w, cx)
                     })
@@ -290,9 +290,9 @@ impl Dashboard {
         key = key.child(detail("More", c));
         let chart = div()
             .id("usage-calendar")
-            .track_focus(&self.calendar)
             .keyboard(c)
             .test_support()
+            .track_focus(&self.calendar)
             .role(Role::Button)
             .aria_label(format!(
                 "Past year. {}. Use arrow keys and Enter to open a day",
