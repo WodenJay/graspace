@@ -11,9 +11,20 @@ fn programs_receive_modified_keys_and_application_cursor_sequences() {
         ("c", false, true, false, "\x03"),
         ("v", false, true, false, "\x16"),
         ("[", false, true, false, "\x1b"),
+        ("\\", false, true, false, "\x1c"),
+        ("]", false, true, false, "\x1d"),
+        ("^", false, true, false, "\x1e"),
+        ("_", false, true, false, "\x1f"),
+        ("space", false, true, false, "\0"),
+        ("?", false, true, false, "\x7f"),
+        ("b", true, false, true, "\x1bB"),
+        ("b", false, true, true, "\x1b\x02"),
         ("b", false, false, true, "\x1bb"),
         ("left", false, true, false, "\x1b[1;5D"),
         ("up", false, false, false, "\x1b[A"),
+        ("i", false, true, false, "\t"),
+        ("m", false, true, false, "\r"),
+        ("[", false, true, true, "\x1b\x1b"),
     ] {
         let press = KeyPress {
             key: key.into(),
@@ -33,6 +44,24 @@ fn programs_receive_modified_keys_and_application_cursor_sequences() {
             .unwrap(),
         b"\x1bOA"
     );
+}
+
+#[test]
+fn kitty_mode_disambiguates_ctrl_keys_from_escape_tab_and_enter() {
+    let mut screen = Screen::new(12, 3).unwrap();
+    screen.write(b"\x1b[>1u");
+    for (key, expected) in [
+        ("[", "\x1b[91;5u"),
+        ("i", "\x1b[105;5u"),
+        ("m", "\x1b[109;5u"),
+    ] {
+        let press = KeyPress {
+            key: key.into(),
+            control: true,
+            ..Default::default()
+        };
+        assert_eq!(screen.key(press).unwrap(), expected.as_bytes(), "{key}");
+    }
 }
 
 #[test]

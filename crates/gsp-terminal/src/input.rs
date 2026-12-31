@@ -25,9 +25,22 @@ impl Screen {
         mods.set(Mods::CTRL, press.control);
         mods.set(Mods::ALT, press.alt);
         mods.set(Mods::SHIFT, press.shift);
+        // Ghostty omits Tab, CR and Escape from its legacy Ctrl table.
+        // Only disambiguate these keys when the program requests it.
+        if press.control
+            && !press.shift
+            && matches!(press.key.as_str(), "i" | "m" | "[")
+            && self.terminal.kitty_keyboard_flags()?.is_empty()
+        {
+            let byte = press.key.as_bytes()[0] & 0x1f;
+            return Ok(if press.alt {
+                vec![0x1b, byte]
+            } else {
+                vec![byte]
+            });
+        }
         let mut event = Event::new()?;
         let key = match press.key.as_str() {
-            "[" if mods == Mods::CTRL => return Ok(vec![0x1b]),
             "enter" if mods == Mods::SHIFT => return Ok(b"\x1b[13;2u".to_vec()),
             "enter" => Key::Enter,
             "tab" => Key::Tab,

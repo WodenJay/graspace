@@ -7,6 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub struct Clipboard(pub ClipboardItem);
+impl Global for Clipboard {}
+
 // Hidden GPUI windows defer their placement until first show, leaving a zero
 // viewport. Size just this hidden HWND without activation or Z-order changes.
 #[cfg(windows)]
@@ -45,6 +48,95 @@ pub fn commands() -> Result<Vec<String>> {
     Ok(commands)
 }
 
+fn text_input(
+    op: &str,
+    value: &str,
+    pane: Entity<crate::pane::Pane>,
+    w: &mut Window,
+    cx: &mut App,
+) -> Result<()> {
+    let origin = pane.read(cx).reading.origin.get();
+    let mut input = ElementInputHandler::new(Bounds::new(origin, w.viewport_size()), pane.clone());
+    match op {
+        "mark" => {
+            input.replace_and_mark_text_in_range(None, value, None, w, cx);
+            let pane = pane.read(cx);
+            if !pane.focus.is_focused(w) {
+                ensure!(
+                    input.marked_text_range(w, cx).is_none(),
+                    "late preedit after blur"
+                );
+                return Ok(());
+            }
+            let (x, y) = pane.frame.input_position.expect("terminal cursor");
+            let cursor = origin
+                + point(
+                    px(x as f32 * pane.metrics.width),
+                    px(y as f32 * pane.metrics.height),
+                );
+            let end = value.encode_utf16().count();
+            ensure!(
+                input.bounds_for_range(end..end, w, cx).unwrap().origin == cursor,
+                "wrong candidate anchor"
+            );
+            ensure!(
+                input.marked_text_range(w, cx) == Some(0..end),
+                "missing preedit"
+            );
+            ensure!(
+                input.selected_text_range(false, w, cx).unwrap().range == (end..end),
+                "wrong preedit caret"
+            );
+        }
+        "select-mark" => {
+            let mut fields = value.splitn(3, ' ');
+            let range = fields.next().unwrap().parse()?..fields.next().unwrap().parse()?;
+            input.set_selected_text_range(range.clone(), w, cx);
+            let selected = input.selected_text_range(false, w, cx).unwrap().range;
+            ensure!(
+                selected == range,
+                "expected {range:?}, selected {selected:?}"
+            );
+            ensure!(
+                input.text_for_range(selected, &mut None, w, cx).as_deref() == fields.next(),
+                "wrong selected text"
+            );
+        }
+        "unmarked" => {
+            ensure!(
+                input.marked_text_range(w, cx).is_none(),
+                "stale preedit after {value}"
+            );
+            ensure!(
+                input.selected_text_range(false, w, cx).unwrap().range == (0..0),
+                "stale selection"
+            );
+        }
+        "blur" => {
+            // Inactive windows don't receive GPUI's on_blur notification.
+            ensure!(!pane.read(cx).focus.is_focused(w), "terminal still focused");
+            pane.update(cx, |pane, cx| pane.blur_input(w, cx));
+        }
+        "altgr" => {
+            // Windows delivers WM_CHAR only when the AltGr key-down propagates.
+            let mut keystroke = Keystroke::parse("ctrl-alt-q")?;
+            keystroke.key_char = Some("@".into());
+            let event = KeyDownEvent {
+                keystroke,
+                is_held: false,
+                prefer_character_input: true,
+            };
+            ensure!(
+                w.dispatch_event(event.to_platform_input(), cx).propagate,
+                "AltGr was consumed"
+            );
+            input.replace_text_in_range(None, "@", w, cx);
+        }
+        _ => input.replace_text_in_range(None, value, w, cx),
+    }
+    Ok(())
+}
+
 pub async fn drive(
     steps: Vec<String>,
     handle: AnyWindowHandle,
@@ -71,13 +163,24 @@ pub async fn drive(
             })?,
             "type" => handle.update(cx, |_, w, cx| w.input(value, cx))?,
             "key" => handle.update(cx, |_, w, cx| w.press(value, cx))?,
-            "mark" | "commit" | "paste" => handle.update(cx, |_, window, cx| {
-                let pane = desktop.read(cx).pane.clone().expect("live terminal");
-                pane.update(cx, |pane, cx| match op {
-                    "mark" => pane.replace_and_mark_text_in_range(None, value, None, window, cx),
-                    "commit" => pane.replace_text_in_range(None, value, window, cx),
-                    _ => pane.paste(ClipboardItem::new_string(value.into()), window, cx),
-                });
+            "mark" | "select-mark" | "unmarked" | "commit" | "blur" | "altgr" => {
+                handle.update(cx, |_, w, cx| {
+                    let pane = desktop.read(cx).pane.clone().expect("live terminal");
+                    text_input(op, value, pane, w, cx)
+                })??
+            }
+            "paste" | "paste-image" => handle.update(cx, |_, w, cx| {
+                let mut item = ClipboardItem { entries: vec![] };
+                if !value.is_empty() {
+                    item = ClipboardItem::new_string(value.into());
+                }
+                if op == "paste-image" {
+                    let image =
+                        Image::from_bytes(ImageFormat::Svg, gsp_agents::DEFAULT.logo().into());
+                    item.entries.push(ClipboardEntry::Image(image));
+                }
+                cx.set_global(Clipboard(item));
+                w.press("ctrl-v", cx);
             })?,
             "wait" | "wait-count" => {
                 let (count, value) = if op == "wait-count" {
