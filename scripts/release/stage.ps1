@@ -17,8 +17,11 @@ if ($IsWindows) {
     Copy-Item "$($crt.FullName)/*.dll" $bin
 } else {
     if ($IsMacOS) {
+        $null = New-Item -ItemType Directory "$bin/../Resources" -Force
+        Copy-Item icons/graspace.icns "$bin/../Resources"
         (Get-Content "$PSScriptRoot/Info.plist" -Raw).Replace('@VERSION@', $Tag.Substring(1)) | Set-Content "$bin/../Info.plist"
     } else {
+        Copy-Item icons/graspace.png,"$PSScriptRoot/dev.graspace.desktop" $bin
         bash "$PSScriptRoot/linux-libs.sh" "$bin"
         if ($LASTEXITCODE) { throw 'Cannot bundle Linux dependencies' }
     }
@@ -37,6 +40,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 $destination = New-Item -ItemType Directory $OutputDir -Force
 if ($IsWindows) {
     & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" "/DPackage=$base" "/DVersion=$($Tag.Substring(1))" "/O$($destination.FullName)" "$PSScriptRoot/Graspace.iss"
+    & "$PSScriptRoot/check-icon.ps1" "$($destination.FullName)/Graspace-$Tag-windows-x64.exe"
 } else {
     $platform = $IsMacOS ? 'macos-arm64' : 'linux-x64'
     $name = "Graspace-$Tag-$platform"

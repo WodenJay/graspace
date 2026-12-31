@@ -1,4 +1,5 @@
 use super::{Command, Desktop, view::*};
+use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
         Icon, WindowExt,
@@ -85,7 +86,7 @@ impl Desktop {
             let view = view.clone();
             dialog
                 .bg(component::Theme::global(cx).popover)
-                .rounded(px(16.))
+                .rounded(px(radius::DIALOG))
                 .confirm()
                 .entrance(component::dialog::DialogEntrance::FadeSlide)
                 .centered()
@@ -212,7 +213,7 @@ impl Desktop {
         if hits.is_empty() {
             results = results.child(
                 div()
-                    .p_3()
+                    .p(px(space::MD))
                     .text_color(rgb(colors.muted))
                     .child("No matches"),
             );
@@ -240,7 +241,7 @@ impl Desktop {
                         div()
                             .truncate()
                             .text_color(rgb(colors.muted))
-                            .text_size(px(12.))
+                            .text_size(px(type_size::LABEL))
                             .child(hint),
                     )
                     .on_click(cx.listener(move |this, _, w, cx| this.open_row(id, w, cx))),
@@ -255,21 +256,21 @@ impl Desktop {
             .justify_center()
             .items_start()
             .opacity(opacity)
-            .pt(px(100.))
-            .bg(rgba(0x00000066))
+            .pt(px(space::SEARCH_TOP))
+            .bg(rgba(crate::tokens::SCRIM))
             .child(
                 div()
                     .w(px(560.))
                     .h_auto()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .rounded(px(14.))
+                    .gap(px(space::SM))
+                    .rounded(px(radius::POPOVER))
                     .bg(rgb(colors.surface))
                     .border_1()
                     .border_color(rgb(colors.selected))
                     .shadow_lg()
-                    .p_2()
+                    .p(px(space::SM))
                     .on_mouse_down_out(cx.listener(|this, _, w, cx| this.close_quick(w, cx)))
                     .child(Input::new(&q.input).prefix(Icon::default().path("icons/search.svg")))
                     .child(results),
@@ -284,8 +285,8 @@ impl Desktop {
         let mut tabs = div()
             .flex()
             .flex_none()
-            .rounded(px(9.))
-            .p(px(3.))
+            .rounded(px(radius::ROW))
+            .p(px(space::INSET))
             .bg(rgb(colors.side));
         for (archived, text, id) in [(false, "Active", "active"), (true, "Archived", "archived")] {
             tabs = tabs.child(
@@ -295,9 +296,9 @@ impl Desktop {
                     .keyboard(colors)
                     .test_support()
                     .cursor_pointer()
-                    .px(px(12.))
-                    .py(px(5.))
-                    .rounded(px(7.))
+                    .px(px(space::MD))
+                    .py(px(space::CONTROL_Y))
+                    .rounded(px(radius::CONTROL))
                     .when(page.archived == archived, |el| el.bg(rgb(colors.selected)))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         let page = this.page.as_mut().unwrap();
@@ -384,7 +385,7 @@ impl Desktop {
         div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(space::SM))
             .flex_none()
             .child(tabs)
             .child(
@@ -426,7 +427,7 @@ impl Desktop {
             list = list.child(
                 div()
                     .text_color(rgb(colors.muted))
-                    .pt_8()
+                    .pt(px(space::SECTION))
                     .text_center()
                     .child(msg),
             );
@@ -436,12 +437,12 @@ impl Desktop {
             let count = group.len();
             list = list.child(
                 line("folder", name.to_owned(), colors.muted)
-                    .mt_4()
+                    .mt(px(space::LG))
                     .text_color(rgb(colors.secondary))
                     .font_weight(FontWeight::MEDIUM)
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(type_size::LABEL))
                             .text_color(rgb(colors.muted))
                             .child(format!(
                                 "{count} session{}",
@@ -458,10 +459,10 @@ impl Desktop {
                         .cursor_pointer()
                         .flex()
                         .items_center()
-                        .gap_3()
+                        .gap(px(space::MD))
                         .h(px(60.))
-                        .px_3()
-                        .rounded(px(9.))
+                        .px(px(space::MD))
+                        .rounded(px(radius::ROW))
                         .hover(move |el| el.bg(rgba(colors.hover)))
                         .child(icon(symbol(row), colors.secondary))
                         .child(
@@ -477,7 +478,7 @@ impl Desktop {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(12.5))
+                                        .text_size(px(type_size::DETAIL))
                                         .text_color(rgb(colors.muted))
                                         .child(subtitle(row)),
                                 ),
@@ -506,19 +507,19 @@ impl Desktop {
             .min_w_0()
             .flex()
             .flex_col()
-            .px(px(44.))
-            .pt(px(64.))
+            .px(px(space::PAGE_X))
+            .pt(px(space::PAGE_Y))
             .items_center()
-            .gap_4()
+            .gap(px(space::LG))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(space::SM))
                     .when(self.hidden, |el| el.child(self.toggle_button(colors, cx)))
                     .w_full()
                     .max_w(px(756.))
-                    .text_size(px(24.))
+                    .text_size(px(type_size::TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Sessions"),
             )

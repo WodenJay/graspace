@@ -3381,6 +3381,7 @@ name = "gsp-daemon"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "embed-resource",
  "futures-lite",
  "gsp-agents",
  "gsp-core",
@@ -3407,6 +3408,7 @@ name = "gsp-gui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "gpui-kit",
  "gsp-agents",
  "gsp-core",
@@ -3433,6 +3435,7 @@ dependencies = [
 name = "gsp-terminal"
 version = "0.1.0"
 dependencies = [
+ "gsp-core",
  "libghostty-vt",
 ]
 

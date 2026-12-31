@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Graspace
+Icon=dev.graspace
+Terminal=false
+Categories=Development;
+StartupWMClass=dev.graspace
+Exec=graspace

@@ -1,4 +1,5 @@
 use super::{Command, Desktop, menus::Target, view::*};
+use crate::tokens::{radius, space, type_size};
 use gpui_kit::{component::input::Input, prelude::FluentBuilder, *};
 use gsp_core::{Group, Organize, Sidebar, Status};
 
@@ -191,10 +192,10 @@ impl Desktop {
             Item::Session(index) => self.session_row(*index, focus, window, cx),
             Item::Empty(text) => div()
                 .h(px(34.))
-                .pl(px(38.))
+                .pl(px(space::INDENT))
                 .flex()
                 .items_center()
-                .text_size(px(12.5))
+                .text_size(px(type_size::DETAIL))
                 .text_color(rgb(colors.muted))
                 .child(*text)
                 .into_any_element(),
@@ -202,7 +203,7 @@ impl Desktop {
             Item::Workspaces => section("Workspaces", colors)
                 .h(px(34.))
                 .justify_between()
-                .pr(px(5.))
+                .pr(px(space::CONTROL_Y))
                 .child(
                     button("add-workspace".into(), "folder-plus")
                         .tooltip("Add workspace")
@@ -219,8 +220,8 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .h(px(34.))
-                    .pr(px(5.))
-                    .rounded(px(9.))
+                    .pr(px(space::CONTROL_Y))
+                    .rounded(px(radius::ROW))
                     .test_support()
                     .hover(move |el| el.bg(rgba(colors.hover)))
                     .child(
@@ -322,10 +323,10 @@ impl Desktop {
             .items_center()
             .relative()
             .h(px(34.))
-            .pl(px(if !pinned { 38. } else { 12. }))
-            .pr(px(12.))
-            .gap(px(10.))
-            .rounded(px(9.))
+            .pl(px(if pinned { space::MD } else { space::INDENT }))
+            .pr(px(space::MD))
+            .gap(px(space::ICON_GAP))
+            .rounded(px(radius::ROW))
             .child(icon(
                 if row.session.agent.is_some() {
                     "agent"
@@ -347,10 +348,8 @@ impl Desktop {
         }
         let bg = if selected {
             colors.selected
-        } else if self.settings.theme == gsp_core::Theme::Dark {
-            0x232427
         } else {
-            0xececef
+            u32::from(rgb(colors.side).blend(rgba(colors.hover))) >> 8
         };
         base.id(("session", id))
             .keyboard(colors)
@@ -372,7 +371,7 @@ impl Desktop {
                     div()
                         .max_w(px(90.))
                         .truncate()
-                        .text_size(px(12.))
+                        .text_size(px(type_size::LABEL))
                         .text_color(rgb(colors.muted))
                         .child(
                             self.sidebar

@@ -32,7 +32,7 @@ jobs:
           package=true
           if [[ -n "$base" ]] && git merge-base --is-ancestor "$base" HEAD &&
             git diff --quiet "$base" HEAD -- \
-              .github/workflows scripts/release scripts/bundle-herdr.ps1 \
+              .github/workflows icons scripts/icons.py scripts/release scripts/bundle-herdr.ps1 \
               crates/gsp-daemon/{src,tests}/{updates,upgrade*} crates/gsp-daemon/src/cleanup.rs; then
             package=false
           fi

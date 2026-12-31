@@ -105,6 +105,7 @@ impl OnRenderHold for Hold {
     }
 }
 struct Renderer {
+    palette: gsp_core::Palette,
     since: Option<Instant>,
     pending: Option<Result<Frame>>,
     state: RenderState<'static>,
@@ -124,10 +125,9 @@ impl Screen {
         let mut terminal = Terminal::new(cols, rows)?;
         terminal.set_kitty_image_storage_limit(Some(64 * 1024 * 1024))?;
         terminal.set_scrollback_max_bytes(Some(16 * 1024 * 1024))?;
-        terminal.set_default_fg_color(Some(Rgb::parse("#ededef")?))?;
-        terminal.set_default_bg_color(Some(Rgb::parse("#111214")?))?;
         terminal.enable_resize_pull_scrollback(!cfg!(windows))?;
         let renderer = Rc::new(RefCell::new(Renderer {
+            palette: gsp_core::Theme::Dark.palette(),
             since: None,
             pending: None,
             state: RenderState::new()?,
@@ -139,44 +139,35 @@ impl Screen {
         terminal
             .register_effects(Hold(renderer.clone()))?
             .with_on_render_hold()?;
-        Ok(Self {
+        let mut screen = Self {
             terminal,
             anchor: None,
             search: None,
             mouse: libghostty_vt::mouse::Encoder::new()?,
             renderer,
             dirty: true,
-        })
+        };
+        screen.set_theme(gsp_core::Theme::Dark)?;
+        Ok(screen)
     }
-    pub fn set_light(&mut self, light: bool) -> Result<()> {
-        let (fg, bg) = if light {
-            ("#1b1c1f", "#ffffff")
-        } else {
-            ("#ededef", "#111214")
+    pub fn set_theme(&mut self, theme: gsp_core::Theme) -> Result<()> {
+        let colors = theme.palette();
+        let color = |value: u32| {
+            let [_, r, g, b] = value.to_be_bytes();
+            Rgb { r, g, b }
         };
-        self.terminal.set_default_fg_color(Some(Rgb::parse(fg)?))?;
-        self.terminal.set_default_bg_color(Some(Rgb::parse(bg)?))?;
-        let palette = if light {
-            let mut palette = self.terminal.default_color_palette()?;
-            for (i, color) in [
-                "#1b1c1f", "#b42318", "#167141", "#906000", "#1f66d6", "#8330a8", "#006e79",
-                "#676b73", "#50535b", "#cf372b", "#1f7a46", "#986600", "#2357ac", "#9847b3",
-                "#157886", "#70747a",
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                palette.set(
-                    libghostty_vt::color::PaletteIndex(i as u8),
-                    Rgb::parse(color)?,
-                );
-            }
-            Some(palette)
-        } else {
-            None
-        };
-        self.terminal.set_default_color_palette(palette)?;
-        self.renderer.borrow_mut().state = RenderState::new()?;
+        self.terminal
+            .set_default_fg_color(Some(color(colors.ink)))?;
+        self.terminal
+            .set_default_bg_color(Some(color(colors.pane)))?;
+        let mut palette = self.terminal.default_color_palette()?;
+        for (i, value) in colors.ansi.into_iter().enumerate() {
+            palette.set(libghostty_vt::color::PaletteIndex(i as u8), color(value));
+        }
+        self.terminal.set_default_color_palette(Some(palette))?;
+        let mut renderer = self.renderer.borrow_mut();
+        renderer.palette = colors;
+        renderer.state = RenderState::new()?;
         self.dirty = true;
         Ok(())
     }
@@ -264,17 +255,10 @@ impl Renderer {
                 let style = cell.style()?;
                 let mut foreground = rgb(cell.fg_color()?.unwrap_or(colors.foreground));
                 let mut background = rgb(cell.bg_color()?.unwrap_or(colors.background));
-                // Lighten ANSI black only as text on our dark canvas. Changing the
-                // palette would also wash out program-defined backgrounds.
-                if self.cached.background == 0x111214
-                    && style.bg_color == StyleColor::None
+                if style.bg_color == StyleColor::None
                     && let StyleColor::Palette(index) = style.fg_color
                 {
-                    foreground = match (index.0, foreground) {
-                        (0, 0x1d1f21) => 0x80838a,
-                        (8, 0x666666) => 0x979aa2,
-                        _ => foreground,
-                    };
+                    foreground = self.palette.ansi_text(index.0, foreground);
                 }
                 if style.inverse {
                     std::mem::swap(&mut foreground, &mut background);

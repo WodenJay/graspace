@@ -8,6 +8,7 @@ mod shell;
 mod sidebar;
 #[cfg(all(debug_assertions, feature = "ui-smoke"))]
 mod smoke;
+mod tokens;
 use gpui_kit::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -23,6 +24,14 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
         gpui_kit::assets::AllAssets.list(path)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_icon() -> image::RgbaImage {
+    let image = image::load_from_memory(include_bytes!("../../../icons/graspace.png"))
+        .expect("bundled application icon");
+    // Keep _NET_WM_ICON within the X11 property request limit.
+    image.thumbnail(128, 128).into_rgba8()
 }
 
 pub fn run() -> anyhow::Result<()> {
@@ -53,7 +62,6 @@ pub fn run() -> anyhow::Result<()> {
                 KeyBinding::new(key, NoAction {}, Some("QuickSearch")),
             ]);
         }
-        sidebar::set_theme(settings.theme, cx);
         input::init(cx);
         if let Err(e) = render::fonts(cx) {
             *failure.borrow_mut() = Some(e);
@@ -61,6 +69,10 @@ pub fn run() -> anyhow::Result<()> {
             return;
         }
         let options = WindowOptions {
+            #[cfg(target_os = "linux")]
+            app_id: Some("dev.graspace".into()),
+            #[cfg(target_os = "linux")]
+            icon: Some(linux_icon().into()),
             show: !hidden,
             focus: !hidden,
             titlebar: Some(TitlebarOptions {

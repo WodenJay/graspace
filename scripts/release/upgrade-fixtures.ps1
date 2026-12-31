@@ -16,7 +16,7 @@ $cases = @('same', 'failed', 'changed')
 if ($Tag.Contains('-')) { $cases = @('stable') + $cases }
 $null = New-Item -ItemType Directory target/fixture
 try {
-    Copy-Item Cargo.toml, Cargo.lock, crates target/fixture -Recurse
+    Copy-Item Cargo.toml, Cargo.lock, crates, icons target/fixture -Recurse
     $manifest = 'target/fixture/Cargo.toml'
     foreach ($case in $cases) {
         $version = $case -in 'stable', 'failed' ? '0.0.0' : '0.0.0-0'

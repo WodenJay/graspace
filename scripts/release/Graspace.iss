@@ -18,6 +18,7 @@ CloseApplications=no
 RestartApplications=no
 OutputDir=..\..\target\dist
 OutputBaseFilename=Graspace-v{#Version}-windows-x64
+SetupIconFile=..\..\icons\graspace.ico
 UninstallDisplayIcon={#GuiPath}
 
 ; A running core and its ConPTY workers can still have the old images mapped.

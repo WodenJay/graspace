@@ -1,5 +1,5 @@
 use super::{Daemon, Home, connect, daemon_command, start};
-use gsp_core::{NewButton, Scheme, Settings, Theme, UpdateStatus};
+use gsp_core::{Settings, Theme, UpdateStatus};
 use gsp_daemon::Client;
 use std::{
     env, fs,
@@ -321,30 +321,18 @@ fn preferences() -> io::Result<()> {
     // Positional postcard files ended after Theme, New button, or Notifications.
     for suffix in [&[][..], &[1], &[1, 0]] {
         let home = Home::new()?;
-        let mut bytes =
-            postcard::to_stdvec(&(Some(&binary), "Consolas", 18u8, Scheme::Dark, Theme::Light))
-                .unwrap();
+        let mut bytes = postcard::to_stdvec(&(Some(&binary), "Consolas", 18u8, 1u8, 1u8)).unwrap();
         bytes.extend_from_slice(suffix);
         fs::write(home.path().join("settings"), bytes)?;
         let mut daemon = start(home.path(), &binary)?;
         let client = connect(home.path())?;
-        let mut settings = if suffix.len() < 2 {
-            Settings::default()
-        } else {
-            Settings {
-                shell: Some(binary.clone()),
-                font: "Consolas".into(),
-                font_size: 18,
-                scheme: Scheme::Dark,
-                theme: Theme::Light,
-                new_button: NewButton::Terminal,
-                notifications: false,
-            }
-        };
+        let mut settings = Settings::default();
         assert_eq!(client.settings()?, settings);
         assert!(client.updates()?.automatic);
         client.set_automatic_updates(false)?;
         settings.font_size = 19;
+        settings.dark_theme = Theme::Dracula;
+        settings.light_theme = Theme::GithubLight;
         client.set_settings(&settings)?;
         client.quit_all()?;
         assert!(daemon.0.wait()?.success());

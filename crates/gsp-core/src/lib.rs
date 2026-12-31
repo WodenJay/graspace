@@ -1,10 +1,12 @@
 mod failure;
 mod settings;
+mod themes;
 mod workspaces;
 pub use failure::Failure;
 use serde::{Deserialize, Serialize};
-pub use settings::{NewButton, Scheme, Settings, Theme};
+pub use settings::{ColorMode, NewButton, Settings, Theme};
 use std::path::PathBuf;
+pub use themes::Palette;
 pub use workspaces::*;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

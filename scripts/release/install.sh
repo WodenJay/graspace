@@ -7,10 +7,18 @@ if [ -d "$src/Graspace.app" ]; then
     target="$root/Graspace.app"
     bin="$target/Contents/MacOS"
 else
-    root="${XDG_DATA_HOME:-$HOME/.local/share}/graspace/releases/@TAG@"
+    data=${XDG_DATA_HOME:-$HOME/.local/share}
+    root="$data/graspace/releases/@TAG@"
     link="$HOME/.local/bin/graspace"
     target="$root/gsp-gui"
     bin=$root
+    desktop="$data/applications/dev.graspace.desktop"
+    icon="$data/icons/hicolor/512x512/apps/dev.graspace.png"
+    case "$link" in
+        *'
+'*) printf 'Cannot create a launcher for a path containing a newline\n' >&2; exit 1 ;;
+    esac
+    mkdir -p "$(dirname "$desktop")" "$(dirname "$icon")"
 fi
 if [ -e "$link" ] && [ ! -L "$link" ]; then
     printf 'Cannot replace %s\n' "$link" >&2
@@ -45,6 +53,18 @@ if [ -L "$link" ]; then
 fi
 # Keep the active release reachable until the replacement answers.
 ln -sfn "$target" "$link"
+if [ ! -d "$src/Graspace.app" ]; then
+    # Graphical launchers need not inherit ~/.local/bin on PATH. Exec uses
+    # desktop-entry escapes first, then quoted-argument escapes and field codes.
+    executable=$(printf '%s' "$link" | sed 's/\\/\\\\\\\\/g; s/["$`]/\\\\&/g; s/%/%%/g')
+    entry=$(mktemp "$desktop.XXXXXX")
+    trap 'rm -f "$entry"' EXIT
+    sed '/^Exec=/d' "$root/dev.graspace.desktop" > "$entry"
+    printf 'Exec="%s"\n' "$executable" >> "$entry"
+    chmod 644 "$entry"
+    ln -sfn "$root/graspace.png" "$icon"
+    mv -f "$entry" "$desktop"
+fi
 if [ -f "$root/graspace-files.txt" ]; then
     mv "$root/graspace-files.txt" "$root/.graspace-installed" || :
 fi
