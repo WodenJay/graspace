@@ -347,11 +347,7 @@ impl Desktop {
                                     div().child("Notifications").child(
                                         div()
                                             .text_size(px(12.5))
-                                            .text_color(rgb(if light {
-                                                0x636873
-                                            } else {
-                                                0x999da6
-                                            }))
+                                            .text_color(rgb(colors.muted))
                                             .child("When a session finishes or needs you"),
                                     ),
                                 )

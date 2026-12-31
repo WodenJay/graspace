@@ -58,12 +58,15 @@ fn chrome_text_meets_wcag_aa_even_on_selection() {
     for theme in [gsp_core::Theme::Dark, gsp_core::Theme::Light] {
         let colors = Colors::for_theme(theme);
         for fg in [colors.ink, colors.secondary, colors.muted] {
-            for bg in [colors.side, colors.pane, colors.selected, colors.surface] {
-                let (a, b) = (luminance(fg), luminance(bg));
-                assert!(
-                    (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
-                    "{fg:x} on {bg:x}"
-                );
+            for base in [colors.side, colors.pane, colors.selected, colors.surface] {
+                let hovered = u32::from(rgb(base).blend(rgba(colors.hover))) >> 8;
+                for bg in [base, hovered] {
+                    let (a, b) = (luminance(fg), luminance(bg));
+                    assert!(
+                        (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                        "{fg:x} on {bg:x}"
+                    );
+                }
             }
         }
     }
@@ -94,7 +97,7 @@ impl Colors {
             gsp_core::Theme::Dark => Colors {
                 ink: 0xededef,
                 secondary: 0xb3b5bb,
-                muted: 0x979aa2,
+                muted: 0xa0a3ab,
                 surface: 0x232528,
                 side: 0x1a1b1e,
                 pane: 0x111214,
@@ -107,7 +110,7 @@ impl Colors {
             gsp_core::Theme::Light => Colors {
                 ink: 0x1b1c1f,
                 secondary: 0x50535b,
-                muted: 0x60636c,
+                muted: 0x585b64,
                 surface: 0xffffff,
                 side: 0xf5f5f7,
                 pane: 0xffffff,

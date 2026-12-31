@@ -19,24 +19,49 @@ fn switching_scheme_recolors_existing_text_but_keeps_truecolor() {
 }
 
 #[test]
-fn light_ansi_text_has_at_least_4_5_contrast_on_white() {
-    let mut screen = Screen::new(20, 2).unwrap();
-    screen.set_light(true).unwrap();
-    for code in (30..38).chain(90..98) {
-        screen.write(format!("\x1b[{code}mX").as_bytes());
-    }
-    for cell in &screen.frame().unwrap().unwrap().rows[0][..16] {
+fn default_and_ansi_text_meet_contrast_in_both_schemes() {
+    fn luminance(rgb: u32) -> f64 {
         let linear = |shift: u32| {
-            let c = ((cell.foreground >> shift) & 255) as f64 / 255.;
+            let c = ((rgb >> shift) & 255) as f64 / 255.;
             if c <= 0.04045 {
                 c / 12.92
             } else {
                 ((c + 0.055) / 1.055).powf(2.4)
             }
         };
-        let l = 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0);
-        assert!(1.05 / (l + 0.05) >= 4.5, "#{:06x}", cell.foreground);
+        0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
     }
+
+    let mut screen = Screen::new(20, 2).unwrap();
+    screen.write(b"X");
+    for code in (30..38).chain(90..98) {
+        screen.write(format!("\x1b[{code}mX").as_bytes());
+    }
+    for light in [true, false] {
+        screen.set_light(light).unwrap();
+        let frame = screen.frame().unwrap().unwrap();
+        let bg = luminance(frame.background);
+        for cell in &frame.rows[0][..17] {
+            let fg = luminance(cell.foreground);
+            let ratio = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+            assert!(
+                ratio >= 4.5,
+                "#{:06x} on #{:06x}: {ratio}",
+                cell.foreground,
+                frame.background
+            );
+        }
+    }
+}
+
+#[test]
+fn contrast_adjustment_preserves_program_color_pairs_and_truecolor() {
+    let mut screen = Screen::new(12, 2).unwrap();
+    screen.write(b"\x1b[30;47mX\x1b[0;38;2;29;31;33mY\x1b[40mZ");
+    let frame = screen.frame().unwrap().unwrap();
+    assert_eq!(frame.rows[0][0].foreground, 0x1d1f21);
+    assert_eq!(frame.rows[0][1].foreground, 0x1d1f21);
+    assert_eq!(frame.rows[0][2].background, 0x1d1f21);
 }
 
 #[test]

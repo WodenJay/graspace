@@ -264,6 +264,18 @@ impl Renderer {
                 let style = cell.style()?;
                 let mut foreground = rgb(cell.fg_color()?.unwrap_or(colors.foreground));
                 let mut background = rgb(cell.bg_color()?.unwrap_or(colors.background));
+                // Lighten ANSI black only as text on our dark canvas. Changing the
+                // palette would also wash out program-defined backgrounds.
+                if self.cached.background == 0x111214
+                    && style.bg_color == StyleColor::None
+                    && let StyleColor::Palette(index) = style.fg_color
+                {
+                    foreground = match (index.0, foreground) {
+                        (0, 0x1d1f21) => 0x80838a,
+                        (8, 0x666666) => 0x979aa2,
+                        _ => foreground,
+                    };
+                }
                 if style.inverse {
                     std::mem::swap(&mut foreground, &mut background);
                 }
