@@ -43,7 +43,7 @@ impl Backend {
                 match Connection::connect(&socket) {
                     Ok(mut connection) => {
                         if connection.restart_if_changed(pid)? {
-                            return Self::serve(&owner, socket, &session);
+                            return Self::serve(&owner, socket, &session, None);
                         }
                         return Ok(Self {
                             socket,
@@ -74,13 +74,36 @@ impl Backend {
         let socket = Path::new(r"\\.\pipe").join(session);
         #[cfg(unix)]
         let socket = home.join("hc.sock");
-        Self::serve(&owner, socket, session)
+        Self::serve(&owner, socket, session, None)
     }
 
-    fn serve(owner: &Path, socket: PathBuf, session: &str) -> io::Result<Self> {
+    /// If server.restart finished but its successor never came up, an old
+    /// daemon would invalidate the terminal addresses and start a fresh session.
+    pub fn recover(home: &Path, previous: &Path) -> io::Result<()> {
+        let owner = home.join("owner");
+        let (socket, _, session): (PathBuf, u32, String) =
+            postcard::from_bytes(&fs::read(&owner)?).map_err(io::Error::other)?;
+        if let Err(e) = Connection::connect(&socket)
+            && matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            )
+        {
+            Self::serve(&owner, socket, &session, Some(previous))?;
+        }
+        Ok(())
+    }
+
+    fn serve(
+        owner: &Path,
+        socket: PathBuf,
+        session: &str,
+        previous: Option<&Path>,
+    ) -> io::Result<Self> {
         let binary = match env::var_os("GSP_HERDR") {
             Some(file) => PathBuf::from(file),
-            None => env::current_exe()?
+            None => previous
+                .unwrap_or(&env::current_exe()?)
                 .with_file_name("herdr")
                 .join(format!("herdr-core{}", env::consts::EXE_SUFFIX)),
         };
@@ -105,7 +128,13 @@ impl Backend {
                     return Err(io::Error::other(format!("herdr-core exited: {status}")));
                 }
                 if let Ok(mut rpc) = Connection::connect(&socket) {
-                    if rpc.pid()? != pid {
+                    // During rollback the previous daemon checks its own pin.
+                    let actual = if previous.is_some() {
+                        rpc.identity()?.0
+                    } else {
+                        rpc.pid()?
+                    };
+                    if actual != pid {
                         return Err(io::Error::other("foreign herdr-core"));
                     }
                     return super::save(

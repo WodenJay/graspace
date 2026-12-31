@@ -58,7 +58,7 @@ impl Connection {
         Ok(reply["result"].take())
     }
 
-    fn identity(&mut self) -> io::Result<(u32, String)> {
+    pub fn identity(&mut self) -> io::Result<(u32, String)> {
         let status = self.call("server.status", json!({}))?;
         Ok((
             serde_json::from_value(status["pid"].clone())?,

@@ -40,6 +40,39 @@ fn command(file: &Path, home: &Path) -> Command {
     command
 }
 
+pub fn rollback(fault: &str) -> io::Result<()> {
+    let home = Home::new()?;
+    let home = home.path();
+    let stub = env::current_exe()?;
+    let mut old = super::start(home, &stub)?;
+    let client = connect(home)?;
+    let mut settings = client.settings()?;
+    settings.notifications = false;
+    client.set_settings(&settings)?;
+    let session = client.create(home)?;
+    client.organize(CreateProject("Work".into(), Some(session.id)))?;
+    client.organize(Pin(session.id, true))?;
+    let before = client.sidebar()?;
+    fs::write(home.join("old-core"), [])?;
+    fs::write(home.join(fault), [])?;
+    let status = super::upgrade_command(home, &stub)?.status()?;
+    assert!(!status.success());
+    assert!(old.0.try_wait()?.is_some_and(|s| s.success()));
+    let restored = connect(home)?;
+    assert_eq!(restored.settings()?, settings);
+    assert_eq!(restored.sessions()?, [session]);
+    let after = restored.sidebar()?;
+    assert!(after.rows[0].live);
+    assert_eq!(after.projects, before.projects);
+    assert_eq!(after.rows[0].label, before.rows[0].label);
+    let failure = gsp_daemon::upgrade::failure(home)?.unwrap();
+    assert_eq!(failure.version, gsp_core::VERSION);
+    assert!(!failure.reason.is_empty());
+    assert!(super::upgrade_command(home, &stub)?.status()?.success());
+    assert!(gsp_daemon::upgrade::failure(home)?.is_none());
+    connect(home)?.quit_all()
+}
+
 pub fn run(installer: &Path) -> io::Result<()> {
     if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
         || env::var("INSTALL_RUNNER").as_deref() != Ok("github-hosted")
@@ -47,7 +80,8 @@ pub fn run(installer: &Path) -> io::Result<()> {
         return Err(io::Error::other("upgrade requires a GitHub-hosted runner"));
     }
     let old = env::var_os("GSP_TEST_OLD_DAEMON").unwrap();
-    let new = env::var_os("GSP_TEST_NEW_DAEMON").unwrap();
+    let expected = env::var_os("GSP_TEST_NEW_DAEMON").unwrap();
+    let rollback = expected == old;
     // Drop Home before Daemon so the old daemon can stop its own core on failure.
     let mut daemon;
     let home = Home::new()?;
@@ -73,13 +107,17 @@ pub fn run(installer: &Path) -> io::Result<()> {
     #[cfg(windows)]
     setup.args(["/VERYSILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART"]);
     let status = setup.status()?;
-    assert!(status.success(), "upgrade failed: {status}");
+    assert_eq!(
+        status.success(),
+        !rollback,
+        "unexpected setup result: {status}"
+    );
     assert!(
         daemon.0.try_wait()?.is_some_and(|s| s.success()),
         "old daemon still running or failed"
     );
     let next = connect(home.path())?;
-    let executable = fs::canonicalize(new)?;
+    let executable = fs::canonicalize(expected)?;
     let system = sysinfo::System::new_all();
     assert!(
         system.processes().values().any(|p| p
@@ -88,7 +126,17 @@ pub fn run(installer: &Path) -> io::Result<()> {
         "no daemon running from {}",
         executable.display()
     );
-    Connection::connect(&next.socket)?.pid()?;
+    let mut core = Connection::connect(&next.socket)?;
+    if rollback {
+        assert!(home.path().join("adopted-core").exists());
+        assert_eq!(core.identity()?.1, "0.1.22");
+        let failure = gsp_daemon::upgrade::failure(home.path())?.unwrap();
+        assert_eq!(failure.version, "0.0.0-1");
+        assert!(!failure.reason.is_empty());
+    } else {
+        core.pid()?;
+    }
+    drop(core);
     fs::write(home.path().join("upgraded"), [])?;
     assert_eq!(pulse(&next.socket, &session.terminal, "after:")?, id);
     assert_eq!(next.sessions()?, [session]);

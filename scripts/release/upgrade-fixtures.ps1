@@ -13,9 +13,21 @@ Copy-Item $probe.executable "target/upgrade/background$suffix"
 # main-branch package (v0.0.0), without editing the release sources or lockfile.
 Copy-Item Cargo.toml, Cargo.lock, crates target/fixture -Recurse
 $manifest = 'target/fixture/Cargo.toml'
-(Get-Content $manifest) -replace '^version = ".*"$', 'version = "0.0.0-0"' | Set-Content $manifest
-foreach ($case in 'same', 'changed') {
-    if ($case -eq 'changed') {
+foreach ($case in 'same', 'failed', 'changed') {
+    $version = $case -eq 'failed' ? '0.0.0-1' : '0.0.0-0'
+    (Get-Content $manifest) -replace '^version = ".*"$', "version = `"$version`"" | Set-Content $manifest
+    $daemon = 'target/fixture/crates/gsp-daemon/src/lib.rs'
+    if ($case -eq 'failed') {
+        # Fail only the disposable package, after adoption of the new pin, before answering any RPC.
+        $fault = @'
+    ready();
+    Connection::connect(&backend.socket)?.pid()?;
+    fs::write(home.join("adopted-core"), [])?;
+    Err::<(), _>(io::Error::other("fixture failed after core handoff"))?;
+'@
+        (Get-Content $daemon) -replace '^    ready\(\);$', $fault | Set-Content $daemon
+    } elseif ($case -eq 'changed') {
+        Copy-Item crates/gsp-daemon/src/lib.rs $daemon -Force
         Remove-Item -Recurse -Force target/fixture/herdr
         & "$PSScriptRoot/../bundle-herdr.ps1" fixture -Previous
         '0.1.22' | Set-Content target/fixture/crates/gsp-herdr-client/version.txt
@@ -25,5 +37,5 @@ foreach ($case in 'same', 'changed') {
     # Reuse the dependency build; only workspace crates change version.
     cargo build --manifest-path $manifest --target-dir target --workspace --offline
     Copy-Item "target/debug/gsp-daemon$suffix", "target/debug/gsp-gui$suffix" target/fixture -Force
-    & "$PSScriptRoot/stage.ps1" v0.0.0-0 -Profile fixture -Build target/debug/build -OutputDir "target/upgrade/$case"
+    & "$PSScriptRoot/stage.ps1" "v$version" -Profile fixture -Build target/debug/build -OutputDir "target/upgrade/$case"
 }

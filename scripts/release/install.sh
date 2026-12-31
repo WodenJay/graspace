@@ -23,7 +23,18 @@ if [ ! -d "$root" ]; then
     cp -R "$src/." "$stage/"
     mv "$stage" "$root"
 fi
-ln -sfn "$target" "$link"
 cd "$HOME"
-"$bin/gsp-daemon" --upgrade
+if [ -L "$link" ]; then
+    previous=$(readlink "$link")
+    if [ -d "$src/Graspace.app" ]; then
+        daemon="$previous/Contents/MacOS/gsp-daemon"
+    else
+        daemon="$(dirname "$previous")/gsp-daemon"
+    fi
+    if [ -x "$daemon" ]; then
+        "$bin/gsp-daemon" --upgrade "$daemon"
+    fi
+fi
+# Keep the active release reachable until the replacement answers.
+ln -sfn "$target" "$link"
 printf 'Installed %s\n' "$link"

@@ -7,6 +7,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:INSTALL_RUNNER -ne 'github-hosted') 
 }
 $tag = $env:GITHUB_REF_TYPE -eq 'tag' ? $env:GITHUB_REF_NAME : 'v0.0.0'
 $oldTag = 'v0.0.0-0'
+$failedTag = 'v0.0.0-1'
 $expected = (Get-Content "$PSScriptRoot/../../crates/gsp-herdr-client/version.txt" -Raw).Trim()
 $root = [IO.Directory]::CreateTempSubdirectory('graspace-').FullName
 $env:GSP_DATA_DIR = "$root/data"
@@ -23,9 +24,9 @@ function Test-Core($file, $pin = $expected) {
 
 function Test-Upgrade($case, $oldBin, $newBin, $installer) {
     $suffix = $IsWindows ? '.exe' : ''
-    $pin = $case -eq 'changed' ? '0.1.22' : $expected
-    if ($case -eq 'changed' -and $pin -eq $expected) { throw 'Expected two different core versions' }
-    Write-Host "Upgrading $oldTag -> $tag (herdr-core $pin -> $expected)"
+    $pin = $case -eq 'same' ? $expected : '0.1.22'
+    if ($case -ne 'same' -and $pin -eq $expected) { throw 'Expected two different core versions' }
+    Write-Host "Upgrading $oldTag via $installer (herdr-core $pin -> $expected)"
     Test-Core "$oldBin/herdr/herdr-core$suffix" $pin
     $env:GSP_TEST_OLD_DAEMON = "$oldBin/gsp-daemon$suffix"
     $env:GSP_TEST_NEW_DAEMON = "$newBin/gsp-daemon$suffix"
@@ -56,7 +57,12 @@ function Test-WindowsInstall($app, $options, [string[]]$shortcuts, $case) {
         foreach ($pass in 1, 2) {
             if ($case -and $pass -eq 1) {
                 $bin = "$app\$($oldTag.Substring(1))"
-                Invoke-Setup "upgrade/$case/Graspace-$oldTag-windows-x64.exe" $options
+                $fixture = $case -eq 'failed' ? 'changed' : $case
+                Invoke-Setup "upgrade/$fixture/Graspace-$oldTag-windows-x64.exe" $options
+            } elseif ($case -eq 'failed') {
+                Test-Upgrade $case $bin $bin "upgrade/failed/Graspace-$failedTag-windows-x64.exe"
+                $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Graspace_is1'
+                if ((Get-ItemProperty $key).DisplayVersion -ne $oldTag.Substring(1)) { throw 'Wrong version after rollback' }
             } elseif ($case) {
                 $oldBin = $bin
                 $bin = "$app\$($tag.Substring(1))"
@@ -80,7 +86,7 @@ function Test-WindowsInstall($app, $options, [string[]]$shortcuts, $case) {
                 }
             }
         }
-        Test-Core "$bin/herdr/herdr-core.exe"
+        Test-Core "$bin/herdr/herdr-core.exe" ($case -eq 'failed' ? '0.1.22' : $expected)
     } finally {
         # A broken upgrade may have fallen back to the default directory.
         foreach ($location in $locations) {
@@ -104,11 +110,13 @@ try {
         Test-WindowsInstall $custom "$dir /MERGETASKS=!startmenuicon,!desktopicon" @()
         Test-WindowsInstall $custom "$dir /TASKS=desktopicon" 'Desktop' same
         Test-WindowsInstall $custom "$dir /MERGETASKS=!startmenuicon,!desktopicon" @() changed
+        Test-WindowsInstall $custom "$dir /TASKS=startmenuicon,desktopicon" @('Programs', 'Desktop') failed
     } else {
         $platform = $IsMacOS ? 'macos-arm64' : 'linux-x64'
         $name = "Graspace-$tag-$platform"
         tar -xzf "dist/$name.tar.gz" -C $root
-        foreach ($case in 'fresh', 'same', 'changed') {
+        foreach ($case in 'fresh', 'same', 'changed', 'failed') {
+            $active = $case -eq 'failed' ? $oldTag : $tag
             $env:HOME = (New-Item -ItemType Directory "$root/$case").FullName
             $env:XDG_DATA_HOME = "$env:HOME/.local/share"
             $link = $IsMacOS ? "$env:HOME/Applications/Graspace.app" : "$env:HOME/.local/bin/graspace"
@@ -118,17 +126,24 @@ try {
                 & "$root/$name/install.sh"
             } else {
                 $old = "Graspace-$oldTag-$platform"
-                tar -xzf "upgrade/$case/$old.tar.gz" -C $env:HOME
+                $fixture = $case -eq 'failed' ? 'changed' : $case
+                tar -xzf "upgrade/$fixture/$old.tar.gz" -C $env:HOME
                 & "$env:HOME/$old/install.sh"
-                Test-Upgrade $case "$releases/$oldTag$subdir" "$releases/$tag$subdir" "$root/$name/install.sh"
+                $installer = "$root/$name/install.sh"
+                if ($case -eq 'failed') {
+                    $failed = "Graspace-$failedTag-$platform"
+                    tar -xzf "upgrade/failed/$failed.tar.gz" -C $env:HOME
+                    $installer = "$env:HOME/$failed/install.sh"
+                }
+                Test-Upgrade $case "$releases/$oldTag$subdir" "$releases/$active$subdir" $installer
             }
             $target = (Get-Item $link -Force).ResolvedTarget
-            $expectedTarget = $IsMacOS ? "$releases/$tag/Graspace.app" : "$releases/$tag/gsp-gui"
+            $expectedTarget = $IsMacOS ? "$releases/$active/Graspace.app" : "$releases/$active/gsp-gui"
             if ($target -ne $expectedTarget -or !(Test-Path $target)) { throw "Broken install link: $link -> $target" }
-            $bin = "$releases/$tag$subdir"
-            & "$PSScriptRoot/check.ps1" "$releases/$tag"
+            $bin = "$releases/$active$subdir"
+            & "$PSScriptRoot/check.ps1" "$releases/$active"
             if ($IsLinux -and (ldd "$bin/gsp-gui" | Select-String 'not found')) { throw 'Missing GUI library' }
-            Test-Core "$bin/herdr/herdr-core"
+            Test-Core "$bin/herdr/herdr-core" ($case -eq 'failed' ? '0.1.22' : $expected)
         }
     }
 } finally {

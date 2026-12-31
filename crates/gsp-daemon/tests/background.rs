@@ -49,7 +49,7 @@ impl Drop for Daemon {
     }
 }
 
-fn start(home: &Path, binary: &Path) -> io::Result<Daemon> {
+fn daemon_command(home: &Path, binary: &Path) -> io::Result<Command> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_gsp-daemon"));
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
@@ -73,14 +73,24 @@ fn start(home: &Path, binary: &Path) -> io::Result<Daemon> {
         command.env("PI_CODING_AGENT_DIR", home.join("adapter"));
         command.env_remove("PI_CODING_AGENT_SESSION_DIR");
     }
-    Ok(Daemon(
-        command
-            .env("GSP_DATA_DIR", home)
-            .env("GSP_HERDR", binary)
-            .env("XDG_STATE_HOME", home)
-            .env("XDG_CONFIG_HOME", home)
-            .spawn()?,
-    ))
+    command
+        .env("GSP_DATA_DIR", home)
+        .env("GSP_HERDR", binary)
+        .env("XDG_STATE_HOME", home)
+        .env("XDG_CONFIG_HOME", home);
+    Ok(command)
+}
+
+fn start(home: &Path, binary: &Path) -> io::Result<Daemon> {
+    Ok(Daemon(daemon_command(home, binary)?.spawn()?))
+}
+
+fn upgrade_command(home: &Path, binary: &Path) -> io::Result<Command> {
+    let mut command = daemon_command(home, binary)?;
+    command
+        .arg("--upgrade")
+        .arg(env!("CARGO_BIN_EXE_gsp-daemon"));
+    Ok(command)
 }
 
 fn connect(home: &Path) -> io::Result<Client> {
@@ -110,6 +120,8 @@ fn main() -> io::Result<()> {
     if let Some(file) = env::var_os("GSP_TEST_HERDR") {
         real(Path::new(&file))?;
     }
+    upgrade::rollback("fail-start")?;
+    upgrade::rollback("fail-core")?;
     failed_observation()?;
     archive()?;
     recovery()?;
@@ -227,16 +239,7 @@ fn main() -> io::Result<()> {
     assert_eq!(restored.settings()?, settings);
     let old = home.path().join("old-core");
     std::fs::write(&old, [])?;
-    let mut upgrade = Command::new(env!("CARGO_BIN_EXE_gsp-daemon"));
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut upgrade, 0x08000000);
-    let mut upgrade = Daemon(
-        upgrade
-            .arg("--upgrade")
-            .env("GSP_DATA_DIR", home.path())
-            .env("GSP_HERDR", &binary)
-            .spawn()?,
-    );
+    let mut upgrade = Daemon(upgrade_command(home.path(), &binary)?.spawn()?);
     for _ in 0..100 {
         if daemon.0.try_wait()?.is_some() {
             break;
@@ -1004,6 +1007,9 @@ fn stub() -> io::Result<()> {
     assert!(env::var("HC_SESSION").unwrap().starts_with("graspace-"));
     let socket = env::var("HC_SOCKET").unwrap();
     let old = Path::new(&env::var_os("GSP_DATA_DIR").unwrap()).join("old-core");
+    if std::fs::remove_file(old.with_file_name("fail-core")).is_ok() {
+        return Err(io::Error::other("core failed during restart"));
+    }
     #[cfg(unix)]
     let _ = std::fs::remove_file(&socket);
     let listener = ListenerOptions::new()
@@ -1066,6 +1072,16 @@ fn stub() -> io::Result<()> {
                     assert!(old.with_file_name("asked").exists());
                     std::fs::write(old.with_file_name("killed"), [])?;
                     json!({})
+                }
+                "terminal.list"
+                    if !old.exists()
+                        && std::fs::remove_file(old.with_file_name("fail-start")).is_ok() =>
+                {
+                    // Model an incompatible migration before the new daemon is ready.
+                    for name in ["sessions", "settings"] {
+                        std::fs::write(old.with_file_name(name), b"future format")?;
+                    }
+                    json!(null)
                 }
                 "terminal.list" => {
                     let exited = Path::new(&env::var_os("GSP_DATA_DIR").unwrap())

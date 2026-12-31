@@ -37,7 +37,7 @@ pub fn run() -> anyhow::Result<()> {
     } else {
         None
     };
-    let (client, rows, lease) = shell::Shell::open()?;
+    let (client, rows, home) = shell::Shell::open()?;
     let settings = client.settings()?;
     let shells = client.shells()?;
     let failure = Rc::new(RefCell::new(None));
@@ -53,15 +53,6 @@ pub fn run() -> anyhow::Result<()> {
         }
         sidebar::set_theme(settings.theme, cx);
         input::init(cx);
-        cx.spawn(async move |cx| {
-            while !lease.closing() {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(500))
-                    .await;
-            }
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
         if let Err(e) = render::fonts(cx) {
             *failure.borrow_mut() = Some(e);
             cx.quit();
@@ -97,6 +88,17 @@ pub fn run() -> anyhow::Result<()> {
         cx.spawn(async move |cx| {
             let outcome = async {
                 let (_handle, _pane) = open.await?;
+                // The installer treats the lease as proof the window opened.
+                let lease = gsp_daemon::upgrade::WindowLease::acquire(&home)?;
+                cx.spawn(async move |cx| {
+                    while !lease.closing() {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(500))
+                            .await;
+                    }
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
                 #[cfg(all(debug_assertions, feature = "ui-smoke"))]
                 if let Some(steps) = steps {
                     smoke::drive(steps, _handle, _pane, cx).await?;

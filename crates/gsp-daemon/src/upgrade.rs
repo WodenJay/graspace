@@ -1,10 +1,10 @@
 use super::{Client, Reply, Request};
 use std::{
     env,
-    fs::File,
+    fs::{self, File},
     io,
-    path::Path,
-    process::{Command, Stdio},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -20,7 +20,7 @@ fn wait(mut ready: impl FnMut() -> io::Result<bool>) -> io::Result<()> {
     Ok(())
 }
 
-fn launch(path: &Path) -> io::Result<std::process::Child> {
+fn launch(path: &Path) -> io::Result<Child> {
     let mut command = Command::new(path);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
@@ -84,10 +84,102 @@ impl WindowLease {
     }
 }
 
+pub struct Failure {
+    pub version: String,
+    pub reason: String,
+}
+
+/// Kept separate from settings so the previous daemon can report a failed install.
+pub fn failure(home: &Path) -> io::Result<Option<Failure>> {
+    let path = home.join("install-failure");
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let (version, reason) = postcard::from_bytes(&fs::read(path)?).map_err(io::Error::other)?;
+    Ok(Some(Failure { version, reason }))
+}
+
+struct Backup {
+    path: PathBuf,
+    bytes: Option<Vec<u8>>,
+}
+
+impl Backup {
+    fn read(path: PathBuf) -> io::Result<Self> {
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        Ok(Self { path, bytes })
+    }
+
+    fn restore(self) -> io::Result<()> {
+        match self.bytes {
+            Some(bytes) => super::save(&self.path, bytes),
+            None => match fs::remove_file(self.path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            },
+        }
+    }
+}
+
+fn stop(child: &mut Child) {
+    // Never use QuitAll: the core and its workers belong to the next daemon.
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn start(home: &Path, binary: &Path, reopen: bool) -> io::Result<()> {
+    let mut daemon = launch(binary)?;
+    let result = (|| {
+        // A stalled startup can accept a connection without answering it.
+        let dir = home.to_owned();
+        let probe = thread::spawn(move || {
+            wait(|| Ok(Client::connect(&dir).and_then(|c| c.sessions()).is_ok()))
+        });
+        wait(|| {
+            if daemon.try_wait()?.is_some() {
+                return Err(io::Error::other("replacement daemon exited"));
+            }
+            Ok(probe.is_finished())
+        })?;
+        probe.join().unwrap()?;
+        if reopen {
+            let mut gui =
+                launch(&binary.with_file_name(format!("gsp-gui{}", env::consts::EXE_SUFFIX)))?;
+            let ready = wait(|| {
+                if gui.try_wait()?.is_some() {
+                    return Err(io::Error::other("replacement window exited"));
+                }
+                Ok(!available(&File::open(home.join("window.lock"))?)?)
+            });
+            if ready.is_err() {
+                stop(&mut gui);
+            }
+            ready?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        stop(&mut daemon);
+    }
+    result
+}
+
 /// Run from the new package. An inactive installation should stay inactive.
-pub fn apply(home: &Path) -> io::Result<()> {
+pub fn apply(home: &Path, previous: Option<&Path>) -> io::Result<()> {
     if !home.join("daemon.lock").try_exists()? {
         return Ok(());
+    }
+    let replacement = env::current_exe()?;
+    // A same-build restart has no separate installation to switch back to.
+    let previous = previous.unwrap_or(&replacement);
+    File::open(previous)?;
+    let failure = home.join("install-failure");
+    if failure.try_exists()? {
+        fs::remove_file(&failure)?;
     }
     let daemon = File::create(home.join("daemon.lock"))?;
     if available(&daemon)? {
@@ -105,18 +197,32 @@ pub fn apply(home: &Path) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     wait(|| available(&daemon))?;
+    // Only snapshot after the previous daemon's last write. Keep the *current*
+    // core owner: the old daemon can hand it back to its own pinned version.
+    let backup = ["sessions", "settings"].map(|name| Backup::read(home.join(name)));
     drop(daemon);
-    let mut child = launch(&env::current_exe()?)?;
-    wait(|| {
-        if child.try_wait()?.is_some() {
-            return Err(io::Error::other("replacement daemon exited"));
-        }
-        Ok(Client::connect(home).and_then(|c| c.sessions()).is_ok())
-    })?;
     drop(installer);
     drop(window);
-    if reopen {
-        launch(&env::current_exe()?.with_file_name(format!("gsp-gui{}", env::consts::EXE_SUFFIX)))?;
+    let result = (|| {
+        let [sessions, settings] = backup;
+        let records = [sessions?, settings?];
+        if let Err(error) = start(home, &replacement, reopen) {
+            for record in records {
+                record.restore()?;
+            }
+            return Err(error);
+        }
+        Ok(())
+    })();
+    if let Err(error) = &result {
+        let record = super::save(
+            &failure,
+            postcard::to_stdvec(&(gsp_core::VERSION, error.to_string()))
+                .map_err(io::Error::other)?,
+        );
+        super::Backend::recover(home, previous)?;
+        start(home, previous, reopen)?;
+        record?;
     }
-    Ok(())
+    result
 }

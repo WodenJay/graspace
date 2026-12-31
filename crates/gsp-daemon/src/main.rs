@@ -7,7 +7,8 @@ fn main() -> io::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::home_dir().expect("user home").join(".graspace"));
     if env::args_os().nth(1).as_deref() == Some("--upgrade".as_ref()) {
-        return gsp_daemon::upgrade::apply(&home);
+        let previous = env::args_os().nth(2).map(PathBuf::from);
+        return gsp_daemon::upgrade::apply(&home, previous.as_deref());
     }
     gsp_daemon::run(&home)
 }
