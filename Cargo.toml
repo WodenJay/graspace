@@ -6,3 +6,9 @@ resolver = "3"
 version = "0.1.0"
 edition = "2024"
 publish = false
+
+[workspace.lints.clippy]
+self_named_module_files = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
