@@ -23,6 +23,7 @@ Invoke-Window @(
     'settle', 'capture emptyActive', 'click archived', 'settle', 'capture archived'
 )
 Invoke-Window @(
-    'wait PS >', 'type pwsh -NoProfile -Command Start-Sleep 20', 'key enter', 'settle',
+    'wait No active sessions', 'key ctrl-shift-n', 'wait PS >',
+    'type pwsh -NoProfile -Command Start-Sleep 20', 'key enter', 'settle',
     'click more-3', 'key a', 'settle', 'settle', 'capture archive', 'key enter', 'wait No active sessions', 'settle', 'capture empty'
 )
