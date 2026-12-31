@@ -22,7 +22,7 @@ pub struct Pane {
     pub(super) metrics: Metrics,
     pub(super) family: SharedString,
     images: render::Textures,
-    last_font: f32,
+    last_metrics: Metrics,
     pub(crate) composition: input::Composition,
     pub(crate) pending_chars: usize,
     grid: Grid,
@@ -46,9 +46,14 @@ impl Pane {
         next: &gsp_core::Settings,
         cx: &mut Context<Self>,
     ) {
-        self.family = next.font.clone().into();
-        if next.font_size != old.font_size {
-            self.metrics = Metrics::new(next.font_size.into());
+        if next.font != old.font || next.font_size != old.font_size {
+            self.family = next.font.clone().into();
+            let size = if next.font_size == old.font_size {
+                self.metrics.font
+            } else {
+                next.font_size.into()
+            };
+            self.metrics = Metrics::new(&self.family, size, cx);
         }
 
         cx.notify();
@@ -69,7 +74,8 @@ impl Pane {
             }
         })
         .detach();
-        let metrics = Metrics::new(settings.font_size.into());
+        let family = settings.font.clone().into();
+        let metrics = Metrics::new(&family, settings.font_size.into(), cx);
         let grid = grid(window, sidebar_width, metrics);
         let (tx, latest, responses) = shell.start(grid, metrics);
         let _ = tx.send(Input::Theme(theme));
@@ -123,8 +129,8 @@ impl Pane {
         Self {
             sidebar_width,
             metrics,
-            family: settings.font.clone().into(),
-            last_font: metrics.font,
+            family,
+            last_metrics: metrics,
             images: Default::default(),
             reading: Reading::default(),
             focus,
@@ -144,8 +150,8 @@ impl Pane {
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let next = grid(window, self.sidebar_width, self.metrics);
-        if self.grid != next || self.last_font != self.metrics.font {
-            self.last_font = self.metrics.font;
+        if self.grid != next || self.last_metrics != self.metrics {
+            self.last_metrics = self.metrics;
             self.grid = next;
             let _ = self.tx.send(Input::Resize(next, self.metrics));
         }

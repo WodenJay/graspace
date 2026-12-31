@@ -1,21 +1,27 @@
 use crate::{input::command, pane::Pane, shell::Input};
 use gpui_kit::{
-    Context, Div, InteractiveElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, Styled, div, point,
+    App, Context, Div, InteractiveElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Styled,
+    div, point, px,
 };
 use gsp_terminal::{MouseAction as Action, MouseButton as Button, MouseMods, Screen};
 use std::{cell::Cell, rc::Rc, sync::mpsc::Sender};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Metrics {
     pub width: f32,
     pub height: f32,
     pub font: f32,
 }
 impl Metrics {
-    pub fn new(font: f32) -> Self {
+    pub fn new(family: &SharedString, font: f32, cx: &App) -> Self {
+        let system = cx.text_system();
+        let id = system.resolve_font(&gpui_kit::font(family.clone()));
+        let width = system
+            .ch_advance(id, px(font))
+            .unwrap_or_else(|_| system.layout_width(id, px(font), '0'));
         Self {
-            width: (font * 0.61).round(),
+            width: f32::from(width).round().max(1.),
             height: (font * 1.6).round(),
             font,
         }
@@ -124,7 +130,8 @@ impl Pane {
                 }
                 "=" | "+" | "-" => {
                     let delta = if key == "-" { -1. } else { 1. };
-                    self.metrics = Metrics::new((self.metrics.font + delta).clamp(8., 32.));
+                    self.metrics =
+                        Metrics::new(&self.family, (self.metrics.font + delta).clamp(8., 32.), cx);
                     cx.notify();
                     return true;
                 }
