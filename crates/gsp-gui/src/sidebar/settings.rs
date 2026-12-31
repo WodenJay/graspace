@@ -634,31 +634,15 @@ impl Desktop {
         dropdown(
             "font-menu",
             picker("font", self.settings.font.clone()),
-            move |mut menu, _, cx| {
-                let installed = cx.text_system().all_font_names();
-                for name in [
-                    "JetBrainsMono Nerd Font Mono",
-                    "Consolas",
-                    "Cascadia Mono",
-                    "Courier New",
-                    "Menlo",
-                    "Monaco",
-                    "DejaVu Sans Mono",
-                    "Liberation Mono",
-                    "Fira Code",
-                ] {
-                    if name != "JetBrainsMono Nerd Font Mono"
-                        && !installed.iter().any(|f| f == name)
-                    {
-                        continue;
-                    }
+            move |mut menu, window, cx| {
+                for name in crate::fonts::families(window, cx) {
                     let view = view.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(name)
+                        PopupMenuItem::new(name.clone())
                             .checked(view.read(cx).settings.font == name)
                             .on_click(move |_, _, cx| {
                                 view.update(cx, |this, cx| {
-                                    this.change(|s| s.font = name.into(), cx)
+                                    this.change(|s| s.font = name.clone(), cx)
                                 })
                             }),
                     );
