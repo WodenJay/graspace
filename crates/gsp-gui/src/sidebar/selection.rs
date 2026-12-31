@@ -147,6 +147,7 @@ mod tests {
         });
         Sidebar {
             playground_folded: false,
+            temporary_playground: true,
             selected: None,
             rows: rows.collect(),
             archived: Vec::new(),

@@ -11,7 +11,6 @@ use gpui_kit::{
 };
 use gsp_core::{PLAYGROUND, PastConversation};
 use jiff::{Timestamp, Zoned};
-use std::time::Duration;
 
 const ROW_HEIGHT: f32 = space::SECTION + space::XS;
 
@@ -22,7 +21,7 @@ pub(super) struct Past {
     hits: Vec<usize>,
     list: ListState,
     focused: Option<(String, FocusHandle)>,
-    _poll: Task<()>,
+    _poll: Option<Task<()>>,
 }
 
 impl Past {
@@ -69,42 +68,23 @@ impl Desktop {
             }
         })
         .detach();
-        let client = self.preferences.clone();
-        let poll = cx.spawn_in(w, async move |this, cx| {
-            if workspace == PLAYGROUND {
-                return;
-            }
-            loop {
-                let reader = client.clone();
-                let result = cx
-                    .background_executor()
-                    .spawn(async move { reader.conversations(workspace) })
-                    .await;
-                let delay = if matches!(result, Ok(None)) {
-                    100
-                } else {
-                    2000
-                };
-                if let Ok(Some(rows)) = result
-                    && this
-                        .update_in(cx, |this, _, cx| {
-                            if let Some(past) = &mut this.past
-                                && past.workspace == workspace
-                                && past.rows != rows
-                            {
-                                past.rows = rows;
-                                past.filter(cx, false);
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
-                {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(delay))
-                    .await;
-            }
+        let poll = (workspace != PLAYGROUND).then(|| {
+            self.poll_history(
+                w,
+                cx,
+                move |reader| reader.conversations(workspace),
+                move |this, result, _, cx| {
+                    if let Ok(rows) = result
+                        && let Some(past) = &mut this.past
+                        && past.workspace == workspace
+                        && past.rows != rows
+                    {
+                        past.rows = rows;
+                        past.filter(cx, false);
+                        cx.notify();
+                    }
+                },
+            )
         });
         self.past = Some(Past {
             workspace,

@@ -204,6 +204,7 @@ impl Organization {
             .partition(|w| !self.archived_workspaces.contains(&w.id));
         Sidebar {
             playground_folded: self.playground_folded,
+            temporary_playground: self.playground_directory.is_none(),
             selected: self.selected,
             selected_workspace: self.selected_workspace,
             rows,

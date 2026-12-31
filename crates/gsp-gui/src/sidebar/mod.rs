@@ -186,6 +186,37 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    fn poll_history<T: Send + 'static>(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        read: impl Fn(&Client) -> io::Result<Option<Vec<T>>> + Copy + Send + 'static,
+        apply: impl Fn(&mut Self, io::Result<Vec<T>>, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Task<()> {
+        let client = self.preferences.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let reader = client.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { read(&reader) })
+                    .await;
+                let delay = if let Some(rows) = result.transpose() {
+                    if this
+                        .update_in(cx, |this, w, cx| apply(this, rows, w, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_millis(100)
+                };
+                cx.background_executor().timer(delay).await;
+            }
+        })
+    }
+
     pub fn new(
         client: Client,
         sidebar: Sidebar,

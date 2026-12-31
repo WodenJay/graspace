@@ -13,7 +13,6 @@ use gpui_kit::{
     *,
 };
 use gsp_core::HistoryFolder;
-use std::time::Duration;
 
 pub(super) struct Picker {
     input: Entity<InputState>,
@@ -74,59 +73,42 @@ impl Desktop {
             }
         })
         .detach();
-        let client = self.preferences.clone();
-        let poll = cx.spawn_in(w, async move |this, cx| {
-            loop {
-                let reader = client.clone();
-                let result = cx
-                    .background_executor()
-                    .spawn(async move { reader.history_folders() })
-                    .await;
-                let delay = if matches!(result, Ok(None)) {
-                    100
-                } else {
-                    2000
+        let poll = self.poll_history(
+            w,
+            cx,
+            gsp_daemon::Client::history_folders,
+            |this, result, w, cx| {
+                let Some(picker) = &mut this.first_open else {
+                    return;
                 };
-                if !matches!(result, Ok(None))
-                    && this
-                        .update_in(cx, |this, w, cx| {
-                            let Some(picker) = &mut this.first_open else {
-                                return;
-                            };
-                            let folders = result.unwrap_or_default().unwrap_or_default();
-                            if !picker.loading && folders == picker.folders {
-                                return;
-                            }
-                            let focus = this.focus.is_focused(w)
-                                && this.settings_page.is_none()
-                                && this.quick.is_none();
-                            if focus && picker.folders.is_empty() && !folders.is_empty() {
-                                picker.input.update(cx, |input, cx| input.focus(w, cx));
-                            }
-                            let selected = picker
-                                .hits
-                                .get(picker.selected)
-                                .map(|&i| picker.folders[i].directory.clone());
-                            picker.loading = false;
-                            picker.folders = folders;
-                            picker.filter(cx);
-                            if let Some(index) = picker.hits.iter().position(|&i| {
-                                Some(&picker.folders[i].directory) == selected.as_ref()
-                            }) {
-                                picker.selected = index;
-                                picker.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
-                            }
-                            cx.notify();
-                        })
-                        .is_err()
-                {
-                    break;
+                let folders = result.unwrap_or_default();
+                if !picker.loading && folders == picker.folders {
+                    return;
                 }
-                cx.background_executor()
-                    .timer(Duration::from_millis(delay))
-                    .await;
-            }
-        });
+                let focus = this.focus.is_focused(w)
+                    && this.settings_page.is_none()
+                    && this.quick.is_none();
+                if focus && picker.folders.is_empty() && !folders.is_empty() {
+                    picker.input.update(cx, |input, cx| input.focus(w, cx));
+                }
+                let selected = picker
+                    .hits
+                    .get(picker.selected)
+                    .map(|&i| picker.folders[i].directory.clone());
+                picker.loading = false;
+                picker.folders = folders;
+                picker.filter(cx);
+                if let Some(index) = picker
+                    .hits
+                    .iter()
+                    .position(|&i| Some(&picker.folders[i].directory) == selected.as_ref())
+                {
+                    picker.selected = index;
+                    picker.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+                }
+                cx.notify();
+            },
+        );
         self.first_open = Some(Picker {
             input,
             folders: vec![],
@@ -217,9 +199,7 @@ impl Desktop {
             } else {
                 "Playground"
             },
-            if self.sidebar.workspace(gsp_core::PLAYGROUND).directory
-                == std::env::temp_dir().join("graspace-playground")
-            {
+            if self.sidebar.temporary_playground {
                 "Temporary folder"
             } else {
                 ""
@@ -233,7 +213,9 @@ impl Desktop {
             .when(empty, |el| el.flex_col())
             .child(open)
             .child(play);
-        let chart = ((width - 420.) / 4.).floor().clamp(0., 84.) as usize;
+        let chart = ((width - 420.) / 4.)
+            .floor()
+            .clamp(0., HistoryFolder::ACTIVITY_DAYS as f32) as usize;
         let subtitle = if picker.loading {
             "Looking for pi conversations…"
         } else if empty {

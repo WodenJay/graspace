@@ -46,6 +46,10 @@ pub struct HistoryFolder {
     pub activity: Vec<u32>,
 }
 
+impl HistoryFolder {
+    pub const ACTIVITY_DAYS: usize = 12 * 7;
+}
+
 pub const PLAYGROUND: u64 = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +68,7 @@ pub enum Removal {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidebar {
     pub playground_folded: bool,
+    pub temporary_playground: bool,
     pub selected: Option<u64>,
     pub rows: Vec<SessionRow>,
     pub archived: Vec<SessionRow>,

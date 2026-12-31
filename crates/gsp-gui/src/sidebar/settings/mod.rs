@@ -77,6 +77,17 @@ enum Section {
     Updates,
 }
 
+impl Section {
+    fn title(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::Usage => "Usage",
+            Self::Updates => "Updates",
+        }
+    }
+}
+
 pub(super) struct Page {
     section: Section,
     usage: Option<usage::Dashboard>,
@@ -273,12 +284,13 @@ impl Desktop {
                     .mb(px(space::LG))
                     .on_click(cx.listener(|this, _, w, cx| this.close_settings(w, cx))),
             );
-        for (section, id, icon, title) in [
-            (Section::General, "general", "sliders-horizontal", "General"),
-            (Section::Appearance, "appearance", "palette", "Appearance"),
-            (Section::Usage, "usage", "chart-column", "Usage"),
-            (Section::Updates, "updates", "refresh-cw", "Updates"),
+        for (section, id, icon) in [
+            (Section::General, "general", "sliders-horizontal"),
+            (Section::Appearance, "appearance", "palette"),
+            (Section::Usage, "usage", "chart-column"),
+            (Section::Updates, "updates", "refresh-cw"),
         ] {
+            let title = section.title();
             let selected = page.section == section;
             let color = if selected {
                 colors.ink
@@ -320,24 +332,20 @@ impl Desktop {
                     })),
             );
         }
-        let (title, subtitle, rows) = match page.section {
+        let (subtitle, rows) = match page.section {
             Section::General => (
-                "General",
                 "Choose how sessions start and when to get notified",
                 self.general(cx),
             ),
             Section::Appearance => (
-                "Appearance",
                 "Choose the colors and fonts you see in the app",
                 self.appearance(cx),
             ),
             Section::Usage => (
-                "Usage",
                 "All pi conversations on this computer, including those started outside Graspace",
                 page.usage.as_ref().unwrap().render(self, window, cx),
             ),
             Section::Updates => (
-                "Updates",
                 "Check for new versions and choose how to get them",
                 self.updates(cx),
             ),
@@ -379,7 +387,7 @@ impl Desktop {
                             .text_size(px(type_size::TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .mb(px(space::XS))
-                            .child(title),
+                            .child(page.section.title()),
                     )
                     .child(div().text_color(rgb(colors.secondary)).child(subtitle))
                     .child(rows)

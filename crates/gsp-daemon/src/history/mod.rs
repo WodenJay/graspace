@@ -84,7 +84,7 @@ fn summarize(index: &Index) -> Snapshot {
             directory: record.directory.clone(),
             last_used: record.last_used,
             count: 0,
-            activity: vec![0; 84],
+            activity: vec![0; HistoryFolder::ACTIVITY_DAYS],
         });
         folder.count += 1;
         if record.last_used > folder.last_used {
@@ -96,8 +96,10 @@ fn summarize(index: &Index) -> Snapshot {
         };
         let day = start.to_zoned(today.time_zone().clone()).date();
         let ago = day.until(today.date()).unwrap().get_days();
-        if (0..84).contains(&ago) {
-            folder.activity[83 - ago as usize] += 1;
+        if let Ok(days) = usize::try_from(ago)
+            && let Some(count) = folder.activity.iter_mut().rev().nth(days)
+        {
+            *count += 1;
         }
     }
     let mut folders: Vec<_> = folders.into_values().collect();
