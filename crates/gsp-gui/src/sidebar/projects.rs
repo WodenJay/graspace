@@ -105,6 +105,33 @@ impl Desktop {
         }
     }
 
+    // Rows move when pinned; headings stay in place when renamed.
+    fn focus_key(&self, i: usize) -> ElementId {
+        match self.items[i] {
+            Item::Session(row) => ("session", self.sidebar.rows[row].session.id).into(),
+            _ => ("group", i).into(),
+        }
+    }
+
+    fn focus_item(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        // The target can be outside the virtual list's mounted range.
+        self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        focus.focus(w, cx);
+        self.row_focus = Some((self.focus_key(i), focus));
+        cx.notify();
+    }
+
+    pub(super) fn focus_session(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.items.iter().position(
+            |item| matches!(item, Item::Session(row) if self.sidebar.rows[*row].session.id == id),
+        ) {
+            self.focus_item(i, w, cx);
+        } else {
+            self.pane_focus(cx).focus(w, cx);
+        }
+    }
+
     pub(super) fn row_key(
         &mut self,
         i: usize,
@@ -138,12 +165,7 @@ impl Desktop {
             }) else {
                 return;
             };
-            // The target can be outside the virtual list's mounted range.
-            self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
-            let focus = cx.focus_handle().tab_index(0).tab_stop(true);
-            focus.focus(w, cx);
-            self.row_focus = Some((next, focus));
-            cx.notify();
+            self.focus_item(next, w, cx);
         } else {
             return;
         }
@@ -155,7 +177,7 @@ impl Desktop {
         let focus = self
             .row_focus
             .as_ref()
-            .filter(|(target, _)| *target == i)
+            .filter(|(target, _)| *target == self.focus_key(i))
             .map(|(_, handle)| handle);
         let colors = self.colors();
         match &self.items[i] {
@@ -311,7 +333,9 @@ impl Desktop {
                         button(format!("pin-{id}"), if pinned { "pin-off" } else { "pin" })
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 cx.stop_propagation();
-                                this.pane_focus(cx).focus(w, cx);
+                                if !w.last_input_was_keyboard() {
+                                    this.pane_focus(cx).focus(w, cx);
+                                }
                                 this.organize(Organize::Pin(id, !pinned));
                             })),
                     )

@@ -23,6 +23,7 @@ pub(super) struct Menu {
     target: Target,
     position: Point<Pixels>,
     popup: Entity<PopupMenu>,
+    restore: FocusHandle,
 }
 impl Menu {
     pub(super) fn layer(&self, opacity: f32, open: bool) -> impl IntoElement + use<> {
@@ -55,6 +56,12 @@ impl Desktop {
             .clone()
     }
 
+    pub(super) fn return_focus(&self, w: &Window, cx: &App) -> FocusHandle {
+        w.focused(cx)
+            .filter(|_| w.last_input_was_keyboard())
+            .unwrap_or_else(|| self.pane_focus(cx))
+    }
+
     pub(super) fn rename(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.sidebar.rows.iter().find(|r| r.session.id == id) else {
             return;
@@ -83,7 +90,7 @@ impl Desktop {
                     this.organize(Organize::Rename(id, text.to_string()));
                 }
                 if !matches!(event, InputEvent::Blur) {
-                    this.pane_focus(cx).focus(w, cx);
+                    this.focus_session(id, w, cx);
                 }
                 cx.notify();
             }
@@ -108,7 +115,12 @@ impl Desktop {
         });
         let first = Cell::new(true);
         let view = cx.weak_entity();
-        self.pane_focus(cx).focus(w, cx);
+        // The menu still owns focus until its item callback returns.
+        if let Some(menu) = &self.menu {
+            menu.restore.focus(w, cx);
+        } else {
+            self.return_focus(w, cx).focus(w, cx);
+        }
         w.open_alert_dialog(cx, move |dialog, w, cx| {
             if !remove && first.replace(false) {
                 input.update(cx, |input, cx| {
@@ -127,7 +139,9 @@ impl Desktop {
                 .close_button(false)
                 .ok_text(if remove { "Remove project" } else { "Save" });
             let dialog = if remove {
-                dialog.child("Its sessions move to Unsorted. Nothing is stopped.")
+                dialog
+                    .ok_variant(component::button::ButtonVariant::Secondary)
+                    .child("Its sessions move to Unsorted. Nothing is stopped.")
             } else {
                 dialog.child(Input::new(&input))
             };
@@ -222,7 +236,8 @@ impl Desktop {
             }
             _ => unreachable!(),
         }
-        let focus = self.pane_focus(cx);
+        let restore = self.return_focus(w, cx);
+        let focus = restore.clone();
         let archive = if let Target::Session(id) = target {
             Some(
                 item("Archive    A", "archive")
@@ -273,6 +288,7 @@ impl Desktop {
             target,
             position,
             popup,
+            restore,
         });
         cx.notify();
     }
@@ -288,8 +304,8 @@ impl Desktop {
                 (Target::Session(_), "p" | "r" | "m" | "a") | (Target::Project(_), "r") => (),
                 _ => return,
             }
+            menu.restore.focus(w, cx);
             self.leaving_menu = self.menu.take();
-            self.pane_focus(cx).focus(w, cx);
             match target {
                 Target::Session(id) if key.key == "p" => {
                     if let Some(r) = self.sidebar.rows.iter().find(|r| r.session.id == id) {
@@ -303,9 +319,10 @@ impl Desktop {
                 Target::Session(id) => self.rename(id, w, cx),
                 _ => self.project_dialog(target, w, cx),
             }
-        } else if key.key == "escape" {
-            self.rename = None;
-            self.pane_focus(cx).focus(w, cx);
+        } else if key.key == "escape"
+            && let Some((id, _)) = self.rename.take()
+        {
+            self.focus_session(id, w, cx);
         } else {
             return;
         }

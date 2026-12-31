@@ -69,6 +69,15 @@ pub async fn drive(
                     _ => w.click(id, cx),
                 }
             })?,
+            "focused" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                let element = w.try_find(SharedString::from(value.to_owned()));
+                ensure!(
+                    element.is_some_and(|el| el.visible() && el.focused() == Some(true)),
+                    "expected focus on {value}"
+                );
+                Ok(())
+            })??,
             "type" => handle.update(cx, |_, w, cx| w.input(value, cx))?,
             "key" => handle.update(cx, |_, w, cx| w.press(value, cx))?,
             "mark" | "commit" | "paste" => handle.update(cx, |_, window, cx| {
@@ -157,7 +166,12 @@ pub async fn drive(
             }
             "reduce-motion" => cx.update(|cx| cx.set_reduce_motion(true)),
             "settle" => {
-                for _ in 0..10 {
+                let frames = if value.is_empty() {
+                    10
+                } else {
+                    value.parse::<u8>()?
+                };
+                for _ in 0..frames {
                     handle.update(cx, |_, w, cx| w.render_frame(cx))?;
                     cx.background_executor()
                         .timer(Duration::from_millis(32))

@@ -13,6 +13,6 @@ Invoke-Window @(
 )
 Invoke-Window @(
     'wait 6127', 'capture reopened', 'right-click group-1', 'settle', 'key down', 'key down', 'capture project-menu', 'key enter',
-    'settle', 'capture remove', 'key enter', 'settle',
+    'settle', 'capture remove', 'focused cancel', 'key tab', 'focused ok', 'key enter', 'settle',
     'type 7100+27', 'key enter', 'wait 7127', 'capture removed'
 )

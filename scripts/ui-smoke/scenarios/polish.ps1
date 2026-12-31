@@ -6,15 +6,17 @@ Invoke-Window @(
     'click choose-workspace', 'settle', 'capture new', 'key escape', 'settle',
     'key ctrl-shift-f6', 'key tab', 'key tab', 'key tab', 'settle', 'capture workspaceFocus',
     'key tab', 'key tab', 'key end', 'settle', 'capture rowFocus', 'key shift-f10', 'settle', 'capture menu',
-    'key p', 'settle', 'capture pinned', 'click group-0', 'settle', 'capture folded', 'click group-0', 'settle', 'capture expanded',
+    'key p', 'settle 2', 'capture pinning', 'settle', 'capture pinned',
+    'click group-0', 'settle', 'capture folded', 'click group-0', 'settle 2', 'capture expanding', 'settle', 'capture expanded',
     'click new-project', 'settle', 'capture project', 'key escape', 'settle',
-    'key ctrl-shift-p', 'settle', 'capture search', 'key escape', 'settle',
+    'key ctrl-shift-p', 'settle 1', 'capture opening', 'settle', 'capture search', 'key escape', 'settle 1', 'capture closing', 'settle',
     'click settings', 'settle', 'capture settings', 'click font', 'settle', 'capture font', 'key escape', 'settle',
     'click shell', 'settle', 'capture shell', 'key escape', 'settle', 'click theme-light', 'settle', 'capture preferences',
     'key escape', 'settle', 'capture light', 'click settings', 'settle', 'click theme-dark',
     'key escape', 'settle',
-    'key ctrl-shift-b', 'settle', 'capture collapsed', 'key ctrl-shift-b', 'settle',
-    'reduce-motion', 'key ctrl-shift-b', 'capture reduced', 'key ctrl-shift-b',
+    'key ctrl-shift-b', 'settle 2', 'capture collapsing', 'settle', 'capture collapsed', 'key ctrl-shift-b', 'settle',
+    'reduce-motion', 'key ctrl-shift-b', 'capture reduced', 'key ctrl-shift-b', 'capture restored',
+    'key ctrl-shift-p', 'capture reducedOpen', 'key escape', 'capture reducedClose',
     'click browse', 'settle', 'capture active', 'type zzzyyy', 'settle', 'capture noResults',
     'click browse', 'settle', 'click archived', 'settle', 'capture emptyArchived',
     'click active', 'settle', 'click sort', 'settle', 'capture sort', 'key escape', 'settle',
@@ -23,7 +25,9 @@ Invoke-Window @(
     'settle', 'capture emptyActive', 'click archived', 'settle', 'capture archived'
 )
 Invoke-Window @(
-    'wait No active sessions', 'key ctrl-shift-n', 'wait PS >',
+    'wait No active sessions', 'click settings', 'settle', 'click prefer-terminal', 'key escape', 'settle',
+    'key ctrl-shift-n', 'wait PS >',
     'type pwsh -NoProfile -Command Start-Sleep 20', 'key enter', 'settle',
-    'click more-3', 'key a', 'settle', 'settle', 'capture archive', 'key enter', 'wait No active sessions', 'settle', 'capture empty'
+    'click more-3', 'key a', 'settle', 'settle', 'capture archive', 'focused cancel',
+    'key tab', 'focused ok', 'key enter', 'wait No active sessions', 'settle', 'capture empty'
 )

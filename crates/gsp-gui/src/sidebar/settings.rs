@@ -118,6 +118,7 @@ impl Desktop {
             *name == "JetBrainsMono Nerd Font Mono" || installed.iter().any(|f| f == name)
         })
         .collect();
+        let restore = self.return_focus(window, cx);
         window.open_dialog(cx, move |dialog, _, cx| {
             let this = desktop.read(cx);
             let s = &this.settings;
@@ -242,12 +243,10 @@ impl Desktop {
             );
             let notifications = desktop.clone();
             let quit = desktop.clone();
-            let focus = this
-                .pane
-                .as_ref()
-                .map_or(&this.focus, |pane| &pane.read(cx).focus)
-                .clone();
+            let focus = restore.clone();
             dialog
+                // Enter activates the focused setting; there is no form to submit.
+                .on_ok(|_, _, _| false)
                 .on_close(move |_, window, cx| focus.focus(window, cx))
                 .centered()
                 .entrance(component::dialog::DialogEntrance::FadeSlide)

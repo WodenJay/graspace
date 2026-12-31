@@ -154,9 +154,14 @@ pub(super) fn section(label: &'static str, colors: Colors) -> Div {
 }
 
 impl Desktop {
-    pub(super) fn toggle_button(colors: Colors, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn toggle_button(
+        &self,
+        colors: Colors,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         div()
             .id("toggle-sidebar")
+            .track_focus(&self.toggle_focus)
             .keyboard(colors)
             .size(px(28.))
             .flex()
@@ -171,7 +176,6 @@ impl Desktop {
 
     fn workspace_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let desktop = cx.weak_entity();
-        let restore = self.pane_focus(cx);
         let has_agent = self.has_agent;
         super::dropdown::dropdown(
             "workspace-menu",
@@ -180,9 +184,7 @@ impl Desktop {
                 .size(px(28.))
                 .icon(Icon::default().path("icons/chevron-down.svg")),
             move |menu, window, cx| {
-                let mut menu = menu
-                    .action_context(restore.clone())
-                    .label("Start in a workspace");
+                let mut menu = menu.label("Start in a workspace");
                 for (kind, label, icon) in [
                     (
                         Kind::Agent,
@@ -398,7 +400,7 @@ impl Desktop {
                             .on_click(cx.listener(|this, _, w, cx| this.open_quick(w, cx)))
                             .child(icon("search", colors.muted)),
                     )
-                    .child(Self::toggle_button(colors, cx)),
+                    .when(!self.hidden, |el| el.child(self.toggle_button(colors, cx))),
             )
             .child(
                 div()
@@ -477,7 +479,7 @@ impl Render for Desktop {
             .px(px(24.))
             .overflow_hidden()
             .when(self.hidden, |el| {
-                el.pl(px(14.)).child(Self::toggle_button(colors, cx))
+                el.pl(px(14.)).child(self.toggle_button(colors, cx))
             })
             .when_some(row, |header, row| {
                 header

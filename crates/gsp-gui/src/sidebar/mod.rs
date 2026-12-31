@@ -108,7 +108,8 @@ pub struct Desktop {
     pub error: Option<String>,
     focus: FocusHandle,
     search_focus: FocusHandle,
-    row_focus: Option<(usize, FocusHandle)>,
+    toggle_focus: FocusHandle,
+    row_focus: Option<(ElementId, FocusHandle)>,
     leaving_menu: Option<menus::Menu>,
     leaving_quick: Option<browse::Quick>,
     hidden: bool,
@@ -146,6 +147,7 @@ impl Desktop {
             error: None,
             focus: cx.focus_handle(),
             search_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            toggle_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             row_focus: None,
             leaving_menu: None,
             leaving_quick: None,
@@ -393,7 +395,9 @@ impl Desktop {
 
     fn toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.hidden = !self.hidden;
-        self.pane_focus(cx).focus(w, cx);
+        if !self.toggle_focus.is_focused(w) || !w.last_input_was_keyboard() {
+            self.pane_focus(cx).focus(w, cx);
+        }
         if let Some(pane) = &self.pane {
             pane.update(cx, |pane, cx| {
                 pane.sidebar_width = self.width();

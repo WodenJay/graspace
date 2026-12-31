@@ -19,6 +19,7 @@ pub(super) struct Page {
 }
 
 pub(super) struct Quick {
+    restore: FocusHandle,
     input: Entity<InputState>,
     index: usize,
     scroll: ScrollHandle,
@@ -91,6 +92,8 @@ impl Desktop {
                 .title(title)
                 .close_button(false)
                 .child(text.clone())
+                // A primary action would give Enter to Stop or Resume on open.
+                .ok_variant(component::button::ButtonVariant::Secondary)
                 .ok_text(action)
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| {
@@ -148,6 +151,7 @@ impl Desktop {
 
     pub(super) fn open_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.quick = Some(Quick {
+            restore: self.return_focus(w, cx),
             input: self.search_input("Search sessions, projects and workspaces", w, cx),
             index: 0,
             scroll: Default::default(),
@@ -156,8 +160,10 @@ impl Desktop {
     }
 
     fn close_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.leaving_quick = self.quick.take();
-        self.pane_focus(cx).focus(w, cx);
+        if let Some(quick) = self.quick.take() {
+            quick.restore.focus(w, cx);
+            self.leaving_quick = Some(quick);
+        }
         cx.notify();
     }
 
@@ -244,6 +250,7 @@ impl Desktop {
             );
         }
         div()
+            .key_context("QuickSearch")
             .absolute()
             .inset_0()
             .occlude()
@@ -479,8 +486,10 @@ impl Desktop {
                         .child(
                             Button::new(SharedString::from(format!("archive-{id}")))
                                 .label(if archived { "Unarchive" } else { "Archive" })
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, w, cx| {
                                     cx.stop_propagation();
+                                    // Archiving or restoring removes the focused row.
+                                    this.pane_focus(cx).focus(w, cx);
                                     if archived {
                                         this.organize(Organize::Unarchive(id));
                                     } else {
@@ -506,7 +515,7 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .when(self.hidden, |el| el.child(Self::toggle_button(colors, cx)))
+                    .when(self.hidden, |el| el.child(self.toggle_button(colors, cx)))
                     .w_full()
                     .max_w(px(756.))
                     .text_size(px(24.))

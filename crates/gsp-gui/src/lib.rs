@@ -44,6 +44,13 @@ pub fn run() -> anyhow::Result<()> {
     let result = failure.clone();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
+        // Tab dismisses a menu but stays in the search overlay's only field.
+        for key in ["tab", "shift-tab"] {
+            cx.bind_keys([
+                KeyBinding::new(key, base::actions::Cancel, Some("PopupMenu")),
+                KeyBinding::new(key, NoAction {}, Some("QuickSearch")),
+            ]);
+        }
         sidebar::set_theme(settings.theme, cx);
         input::init(cx);
         cx.spawn(async move |cx| {
