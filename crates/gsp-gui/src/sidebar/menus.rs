@@ -1,5 +1,5 @@
 use super::Desktop;
-use crate::tokens::radius;
+use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
         Icon, WindowExt,
@@ -44,6 +44,30 @@ impl Menu {
 
 fn item(text: &'static str, icon: &'static str) -> PopupMenuItem {
     PopupMenuItem::new(text).icon(Icon::default().path(format!("icons/{icon}.svg")))
+}
+
+fn command(label: &'static str, icon: &'static str, shortcut: &'static str) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| {
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pr(px(space::XS))
+            .h(px(space::SECTION))
+            .text_size(px(type_size::BODY))
+            .child(label)
+            .child(
+                div()
+                    .w(px(space::MD))
+                    .text_center()
+                    .text_size(px(type_size::LABEL))
+                    .text_color(component::Theme::global(cx).muted_foreground)
+                    .child(shortcut),
+            )
+    })
+    .accessibility_label(label)
+    .icon(Icon::default().path(format!("icons/{icon}.svg")))
 }
 
 impl Desktop {
@@ -188,7 +212,7 @@ impl Desktop {
             cx.listener(move |this, _, w, cx| this.project_dialog(Target::New(Some(id)), w, cx)),
         ));
         if row.label.project.is_some() {
-            menu.push(PopupMenuItem::new("Remove from project").on_click(
+            menu.push(item("Remove from project", "folder").danger().on_click(
                 cx.listener(move |this, _, _, _| this.organize(Organize::Move(id, None))),
             ));
         }
@@ -211,16 +235,17 @@ impl Desktop {
                 };
                 let pin = !row.label.pinned;
                 entries.push(
-                    item(
-                        if pin { "Pin    P" } else { "Unpin    P" },
+                    command(
+                        if pin { "Pin" } else { "Unpin" },
                         if pin { "pin" } else { "pin-off" },
+                        "P",
                     )
                     .on_click(
                         cx.listener(move |this, _, _, _| this.organize(Organize::Pin(id, pin))),
                     ),
                 );
                 entries.push(
-                    item("Rename    R", "pencil")
+                    command("Rename", "pencil", "R")
                         .on_click(cx.listener(move |this, _, w, cx| this.rename(id, w, cx))),
                 );
                 destinations = self.destinations(id, cx);
@@ -228,12 +253,17 @@ impl Desktop {
             Target::Move(id) => entries = self.destinations(id, cx),
             Target::Project(p) => {
                 let old = p.clone();
-                entries.push(item("Rename    R", "pencil").on_click(cx.listener(
+                entries.push(command("Rename", "pencil", "R").on_click(cx.listener(
                     move |this, _, w, cx| this.project_dialog(Target::Project(old.clone()), w, cx),
                 )));
-                entries.push(item("Remove project", "x").on_click(cx.listener(
-                    move |this, _, w, cx| this.project_dialog(Target::Remove(p.clone()), w, cx),
-                )));
+                entries.push(PopupMenuItem::separator());
+                entries.push(
+                    item("Remove project", "trash")
+                        .danger()
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.project_dialog(Target::Remove(p.clone()), w, cx)
+                        })),
+                );
             }
             _ => unreachable!(),
         }
@@ -241,7 +271,7 @@ impl Desktop {
         let focus = restore.clone();
         let archive = if let Target::Session(id) = target {
             Some(
-                item("Archive    A", "archive")
+                command("Archive", "archive", "A")
                     .on_click(cx.listener(move |this, _, _, _| this.archive(id, false))),
             )
         } else {
@@ -258,7 +288,7 @@ impl Desktop {
             let destinations = Cell::new(destinations);
             let menu = menu.separator().submenu_with_icon(
                 Some(Icon::default().path("icons/folder.svg")),
-                "Move to project    M",
+                "Move to project",
                 w,
                 cx,
                 move |menu, _, _| {

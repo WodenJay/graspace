@@ -30,6 +30,7 @@ pub mod radius {
     pub const ROW: f32 = 9.;
     pub const POPOVER: f32 = 14.;
     pub const DIALOG: f32 = 16.;
+    pub const PILL: f32 = 16.;
 }
 pub mod type_size {
     pub const LABEL: f32 = 12.;
@@ -57,6 +58,8 @@ pub(super) struct Colors {
     pub(super) blocked: u32,
     pub(super) done: u32,
     pub(super) ready: u32,
+    pub(super) danger: u32,
+    pub(super) menu_highlight: u32,
 }
 
 impl Colors {
@@ -94,6 +97,12 @@ impl Colors {
             blocked,
             done,
             ready,
+            menu_highlight: match theme {
+                Theme::Dark => 0x303235,
+                Theme::Catppuccin => p.pane,
+                _ => p.selected,
+            },
+            danger: if theme.light() { 0xad202d } else { 0xff9898 },
             hover: if theme.light() {
                 0x1018280a
             } else {

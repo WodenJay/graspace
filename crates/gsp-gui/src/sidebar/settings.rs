@@ -1,11 +1,12 @@
 use super::{
     Desktop, Kind, WIDTH,
     dropdown::dropdown,
+    settings_controls::{action, heading, picker, row, toggle},
     view::{Colors, Keyboard, line},
 };
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
-    component::{Icon, WindowExt, button::Button, menu::PopupMenuItem},
+    component::{WindowExt, menu::PopupMenuItem},
     prelude::FluentBuilder,
     *,
 };
@@ -36,12 +37,14 @@ pub(super) fn set_theme(theme: Theme, cx: &mut App) {
         ui.background = rgb(colors.pane).into();
         ui.popover = rgb(colors.surface).into();
         ui.popover_foreground = ui.foreground;
-        ui.accent = rgb(colors.selected).into();
+        ui.accent = rgb(colors.menu_highlight).into();
+        ui.radius = px(radius::POPOVER);
         ui.accent_foreground = ui.foreground;
         ui.primary = ui.foreground;
         ui.primary_foreground = ui.background;
         ui.ring = rgb(colors.done).into();
-        ui.border = rgb(colors.edge).into();
+        ui.border = rgb(colors.selected).into();
+        ui.danger = rgb(colors.danger).into();
         ui.input = ui.border;
         ui.caret = ui.foreground;
         ui.muted = ui.accent;
@@ -74,28 +77,6 @@ pub(super) struct Page {
     section: Section,
     back: FocusHandle,
     return_to_sidebar: bool,
-}
-
-fn picker(id: &'static str, label: String) -> Button {
-    Button::new(id)
-        .label(label)
-        .icon(Icon::default().path("icons/chevron-down.svg"))
-        .max_w(px(290.))
-}
-
-pub(super) fn row(colors: Colors, label: impl IntoElement, control: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(space::SM))
-        .py(px(space::SM))
-        .min_h(px(58.))
-        .border_b_1()
-        .border_color(rgb(colors.edge))
-        .child(label)
-        .child(control)
 }
 
 fn preview(theme: Theme) -> Div {
@@ -132,7 +113,7 @@ fn group(colors: Colors) -> Div {
     div()
         .flex()
         .items_center()
-        .rounded(px(radius::ROW))
+        .rounded_full()
         .bg(rgba(colors.hover))
         .border_1()
         .border_color(rgb(colors.selected))
@@ -315,10 +296,22 @@ impl Desktop {
                     })),
             );
         }
-        let (title, rows) = match page.section {
-            Section::General => ("General", self.general(cx)),
-            Section::Appearance => ("Appearance", self.appearance(cx)),
-            Section::Updates => ("Updates", self.updates(cx)),
+        let (title, subtitle, rows) = match page.section {
+            Section::General => (
+                "General",
+                "Choose how sessions start and when to get notified",
+                self.general(cx),
+            ),
+            Section::Appearance => (
+                "Appearance",
+                "Choose the colors and fonts you see in the app",
+                self.appearance(cx),
+            ),
+            Section::Updates => (
+                "Updates",
+                "Check for new versions and choose how to get them",
+                self.updates(cx),
+            ),
         };
         let content = div()
             .id("settings-content")
@@ -333,7 +326,11 @@ impl Desktop {
             } else {
                 space::PAGE_X
             }))
-            .py(px(if compact { space::XL } else { space::PAGE_Y }))
+            .py(px(if compact || window.viewport_size().height < px(800.) {
+                space::XL
+            } else {
+                space::PAGE_Y
+            }))
             .child(
                 div()
                     .w_full()
@@ -343,9 +340,10 @@ impl Desktop {
                         div()
                             .text_size(px(type_size::TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .mb(px(space::LG))
+                            .mb(px(space::XS))
                             .child(title),
                     )
+                    .child(div().text_color(rgb(colors.secondary)).child(subtitle))
                     .child(rows)
                     .when(self.save_error, |el| {
                         el.child(
@@ -387,7 +385,13 @@ impl Desktop {
             .h(px(26.))
             .flex()
             .items_center()
-            .rounded(px(radius::CONTROL))
+            .rounded_full()
+            .role(Role::Button)
+            .aria_label(match id {
+                "smaller" => "Decrease font size",
+                "larger" => "Increase font size",
+                _ => label,
+            })
             .when(active, |el| el.bg(rgb(colors.selected)))
             .hover(move |el| el.bg(rgb(colors.selected)))
             .child(label)
@@ -414,39 +418,42 @@ impl Desktop {
                 cx,
             ));
         let notifications = div().id("notifications").test_support().child(
-            component::switch::Switch::new("notify")
-                .accessibility_label("Notifications")
-                .color(rgb(colors.done))
+            toggle(colors, "notify", "Notifications")
                 .checked(self.settings.notifications)
                 .on_click(cx.listener(|this, enabled: &bool, _, cx| {
                     this.change(|s| s.notifications = *enabled, cx)
                 })),
         );
         div()
-            .child(row(colors, "New button opens", buttons))
-            .child(row(colors, "Shell", self.shell_picker(cx)))
-            .child(
-                row(
-                    colors,
-                    div().child("Notifications").child(
-                        div()
-                            .text_size(px(type_size::DETAIL))
-                            .text_color(rgb(colors.muted))
-                            .child("When a session finishes or needs you"),
-                    ),
-                    notifications,
-                )
-                .min_h(px(64.)),
-            )
-            .child(
-                div().flex().justify_end().pt(px(space::ACTION_GAP)).child(
-                    div().id("quit").test_support().child(
-                        Button::new("quit-all")
-                            .label("Quit All")
-                            .on_click(cx.listener(|this, _, window, cx| this.quit(window, cx))),
-                    ),
+            .child(heading(colors, "Sessions"))
+            .child(row(
+                colors,
+                "New session",
+                "What the + button opens",
+                buttons,
+            ))
+            .child(row(
+                colors,
+                "Shell",
+                "The program to run in new terminals",
+                self.shell_picker(cx),
+            ))
+            .child(heading(colors, "Application"))
+            .child(row(
+                colors,
+                "Notifications",
+                "When a session finishes or needs you",
+                notifications,
+            ))
+            .child(row(
+                colors,
+                "Quit Graspace",
+                "Stop all running sessions and close the app",
+                div().id("quit").test_support().child(
+                    action("quit-all", "Quit All")
+                        .on_click(cx.listener(|this, _, window, cx| this.quit(window, cx))),
                 ),
-            )
+            ))
     }
 
     fn shell_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -458,7 +465,7 @@ impl Desktop {
         };
         dropdown(
             "shell-menu",
-            picker("shell", label(&self.settings.shell)),
+            picker(self.colors(), "shell", label(&self.settings.shell), None),
             move |mut menu, _, cx| {
                 let this = view.read(cx);
                 for path in std::iter::once(None).chain(this.shells.iter().cloned().map(Some)) {
@@ -508,7 +515,7 @@ impl Desktop {
         };
         dropdown(
             menu_id,
-            picker(id, theme.name().into()),
+            picker(self.colors(), id, theme.name().into(), Some(theme)),
             move |mut menu, _, _| {
                 for item in Theme::ALL
                     .into_iter()
@@ -614,26 +621,77 @@ impl Desktop {
                 cx,
             ));
         div()
-            .child(row(colors, "Color mode", mode))
+            .child(heading(colors, "Theme"))
+            .child(row(
+                colors,
+                "Color mode",
+                "Use light or dark colors, or follow your system",
+                mode,
+            ))
             .child(row(
                 colors,
                 "Dark theme",
+                "Used when the app is dark",
                 self.theme_picker(self.settings.dark_theme, cx),
             ))
             .child(row(
                 colors,
                 "Light theme",
+                "Used when the app is light",
                 self.theme_picker(self.settings.light_theme, cx),
             ))
-            .child(row(colors, "Font", self.font_picker(cx)))
-            .child(row(colors, "Font size", size))
+            .child(heading(colors, "Terminal"))
+            .child(row(
+                colors,
+                "Font",
+                "Icons missing from a font come from the included Nerd Font",
+                self.font_picker(cx),
+            ))
+            .child(row(colors, "Font size", "Text size inside sessions", size))
+            .child(self.font_sample())
+    }
+
+    fn font_sample(&self) -> Div {
+        let palette = self.settings.active_theme(self.system_light).palette();
+        let word = |label: &'static str, index: usize| {
+            div().text_color(rgb(palette.ansi[index])).child(label)
+        };
+        div()
+            .mt(px(space::LG))
+            .p(px(space::LG))
+            .rounded(px(radius::ROW))
+            .border_1()
+            .border_color(rgb(self.colors().edge))
+            .font_family(self.settings.font.clone())
+            .text_size(px(self.settings.font_size as f32))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(space::SM))
+                    .child(word("~/graspace", 4))
+                    .child(word("main", 5)),
+            )
+            .child("cargo test")
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(space::SM))
+                    .child(word("error", 1))
+                    .child(word("warning", 3))
+                    .child(word("ok", 2))
+                    .child(word("info", 6))
+                    .child(word("debug", 4))
+                    .child(word("trace", 5)),
+            )
     }
 
     fn font_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
         dropdown(
             "font-menu",
-            picker("font", self.settings.font.clone()),
+            picker(self.colors(), "font", self.settings.font.clone(), None),
             move |mut menu, window, cx| {
                 for name in crate::fonts::families(window, cx) {
                     let view = view.clone();
