@@ -126,6 +126,7 @@ fn main() -> io::Result<()> {
         endings::check(Path::new(&file))?;
     }
     workspaces()?;
+    playground_resume()?;
     old_store()?;
     updates::run()?;
     upgrade::cleanup()?;
@@ -273,6 +274,7 @@ fn workspaces() -> io::Result<()> {
             .organize(RenameWorkspace(playground.id, "Other".into()))
             .is_err()
     );
+    assert!(!playground.directory.exists());
     let work = client.add_workspace(&dir)?;
     assert_eq!(work.name, "Design");
     assert_eq!(client.sidebar()?.selected_workspace, Some(work.id));
@@ -309,6 +311,62 @@ fn workspaces() -> io::Result<()> {
     let shell = client.create(playground.id)?;
     assert_eq!(shell.workspace, playground.directory);
     assert!(shell.workspace.is_dir());
+    assert!(client.organize(SetPlaygroundDirectory(link)).is_err());
+    let custom = home.path().join("Experiments");
+    std::fs::create_dir(&custom)?;
+    client.organize(SetPlaygroundDirectory(custom.clone()))?;
+    assert_eq!(client.add_workspace(&custom)?.id, playground.id);
+    assert_eq!(client.sidebar()?.selected_workspace, Some(playground.id));
+    assert_eq!(client.create(playground.id)?.workspace, custom);
+    assert!(client.sessions()?.contains(&shell));
+    client.quit_all()
+}
+
+fn playground_resume() -> io::Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use gsp_core::PLAYGROUND;
+    let root = Home::new()?;
+    let home = root.path();
+    let program = stub_pi(home)?;
+    let mut command = daemon_command(home, &env::current_exe()?)?;
+    for key in ["TEMP", "TMP", "TMPDIR"] {
+        command.env(key, home);
+    }
+    let mut daemon = Daemon(command.spawn()?);
+    let client = connect(home)?;
+    let session = client.create_agent(PLAYGROUND)?;
+    let original = &session.workspace;
+    assert_eq!(original, &home.join("graspace-playground"));
+    saved_in(home, original, "abc", "Try it")?;
+    let cwd = STANDARD.encode(original.to_str().unwrap());
+    let wire = report(&format!("argv=cGk=,LS1zZXNzaW9u,YWJj:cwd={cwd}"));
+    record_acceptance(
+        home,
+        original,
+        &session.terminal,
+        &wire,
+        &["pi", "--session", "abc"],
+    )?;
+    emit(home, &session.terminal, &wire)?;
+    wait_for(&client, |rows| rows[0].title() == "Try it")?;
+    client.organize(SetPlaygroundDirectory(home.to_owned()))?;
+    client.organize(TogglePlayground)?;
+    client.quit_all()?;
+    daemon.0.wait()?;
+    std::fs::remove_dir(original)?;
+    let _daemon = Daemon(command.spawn()?);
+    let client = connect(home)?;
+    let sidebar = client.sidebar()?;
+    assert!(sidebar.playground_folded);
+    assert_eq!(sidebar.workspace(PLAYGROUND).directory, home);
+    assert!(!original.exists());
+    let resumed = client.reopen(session.id)?;
+    assert_eq!(resumed.workspace, *original);
+    assert!(original.is_dir());
+    assert_eq!(
+        std::fs::read(home.join("argv"))?,
+        serde_json::to_vec(&serde_json::json!([program, "--session", "abc"]))?
+    );
     client.quit_all()
 }
 
@@ -338,11 +396,17 @@ fn emit(home: &Path, terminal: &str, bytes: &str) -> io::Result<()> {
 // Only the stand-in's accepted reports change its registry; emit() alone
 // represents arbitrary terminal output, including well-formed imitations.
 fn accept(home: &Path, terminal: &str, wire: &str, args: &[&str]) -> io::Result<()> {
-    record_acceptance(home, terminal, wire, args)?;
+    record_acceptance(home, home, terminal, wire, args)?;
     emit(home, terminal, wire)
 }
 
-fn record_acceptance(home: &Path, terminal: &str, wire: &str, args: &[&str]) -> io::Result<()> {
+fn record_acceptance(
+    home: &Path,
+    cwd: &Path,
+    terminal: &str,
+    wire: &str,
+    args: &[&str],
+) -> io::Result<()> {
     use serde_json::json;
     let (_, _, instance): (std::path::PathBuf, u32, String) =
         postcard::from_bytes(&std::fs::read(home.join("owner"))?).unwrap();
@@ -359,7 +423,7 @@ fn record_acceptance(home: &Path, terminal: &str, wire: &str, args: &[&str]) -> 
         .unwrap();
     let offset = std::fs::metadata(home.join(terminal)).map_or(0, |f| f.len()) + wire.len() as u64;
     let record =
-        (!args.is_empty()).then(|| json!({"owner":{"pid":30},"argv":args,"reported_cwd":home}));
+        (!args.is_empty()).then(|| json!({"owner":{"pid":30},"argv":args,"reported_cwd":cwd}));
     let word = json!({"time":time,"offset":offset,"record":record});
     let registry = json!({"terminals":{"1":{"address":terminal,"state":"live","resume":{"words":{"30":word}}}}});
     std::fs::write(dir.join("terminals.json"), serde_json::to_vec(&registry)?)
@@ -385,8 +449,8 @@ fn report(payload: &str) -> String {
         "af".repeat(32)
     )
 }
-fn history(home: &Path, id: &str) -> std::path::PathBuf {
-    let cwd = home
+fn history(home: &Path, cwd: &Path, id: &str) -> std::path::PathBuf {
+    let cwd = cwd
         .to_str()
         .unwrap()
         .trim_start_matches(['/', '\\'])
@@ -395,9 +459,12 @@ fn history(home: &Path, id: &str) -> std::path::PathBuf {
     dir.join(format!("2026-12-30_{id}.jsonl"))
 }
 fn saved(home: &Path, id: &str, message: &str) -> io::Result<()> {
-    let path = history(home, id);
+    saved_in(home, home, id, message)
+}
+fn saved_in(home: &Path, cwd: &Path, id: &str, message: &str) -> io::Result<()> {
+    let path = history(home, cwd, id);
     std::fs::create_dir_all(path.parent().unwrap())?;
-    let header = serde_json::json!({"type":"session","id":id,"cwd":home});
+    let header = serde_json::json!({"type":"session","id":id,"cwd":cwd});
     let first = serde_json::json!({"type":"message","message":{"role":"user","content":[{"type":"text","text":message}]}});
     std::fs::write(path, format!("{header}\n{first}\n"))
 }
@@ -616,7 +683,7 @@ fn message_activity() -> io::Result<()> {
     assert_eq!(client.sidebar()?, before, "an Enter key is not a message");
     let mut log = std::fs::OpenOptions::new()
         .append(true)
-        .open(history(home, "abc"))?;
+        .open(history(home, home, "abc"))?;
     writeln!(
         log,
         r#"{{"type":"message","message":{{"role":"assistant"}}}}"#
@@ -642,10 +709,7 @@ fn message_activity() -> io::Result<()> {
     client.quit_all()
 }
 
-fn conversations() -> io::Result<()> {
-    use std::io::Write;
-    let dir = Home::new()?;
-    let home = dir.path();
+fn stub_pi(home: &Path) -> io::Result<std::path::PathBuf> {
     let program = home.join(if cfg!(windows) { "pi.cmd" } else { "pi" });
     std::fs::write(&program, [])?;
     #[cfg(unix)]
@@ -653,6 +717,14 @@ fn conversations() -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))?;
     }
+    Ok(program)
+}
+
+fn conversations() -> io::Result<()> {
+    use std::io::Write;
+    let dir = Home::new()?;
+    let home = dir.path();
+    let program = stub_pi(home)?;
     let mut daemon = start(home, &env::current_exe()?)?;
     let client = connect(home)?;
     let session = client.create_agent(client.add_workspace(home)?.id)?;
@@ -712,7 +784,7 @@ fn conversations() -> io::Result<()> {
     )?;
     let mut log = std::fs::OpenOptions::new()
         .append(true)
-        .open(history(home, "abc"))?;
+        .open(history(home, home, "abc"))?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -825,7 +897,13 @@ fn conversations() -> io::Result<()> {
             .conversation,
         None
     );
-    record_acceptance(home, &session.terminal, &fork, &["pi", "--session", "def"])?;
+    record_acceptance(
+        home,
+        home,
+        &session.terminal,
+        &fork,
+        &["pi", "--session", "def"],
+    )?;
     wait_for(&client, |rows| {
         rows.len() == 3
             && rows[0]
@@ -1168,6 +1246,8 @@ fn stub() -> io::Result<()> {
                     let mut cwd = std::path::PathBuf::from(env::var("GSP_DATA_DIR").unwrap());
                     if number == 7 && cwd.join("other").is_dir() {
                         cwd.push("other");
+                    } else if cwd.join("Experiments").is_dir() {
+                        cwd.push("Experiments");
                     } else if cwd.join("graspace-playground").is_dir() {
                         cwd.push("graspace-playground");
                     } else if cwd.join("missing-folder").is_dir() {

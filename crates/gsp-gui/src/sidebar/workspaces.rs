@@ -65,6 +65,9 @@ pub(super) fn items(sidebar: &Sidebar) -> Vec<Item> {
     for workspace in &sidebar.workspaces {
         let group = Group::Workspace(workspace.id);
         items.push(Item::Heading(group.clone()));
+        if workspace.id == gsp_core::PLAYGROUND && sidebar.playground_folded {
+            continue;
+        }
         let start = items.len();
         while let Some((i, _)) = rows.next_if(|(_, row)| row.group() == group) {
             items.push(Item::Session(i));
@@ -225,15 +228,36 @@ impl Desktop {
                     .test_support()
                     .hover(move |el| el.bg(rgba(colors.hover)))
                     .child(
-                        line(
-                            if id == gsp_core::PLAYGROUND {
-                                "flask-conical"
+                        if id == gsp_core::PLAYGROUND {
+                            let arrow = if self.sidebar.playground_folded {
+                                "chevron-right"
                             } else {
-                                "folder"
-                            },
-                            workspace.name.clone(),
-                            colors.secondary,
-                        )
+                                "chevron-down"
+                            };
+                            div()
+                                .flex()
+                                .items_center()
+                                .h_full()
+                                .pl(px(space::MD))
+                                .gap(px(space::ICON_GAP))
+                                .child(icon("flask-conical", colors.secondary))
+                                .child(
+                                    div()
+                                        .id("playground-name")
+                                        .test_support()
+                                        .truncate()
+                                        .child(workspace.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id("playground-arrow")
+                                        .test_support()
+                                        .flex()
+                                        .child(icon(arrow, colors.muted)),
+                                )
+                        } else {
+                            line("folder", workspace.name.clone(), colors.secondary)
+                        }
                         .id(("select-workspace", id))
                         .flex_1()
                         .min_w_0()
@@ -246,7 +270,11 @@ impl Desktop {
                             component::tooltip::Tooltip::new(path.clone()).build(w, cx)
                         })
                         .on_click(cx.listener(move |this, _, _, _| {
-                            this.organize(Organize::SelectWorkspace(id))
+                            this.organize(if id == gsp_core::PLAYGROUND {
+                                Organize::TogglePlayground
+                            } else {
+                                Organize::SelectWorkspace(id)
+                            })
                         })),
                     )
                     .child(
@@ -280,12 +308,20 @@ impl Desktop {
     }
 
     fn add_workspace(&mut self, cx: &mut Context<Self>) {
+        self.choose_folder(Command::AddWorkspace, cx);
+    }
+
+    pub(super) fn choose_folder(
+        &mut self,
+        command: fn(std::path::PathBuf) -> Command,
+        cx: &mut Context<Self>,
+    ) {
         self.error = None;
         #[cfg(all(debug_assertions, feature = "ui-smoke"))]
         if std::env::var_os("GSP_SMOKE").is_some() {
-            let _ = self.commands.send(Command::AddWorkspace(
-                std::env::current_dir().unwrap().join("Notes"),
-            ));
+            let _ = self
+                .commands
+                .send(command(std::env::current_dir().unwrap().join("Notes")));
             return;
         }
         let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -299,7 +335,7 @@ impl Desktop {
             if let Ok(Ok(Some(mut paths))) = paths.await
                 && let Some(path) = paths.pop()
             {
-                let _ = commands.send(Command::AddWorkspace(path));
+                let _ = commands.send(command(path));
             }
         })
         .detach();

@@ -36,6 +36,7 @@ fn workspace_label(path: &std::path::Path) -> String {
 fn user_message(error: io::Error) -> String {
     eprintln!("Session update failed: {error}");
     match Failure::from(error) {
+        Failure::WorkspaceConflict => return Failure::WorkspaceConflict.to_string(),
         Failure::InvalidName => "Enter a name without line breaks.",
         Failure::AgentNotFound => "Install the agent or open a terminal instead.",
         Failure::WorkspaceNotFound(_) => {
