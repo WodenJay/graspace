@@ -26,7 +26,7 @@ try {
             # Fail only the disposable package, after adoption of the new pin, before answering any RPC.
             $fault = @'
     ready();
-    Connection::connect(&backend.socket)?.pid()?;
+    gsp_herdr_client::Connection::connect(sessions.socket())?.pid()?;
     fs::write(home.join("adopted-core"), [])?;
     Err::<(), _>(io::Error::other("fixture failed after core handoff"))?;
 '@
