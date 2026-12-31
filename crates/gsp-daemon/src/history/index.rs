@@ -32,11 +32,12 @@ impl Index {
         self.files.values().filter_map(|file| file.record.as_ref())
     }
 
-    pub fn refresh(&mut self) {
+    pub fn refresh(&mut self, mut progress: impl FnMut(usize)) -> bool {
         let mut old = std::mem::take(&mut self.files);
         let mut changed = false;
         if let Some(root) = gsp_agents::sessions_dir() {
             visit(&root, |path, modified, size, nested| {
+                progress(self.files.len());
                 let entry = match old.remove(&path) {
                     Some(file) if file.modified == modified && file.size == size => file,
                     _ => {
@@ -55,11 +56,11 @@ impl Index {
                 self.files.insert(path, entry);
             });
         }
-        if (changed || !old.is_empty())
-            && let Ok(bytes) = postcard::to_stdvec(&self.files)
-        {
+        changed |= !old.is_empty();
+        if changed && let Ok(bytes) = postcard::to_stdvec(&self.files) {
             let _ = crate::save(&self.cache, bytes);
         }
+        changed
     }
 }
 

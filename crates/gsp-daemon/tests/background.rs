@@ -469,8 +469,9 @@ fn saved(home: &Path, id: &str, message: &str) -> io::Result<()> {
 fn saved_in(home: &Path, cwd: &Path, id: &str, message: &str) -> io::Result<()> {
     let path = history(home, cwd, id);
     std::fs::create_dir_all(path.parent().unwrap())?;
-    let header = serde_json::json!({"type":"session","id":id,"cwd":cwd});
-    let first = serde_json::json!({"type":"message","message":{"role":"user","content":[{"type":"text","text":message}]}});
+    let header =
+        serde_json::json!({"type":"session","id":id,"cwd":cwd,"timestamp":"2026-12-30T09:00:00Z"});
+    let first = serde_json::json!({"type":"message","timestamp":"2026-12-30T09:01:00Z","message":{"role":"user","content":[{"type":"text","text":message}]}});
     std::fs::write(path, format!("{header}\n{first}\n"))
 }
 fn failed_observation() -> io::Result<()> {
@@ -790,6 +791,10 @@ fn remove_agent() -> io::Result<()> {
         Removal::Done
     );
     assert!(client.removed_conversations()?.contains("abc"));
+    let usage = history::totals(&client)?;
+    assert_eq!(usage.iter().map(|r| r.sessions).sum::<u64>(), 1);
+    assert_eq!(usage.iter().map(|r| r.turns).sum::<u64>(), 1);
+    assert!(usage.iter().all(|r| r.workspace.is_none()));
     assert_eq!(std::fs::read(pi)?, bytes);
     client.quit_all()
 }

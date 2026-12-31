@@ -57,6 +57,16 @@ fn chrome_text_meets_wcag_aa_even_on_selection() {
     for theme in gsp_core::Theme::ALL {
         let colors = Colors::for_theme(theme);
         assert_ne!(colors.surface, colors.menu_highlight, "{theme:?}");
+        let [empty, activity @ ..] = colors.usage_scale();
+        for fg in activity {
+            for bg in [empty, colors.pane] {
+                let (a, b) = (luminance(fg), luminance(bg));
+                assert!(
+                    (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 3.,
+                    "{theme:?}: {fg:x} on {bg:x}"
+                );
+            }
+        }
         for fg in [colors.ink, colors.secondary, colors.muted] {
             for base in [
                 colors.side,

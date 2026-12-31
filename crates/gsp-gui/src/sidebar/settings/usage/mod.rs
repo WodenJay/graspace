@@ -1,0 +1,310 @@
+mod charts;
+mod report;
+
+use super::{Colors, Desktop, Keyboard, group};
+use crate::{
+    sidebar::view::icon,
+    tokens::{radius, space, type_size},
+};
+use gpui_kit::{prelude::FluentBuilder, *};
+use gsp_core::Usage;
+use jiff::{Zoned, civil::Date};
+use report::{Measure, Period, Report};
+use std::time::Duration;
+
+pub(super) struct Dashboard {
+    data: Option<Usage>,
+    today: Date,
+    date: Date,
+    period: Period,
+    measure: Measure,
+    bar: usize,
+    day: Date,
+    calendar: FocusHandle,
+    bars: FocusHandle,
+    pub scroll: ScrollHandle,
+    _poll: Task<()>,
+}
+
+fn current(desktop: &mut Desktop) -> Option<&mut Dashboard> {
+    desktop.settings_page.as_mut()?.usage.as_mut()
+}
+
+impl Dashboard {
+    pub fn start(client: gsp_daemon::Client, cx: &mut Context<Desktop>) -> Self {
+        let today = Zoned::now().date();
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                let client = client.clone();
+                let data = cx
+                    .background_executor()
+                    .spawn(async move { client.usage().ok() })
+                    .await;
+                let delay = if matches!(data, Some(Usage::Scanning(_))) {
+                    150
+                } else {
+                    2500
+                };
+                if this
+                    .update(cx, |desktop, cx| {
+                        let Some(page) = current(desktop) else { return };
+                        let now = Zoned::now().date();
+                        if page.today != now || page.data != data {
+                            if page.date == page.today {
+                                page.date = now;
+                            }
+                            if page.day == page.today {
+                                page.day = now;
+                            }
+                            page.today = now;
+                            page.data = data;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+            }
+        });
+        Self {
+            today,
+            date: today,
+            period: Period::Month,
+            measure: Measure::Tokens,
+            data: Some(Usage::Scanning(0)),
+            bar: 0,
+            day: today,
+            calendar: cx.focus_handle().tab_index(0).tab_stop(true),
+            bars: cx.focus_handle().tab_index(0).tab_stop(true),
+            scroll: ScrollHandle::new(),
+            _poll: poll,
+        }
+    }
+
+    pub fn render(&self, desktop: &Desktop, window: &Window, cx: &Context<Desktop>) -> Div {
+        let c = desktop.colors();
+        let root = div().mt(px(space::XL));
+        let rows = match &self.data {
+            None => return root.child("Couldn’t load usage. Retrying…"),
+            Some(Usage::Scanning(n)) => {
+                return root.child(format!("Scanning pi history… {n} files checked"));
+            }
+            Some(Usage::Ready(rows)) if rows.is_empty() => return root.child(
+                "No pi conversations yet. Usage will appear here after your first conversation.",
+            ),
+            Some(Usage::Ready(rows)) => rows,
+        };
+        let report = Report::new(rows, self.date, self.period, self.measure);
+        let narrow = window.viewport_size().width < px(880.);
+        let workspace_name = |id: Option<u64>| {
+            desktop
+                .sidebar
+                .workspaces
+                .iter()
+                .chain(&desktop.sidebar.archived_workspaces)
+                .find(|w| Some(w.id) == id)
+                .map_or_else(|| "Other folders".to_string(), |w| w.name.clone())
+        };
+        let workspaces = report
+            .workspaces
+            .iter()
+            .map(|(&id, &n)| (workspace_name(id), n));
+        let models = report.models.iter().map(|(&name, &n)| (name.to_owned(), n));
+        let notes = div()
+            .mt(px(space::XL))
+            .text_color(rgb(c.secondary))
+            .child(format!("Recorded cost: ${:.2} · May be incomplete", report.cost))
+            .child(div().mt(px(space::SM)).child(
+                "Sessions count when started. Each user message is one turn. Subagents count toward tokens and cost only.",
+            ));
+        root.child(self.controls(&report, c, cx))
+            .child(self.bars(&report, c, narrow, cx))
+            .child(self.calendar(&report, c, narrow, cx))
+            .child(breakdown("By workspace", workspaces, c))
+            .child(breakdown("By model", models, c))
+            .child(notes)
+    }
+
+    fn controls(&self, r: &Report, c: Colors, cx: &Context<Desktop>) -> Div {
+        let mut options = group(c);
+        for period in Period::ALL {
+            let label = period.label();
+            options = options.child(
+                button(label, period == self.period, c)
+                    .test_support()
+                    .px(px(space::CHOICE_X))
+                    .h(px(28.))
+                    .rounded_full()
+                    .child(label)
+                    .on_click(change(cx, move |page| {
+                        page.period = period;
+                        page.bar = 0;
+                    })),
+            );
+        }
+        let mut totals = div()
+            .mt(px(space::ACTION_GAP))
+            .flex()
+            .border_1()
+            .border_color(rgb(c.selected))
+            .rounded(px(radius::POPOVER))
+            .p(px(space::XS));
+        for measure in Measure::ALL {
+            let label = measure.label();
+            let total = r.totals[measure as usize];
+            totals = totals.child(
+                button(label, measure == self.measure, c)
+                    .test_support()
+                    .aria_label(format!("{label}: {total}"))
+                    .flex_1()
+                    .min_w_0()
+                    .flex_col()
+                    .items_start()
+                    .rounded(px(radius::ROW))
+                    .p(px(space::MD))
+                    .child(
+                        div()
+                            .text_color(rgb(c.secondary))
+                            .text_size(px(type_size::DETAIL))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(type_size::TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(short(total)),
+                    )
+                    .on_click(change(cx, move |page| page.measure = measure)),
+            );
+        }
+        let nav = |step: i64, id, name, enabled| {
+            button(id, false, c)
+                .test_support()
+                .size(px(30.))
+                .rounded_full()
+                .child(icon(name, if enabled { c.secondary } else { c.selected }))
+                .when(enabled, |b| {
+                    b.on_click(change(cx, move |page| {
+                        page.date = page.period.shift(page.date, step).min(page.today);
+                        page.bar = 0;
+                    }))
+                })
+                .when(!enabled, |b| b.tab_stop(false).cursor_default())
+        };
+        let dates = div()
+            .flex()
+            .items_center()
+            .gap(px(space::SM))
+            .child(nav(-1, "previous-period", "chevron-left", true))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .min_w(px(128.))
+                    .text_center()
+                    .child(self.period.title(r.start)),
+            )
+            .child(nav(1, "next-period", "chevron-right", r.end <= self.today));
+        div()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(space::SM))
+                    .items_center()
+                    .justify_between()
+                    .child(dates)
+                    .child(options),
+            )
+            .child(totals)
+    }
+}
+
+fn change(
+    cx: &Context<Desktop>,
+    f: impl Fn(&mut Dashboard) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, _, _, cx| {
+        if let Some(page) = current(this) {
+            f(page);
+            cx.notify();
+        }
+    })
+}
+
+fn button(id: &'static str, active: bool, c: Colors) -> Stateful<Div> {
+    div()
+        .id(id)
+        .keyboard(c)
+        .role(Role::Button)
+        .aria_label(id)
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(active, |el| {
+            el.bg(rgb(c.selected)).font_weight(FontWeight::MEDIUM)
+        })
+        .hover(move |el| el.bg(rgb(c.selected)))
+}
+
+fn short(n: u64) -> String {
+    for (value, suffix) in [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")] {
+        if n >= value {
+            return format!("{:.1}{suffix}", n as f64 / value as f64);
+        }
+    }
+    n.to_string()
+}
+
+fn title(text: impl Into<SharedString>) -> Div {
+    div().font_weight(FontWeight::SEMIBOLD).child(text.into())
+}
+
+fn breakdown(label: &'static str, values: impl Iterator<Item = (String, u64)>, c: Colors) -> Div {
+    let mut rows: Vec<_> = values.collect();
+    rows.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let mut list = div()
+        .mt(px(space::SECTION))
+        .child(title(label).mb(px(space::SM)));
+    let Some(&(_, peak)) = rows.first() else {
+        return list.child(
+            div()
+                .text_color(rgb(c.secondary))
+                .child("No activity in this period"),
+        );
+    };
+    for (i, (name, n)) in rows.into_iter().enumerate() {
+        let detail = format!("{name}: {n}");
+        list = list.child(
+            div()
+                .id((label, i))
+                .flex()
+                .items_center()
+                .h(px(32.))
+                .tooltip(move |w, cx| component::tooltip::Tooltip::new(detail.clone()).build(w, cx))
+                .child(
+                    div()
+                        .w(relative(0.33))
+                        .pr(px(space::SM))
+                        .truncate()
+                        .child(name),
+                )
+                .child(
+                    div().flex_1().child(
+                        div()
+                            .w(relative(n as f32 / peak as f32))
+                            .min_w(px(space::TIGHT))
+                            .h(px(space::SM))
+                            .rounded_full()
+                            .bg(rgb(c.chart)),
+                    ),
+                )
+                .child(div().w(px(78.)).text_right().child(short(n))),
+        );
+    }
+    list
+}
