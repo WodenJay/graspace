@@ -271,6 +271,16 @@ fn conversation_name(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn exact_lookup_accepts_an_already_selected_network_workspace() {
+        let cwd = Path::new(r"\\server\work");
+        let first = serde_json::json!({"type":"session","id":"one","cwd":cwd});
+        let bytes = first.to_string();
+        let header = record::header(&mut bytes.as_bytes()).unwrap().unwrap();
+        assert_eq!(header.cwd, cwd);
+    }
+
     #[test]
     fn lookup_uses_the_latest_rename_in_long_history() {
         let first = r#"{"type":"session_info","name":"Original"}"#;

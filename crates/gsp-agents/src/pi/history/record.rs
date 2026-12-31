@@ -83,17 +83,6 @@ pub(super) fn header(reader: &mut impl BufRead) -> io::Result<Option<Header>> {
     if header.r#type != "session" || header.id.is_empty() || !header.cwd.is_absolute() {
         return Ok(None);
     }
-    // A damaged header must not make the background scan contact a UNC share.
-    #[cfg(windows)]
-    if let Some(std::path::Component::Prefix(prefix)) = header.cwd.components().next()
-        && !matches!(
-            prefix.kind(),
-            std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
-        )
-    {
-        return Ok(None);
-    }
-
     Ok(Some(header))
 }
 
@@ -141,6 +130,17 @@ impl Conversation {
         let Some(header) = header(&mut reader)? else {
             return Ok(None);
         };
+        // A damaged header must not make the background scan contact a UNC share.
+        #[cfg(windows)]
+        if let Some(std::path::Component::Prefix(prefix)) = header.cwd.components().next()
+            && !matches!(
+                prefix.kind(),
+                std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+            )
+        {
+            return Ok(None);
+        }
+
         let Ok(start) = header.timestamp.unwrap_or_default().parse::<Timestamp>() else {
             return Ok(None);
         };
@@ -190,6 +190,17 @@ impl Conversation {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[cfg(windows)]
+    #[test]
+    fn discovery_skips_network_workspaces() {
+        let header = serde_json::json!({"type":"session","id":"one","cwd":r"\\server\work","timestamp":"2026-01-01T00:00:00Z"});
+        assert!(
+            Conversation::parse(header.to_string().as_bytes(), false)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn index_keeps_fork_identity_and_spending_even_for_subagents() -> io::Result<()> {
