@@ -1,14 +1,6 @@
-use super::{Command, Desktop, Kind, WIDTH};
-use gpui_kit::{
-    component::{
-        Icon,
-        button::{Button, ButtonVariants},
-        menu::PopupMenuItem,
-    },
-    prelude::FluentBuilder,
-    *,
-};
-use std::{collections::HashSet, time::Duration};
+use super::{Desktop, Kind, WIDTH};
+use gpui_kit::{component::button::Button, prelude::FluentBuilder, *};
+use std::time::Duration;
 
 pub(super) trait Keyboard: StatefulInteractiveElement + Sized {
     fn keyboard(self, colors: Colors) -> Self {
@@ -209,96 +201,8 @@ impl Desktop {
             .on_click(cx.listener(|this, _, w, cx| this.toggle(w, cx)))
     }
 
-    fn workspace_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let desktop = cx.weak_entity();
-        let has_agent = self.has_agent;
-        super::dropdown::dropdown(
-            "workspace-menu",
-            Button::new("choose-workspace")
-                .ghost()
-                .size(px(28.))
-                .icon(Icon::default().path("icons/chevron-down.svg")),
-            move |menu, window, cx| {
-                let mut menu = menu.label("Start in a workspace");
-                for (kind, label, icon) in [
-                    (
-                        Kind::Agent,
-                        gsp_agents::DEFAULT.name(),
-                        "icons/square-pen.svg",
-                    ),
-                    (Kind::Terminal, "Terminal", "icons/terminal.svg"),
-                ] {
-                    if kind == Kind::Agent && !has_agent {
-                        continue;
-                    }
-                    let desktop = desktop.clone();
-                    menu = menu.submenu_with_icon(
-                        Some(Icon::default().path(icon)),
-                        label,
-                        window,
-                        cx,
-                        move |mut menu, _, cx| {
-                            let Some(view) = desktop.upgrade() else {
-                                return menu;
-                            };
-                            let mut seen = HashSet::new();
-                            let last = view.read(cx).last_workspace();
-                            let sidebar = &view.read(cx).sidebar;
-                            for row in sidebar.rows.iter().chain(&sidebar.archived) {
-                                let path = &row.session.workspace;
-                                if !seen.insert(path) {
-                                    continue;
-                                }
-                                let path = path.clone();
-                                let desktop = desktop.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(super::workspace_label(&path))
-                                        .checked(path == last)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = desktop.update(cx, |this, cx| {
-                                                this.start(Command::Create(path.clone(), kind), cx)
-                                            });
-                                        }),
-                                );
-                            }
-                            let desktop = desktop.clone();
-                            menu.scrollable(true).separator().item(
-                                PopupMenuItem::new("Browse...")
-                                    .icon(Icon::default().path("icons/folder.svg"))
-                                    .on_click(move |_, _, cx| {
-                                        let paths = cx.prompt_for_paths(PathPromptOptions {
-                                            files: false,
-                                            directories: true,
-                                            multiple: false,
-                                            prompt: None,
-                                        });
-                                        let desktop = desktop.clone();
-                                        cx.spawn(async move |cx| {
-                                            if let Ok(Ok(Some(mut paths))) = paths.await
-                                                && let Some(path) = paths.pop()
-                                            {
-                                                let _ = desktop.update(cx, |this, cx| {
-                                                    this.start(Command::Create(path, kind), cx)
-                                                });
-                                            }
-                                        })
-                                        .detach();
-                                    }),
-                            )
-                        },
-                    );
-                }
-                menu
-            },
-        )
-    }
-
     fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = self.colors();
-        let (symbol, label, id) = match self.new_button() {
-            Kind::Agent => ("square-pen", "New session", "new-session"),
-            Kind::Terminal => ("terminal", "New terminal", "new-terminal"),
-        };
         let selected = self
             .current_item()
             .filter(|_| self.page.is_none())
@@ -307,50 +211,17 @@ impl Desktop {
             "sessions",
             self.items.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                // The heading remains mounted while its children are folded away.
-                let mut expansion = 1.;
-                let mut projects = 1.;
                 range
                     .map(|i| {
                         let index = i as f32;
-                        let mut reveal = expansion;
                         let y = match &this.items[i] {
-                            super::projects::Item::Session(row) => base::transition(
+                            super::workspaces::Item::Session(row) => base::transition(
                                 ElementId::from(("row-y", this.sidebar.rows[*row].session.id)),
                                 index,
                                 glide(),
                                 window,
                                 cx,
                             ),
-                            super::projects::Item::Heading(group) => {
-                                reveal = if matches!(group, gsp_core::Group::Project(_)) {
-                                    projects
-                                } else {
-                                    1.
-                                };
-                                expansion = base::transition(
-                                    format!("expand-{group:?}"),
-                                    if this.sidebar.collapsed.contains(group) {
-                                        0.
-                                    } else {
-                                        1.
-                                    },
-                                    glide(),
-                                    window,
-                                    cx,
-                                );
-                                if *group == gsp_core::Group::Projects {
-                                    projects = expansion;
-                                }
-                                expansion *= reveal;
-                                base::transition(
-                                    format!("heading-{group:?}"),
-                                    index,
-                                    glide(),
-                                    window,
-                                    cx,
-                                )
-                            }
                             _ => index,
                         };
                         // Clip the shared highlight into each slot so it always paints behind text.
@@ -374,8 +245,7 @@ impl Desktop {
                             .child(
                                 div()
                                     .relative()
-                                    .opacity(reveal)
-                                    .top(px((y - index) * 34. - (1. - reveal) * 12.))
+                                    .top(px((y - index) * 34.))
                                     .on_key_down(cx.listener(move |this, event, w, cx| {
                                         this.row_key(i, event, w, cx)
                                     }))
@@ -431,29 +301,6 @@ impl Desktop {
                             .child(icon("search", colors.muted)),
                     )
                     .when(!self.hidden, |el| el.child(self.toggle_button(colors, cx))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .rounded(px(9.))
-                    .group("new")
-                    .pr(px(3.))
-                    .hover(move |el| el.bg(rgba(colors.hover)))
-                    .child(
-                        line(symbol, label, colors.secondary)
-                            .id(id)
-                            .keyboard(colors)
-                            .test_support()
-                            .cursor_pointer()
-                            .flex_1()
-                            .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
-                    )
-                    .child(
-                        actions("workspace-arrow", "new", window, cx)
-                            .child(self.workspace_menu(cx)),
-                    ),
             )
             .child(
                 line("layout-list", "Sessions", colors.secondary)
@@ -618,13 +465,22 @@ impl Render for Desktop {
                                     .pb(px(52.))
                                     .gap(px(14.))
                                     .text_color(rgb(colors.muted))
-                                    .child(self.ended())
+                                    .child(self.sidebar.selected_workspace.map_or_else(
+                                        || self.ended().to_owned(),
+                                        |id| self.sidebar.workspace(id).name.clone(),
+                                    ))
                                     .child(
                                         Button::new("start-session")
-                                            .label(match self.new_button() {
-                                                Kind::Agent => "New session",
-                                                Kind::Terminal => "New terminal",
-                                            })
+                                            .label(
+                                                match (
+                                                    self.sidebar.selected_workspace,
+                                                    self.new_button(),
+                                                ) {
+                                                    (None, _) => "Start in Playground",
+                                                    (_, Kind::Agent) => "New session",
+                                                    (_, Kind::Terminal) => "New terminal",
+                                                },
+                                            )
                                             .on_click(
                                                 cx.listener(|this, _, _, cx| this.new_session(cx)),
                                             ),

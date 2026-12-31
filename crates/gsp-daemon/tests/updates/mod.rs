@@ -328,18 +328,18 @@ fn preferences() -> io::Result<()> {
         fs::write(home.path().join("settings"), bytes)?;
         let mut daemon = start(home.path(), &binary)?;
         let client = connect(home.path())?;
-        let mut settings = Settings {
-            shell: Some(binary.clone()),
-            font: "Consolas".into(),
-            font_size: 18,
-            scheme: Scheme::Dark,
-            theme: Theme::Light,
-            new_button: if suffix.is_empty() {
-                NewButton::Agent
-            } else {
-                NewButton::Terminal
-            },
-            notifications: suffix.len() < 2,
+        let mut settings = if suffix.len() < 2 {
+            Settings::default()
+        } else {
+            Settings {
+                shell: Some(binary.clone()),
+                font: "Consolas".into(),
+                font_size: 18,
+                scheme: Scheme::Dark,
+                theme: Theme::Light,
+                new_button: NewButton::Terminal,
+                notifications: false,
+            }
         };
         assert_eq!(client.settings()?, settings);
         assert!(client.updates()?.automatic);

@@ -1,11 +1,11 @@
 mod browse;
 mod dropdown;
 mod menus;
-mod projects;
 mod selection;
 mod settings;
 mod updates;
 mod view;
+mod workspaces;
 use selection::{Change, Selection};
 pub use settings::set_theme;
 
@@ -23,7 +23,10 @@ fn workspace_label(path: &std::path::Path) -> String {
     // Smoke fixtures live under the user's temp directory. Keep it out of screenshots.
     #[cfg(all(debug_assertions, feature = "ui-smoke"))]
     if std::env::var_os("GSP_SMOKE").is_some() {
-        return r"C:\Demo\Graspace".into();
+        return format!(
+            r"C:\Demo\{}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
     }
     path.display().to_string()
 }
@@ -31,7 +34,6 @@ fn workspace_label(path: &std::path::Path) -> String {
 fn user_message(error: io::Error) -> String {
     eprintln!("Session update failed: {error}");
     match Failure::from(error) {
-        Failure::ProjectExists => "Choose a different project name.",
         Failure::InvalidName => "Enter a name without line breaks.",
         Failure::AgentNotFound => "Install the agent or open a terminal instead.",
         Failure::WorkspaceNotFound(_) => {
@@ -46,7 +48,8 @@ fn user_message(error: io::Error) -> String {
 }
 
 enum Command {
-    Create(PathBuf, Kind),
+    AddWorkspace(PathBuf),
+    Create(u64, Kind),
     Reopen(u64, bool),
     Activity(u64),
     Viewing(Option<u64>),
@@ -55,6 +58,7 @@ enum Command {
 }
 
 enum Outcome {
+    Workspace,
     Select(u64),
     Confirm(u64),
     ConfirmDefaults(u64),
@@ -69,8 +73,16 @@ impl Command {
         viewing: &mut Option<gsp_daemon::Viewing>,
     ) -> io::Result<Outcome> {
         match self {
-            Self::Create(path, Kind::Agent) => Ok(Outcome::Select(client.create_agent(&path)?.id)),
-            Self::Create(path, Kind::Terminal) => Ok(Outcome::Select(client.create(&path)?.id)),
+            Self::AddWorkspace(path) => {
+                client.add_workspace(&path)?;
+                Ok(Outcome::Workspace)
+            }
+            Self::Organize(change @ Organize::SelectWorkspace(_)) => {
+                client.organize(change)?;
+                Ok(Outcome::Workspace)
+            }
+            Self::Create(id, Kind::Agent) => Ok(Outcome::Select(client.create_agent(id)?.id)),
+            Self::Create(id, Kind::Terminal) => Ok(Outcome::Select(client.create(id)?.id)),
             Self::Reopen(id, confirmed) => {
                 Ok(match client.reopen_with_defaults(id, confirmed)? {
                     Some(row) => Outcome::Select(row.id),
@@ -103,7 +115,7 @@ pub struct Desktop {
     sidebar: Selection,
     page: Option<browse::Page>,
     quick: Option<browse::Quick>,
-    items: Vec<projects::Item>,
+    items: Vec<workspaces::Item>,
     menu: Option<menus::Menu>,
     rename: Option<(u64, Entity<component::input::InputState>)>,
     settings: gsp_core::Settings,
@@ -159,7 +171,7 @@ impl Desktop {
             save_error: false,
             socket: client.socket.clone(),
             commands,
-            items: projects::items(&sidebar),
+            items: workspaces::items(&sidebar),
             sidebar,
             page: None,
             quick: None,
@@ -223,6 +235,17 @@ impl Desktop {
                         match result {
                             Ok((rows, outcome)) => {
                                 let select = match outcome {
+                                    Outcome::Workspace => {
+                                        this.page = None;
+                                        this.sidebar = Selection::new(rows, None);
+                                        this.items = workspaces::items(&this.sidebar);
+                                        this.pane = None;
+                                        this.update_viewing(window);
+                                        this.reveal_current();
+                                        this.focus.focus(window, cx);
+                                        cx.notify();
+                                        return;
+                                    }
                                     Outcome::Select(id) => Some(id),
                                     Outcome::ConfirmDefaults(id) => {
                                         this.confirm_action(id, true, window, cx);
@@ -283,7 +306,7 @@ impl Desktop {
         let Some(change) = self.sidebar.refresh(sidebar, select, browsing) else {
             return;
         };
-        self.items = projects::items(&self.sidebar);
+        self.items = workspaces::items(&self.sidebar);
         match change {
             Change::Open => self.show(window, cx),
             Change::Keep {
@@ -400,19 +423,6 @@ impl Desktop {
         }
     }
 
-    fn last_workspace(&self) -> &std::path::Path {
-        let last = self.sidebar.last_shown();
-        &self
-            .sidebar
-            .rows
-            .iter()
-            .chain(&self.sidebar.archived)
-            .max_by_key(|r| (Some(r.session.id) == last, r.session.id))
-            .unwrap()
-            .session
-            .workspace
-    }
-
     #[cfg(all(debug_assertions, feature = "ui-smoke"))]
     pub fn dormant_selection(&self) -> Option<(u64, usize)> {
         let row = self.sidebar.current()?;
@@ -445,7 +455,7 @@ impl Desktop {
 
     fn new_session(&mut self, cx: &mut Context<Self>) {
         self.start(
-            Command::Create(self.last_workspace().to_owned(), self.new_button()),
+            Command::Create(self.sidebar.start_workspace(), self.new_button()),
             cx,
         );
     }
@@ -453,7 +463,7 @@ impl Desktop {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if self.menu.is_some() || self.rename.is_some() {
-            self.project_key(key, window, cx);
+            self.menu_key(key, window, cx);
             return;
         }
         if self.quick.is_some() {

@@ -32,7 +32,7 @@ impl Shell {
             let sessions = client.sidebar().ok()?;
             Some((client, sessions))
         };
-        let (client, mut sessions) = if let Some(pair) = connect() {
+        let (client, sessions) = if let Some(pair) = connect() {
             pair
         } else {
             let mut command = Command::new(
@@ -62,9 +62,16 @@ impl Shell {
                 thread::sleep(Duration::from_millis(25));
             }
         };
-        if sessions.rows.is_empty() && sessions.archived.is_empty() {
-            client.create(&env::current_dir()?)?;
-            sessions = client.sidebar()?;
+        #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+        if env::var_os("GSP_SMOKE").is_some()
+            && sessions.rows.is_empty()
+            && sessions.archived.is_empty()
+            && !home.join("empty").exists()
+        {
+            let workspace = client.add_workspace(&env::current_dir()?)?;
+            let session = client.create(workspace.id)?;
+            client.organize(gsp_core::Organize::Select(session.id))?;
+            return Ok((client.clone(), client.sidebar()?, home));
         }
         Ok((client, sessions, home))
     }

@@ -21,6 +21,10 @@ try {
     foreach ($case in $cases) {
         $version = $case -in 'stable', 'failed' ? '0.0.0' : '0.0.0-0'
         (Get-Content $manifest) -replace '^version = ".*"$', "version = `"$version`"" | Set-Content $manifest
+        # Exercise an incompatible store without shipping an older daemon.
+        $format = 'crates/gsp-daemon/src/records/format.rs'
+        $magic = $case -eq 'changed' ? 'GSP0' : 'GSP6'
+        (Get-Content $format) -replace 'GSP6', $magic | Set-Content "target/fixture/$format"
         if ($case -eq 'changed') {
             Remove-Item -Recurse -Force target/fixture/herdr
             & "$PSScriptRoot/../bundle-herdr.ps1" fixture -Previous

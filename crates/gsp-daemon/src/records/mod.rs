@@ -23,7 +23,13 @@ impl Store {
     pub fn load(home: &Path) -> io::Result<Self> {
         let path = home.join("sessions");
         let records = match fs::read(&path) {
-            Ok(bytes) => format::decode(bytes)?,
+            Ok(bytes) => match format::decode(&bytes)? {
+                Some(records) => records,
+                None => {
+                    fs::remove_file(&path)?;
+                    Records::default()
+                }
+            },
             Err(e) if e.kind() == io::ErrorKind::NotFound => Records::default(),
             Err(e) => return Err(e),
         };
@@ -98,6 +104,14 @@ impl Records {
 
     pub fn sidebar(&self, rows: Vec<SessionRow>) -> Sidebar {
         self.organization.sidebar(rows)
+    }
+
+    pub fn workspace(&self, id: u64) -> io::Result<gsp_core::Workspace> {
+        Ok(self.organization.workspace(id)?)
+    }
+
+    pub fn add_workspace(&mut self, path: PathBuf) -> io::Result<gsp_core::Workspace> {
+        Ok(self.organization.add_workspace(path)?)
     }
 
     pub fn organize(&mut self, change: Organize) -> io::Result<()> {
@@ -215,11 +229,11 @@ impl Records {
         let workspace = old.workspace.clone();
         self.rows.push(Session {
             id,
+            workspace_id: old.workspace_id,
             workspace,
             terminal: String::new(),
             agent: Some(agent),
         });
-        self.organization.inherit(from, id);
         self.move_terminal(from, id);
     }
 
@@ -287,6 +301,7 @@ impl Records {
         // Missing terminal IDs model ended sessions; empty IDs would launch shells on selection.
         self.rows.extend((1..=500).map(|id| Session {
             id,
+            workspace_id: gsp_core::PLAYGROUND,
             workspace: home.join(format!("Session {id}")),
             terminal: format!("ended-{id}"),
             agent: None,
@@ -301,6 +316,7 @@ mod tests {
     fn session(id: u64) -> Session {
         Session {
             id,
+            workspace_id: gsp_core::PLAYGROUND,
             workspace: "/w".into(),
             terminal: format!("t{id}"),
             agent: None,
@@ -312,10 +328,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut store = Store::load(home.path()).unwrap();
         store.change(|r| r.launched(session(1))).unwrap();
-        let project = Some("Missing".into());
         let failed = store.try_change(|r| {
             r.archive(1);
-            r.organize(Organize::Move(1, project))
+            r.organize(Organize::SelectWorkspace(999))
         });
         assert!(failed.is_err());
         assert_eq!(store.rows(), [session(1)]);
