@@ -12,8 +12,8 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Count open blockers**: `gh api repos/<owner>/<repo>/issues/<n> --jq .issue_dependencies_summary.blocked_by` (open blockers only; 0 means startable). `gh issue view <n> --json blockedBy` also lists closed blockers, so filter it: `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
-- **Acceptance**: Run all available checks and follow up on CI results. Check off each verified criterion with evidence. Leave unverified items unchecked and explain why. Keep the issue open until every criterion is verified or explicitly waived by the user.
-- **Close**: post the explanation with `gh issue comment <number> --body "..."`, then `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
+- **Acceptance**: Require only checks the agent can run and assess in isolation, without human input, access to the user's desktop or installed apps, or a live release.
+- **Done**: Fix failures until required CI and every criterion pass. Check each box on GitHub and post evidence with `gh issue comment` before `gh issue close --reason completed`. Close children first. Verify all boxes and closures on GitHub.
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
@@ -48,4 +48,4 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 - **Blocking**: see **Blocking** under Conventions.
 - **Frontier query**: list the map's open sub-issues with no assignee and no open blocker, in map order; the first wins. `gh api --paginate repos/{owner}/{repo}/issues/<map>/sub_issues --jq '.[] | select(.state == "open" and (.assignees | length) == 0 and .issue_dependencies_summary.blocked_by == 0) | "#\(.number) \(.title)"'`. Without sub-issues, read the children from the map's task list instead, and drop any with an assignee or an open issue in its `Blocked by` line.
 - **Claim**: `gh issue edit <n> --add-assignee @me`, the session's first write.
-- **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then add a context pointer (gist + link) under the map's `## Decisions so far` heading.
+- **Resolve**: Close the child ticket per **Done**, then add a context pointer (gist + link) under the map's `## Decisions so far` heading.
