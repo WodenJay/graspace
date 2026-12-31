@@ -321,8 +321,8 @@ impl Sessions {
         Ok(history.conversations(&directory, self.records.removed_conversations()))
     }
 
-    pub fn removed_conversations(&self) -> std::collections::BTreeSet<String> {
-        self.records.removed_conversations().clone()
+    pub fn workspaces(&self) -> Vec<gsp_core::Workspace> {
+        self.records.workspaces()
     }
 
     pub fn undo_remove(&mut self, id: u64) -> io::Result<()> {

@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn folders(client: &Client, count: usize) -> io::Result<Vec<HistoryFolder>> {
+pub(super) fn folders(client: &Client, count: usize) -> io::Result<Vec<HistoryFolder>> {
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
         if let Some(rows) = client.history_folders()?

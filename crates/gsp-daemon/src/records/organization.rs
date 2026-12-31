@@ -65,7 +65,7 @@ impl Organization {
             .ok_or("Unknown workspace".into())
     }
 
-    fn all(&self) -> Vec<Workspace> {
+    pub(super) fn all(&self) -> Vec<Workspace> {
         let mut list = self.workspaces.clone();
         list.push(self.workspace(PLAYGROUND).unwrap());
         list

@@ -208,12 +208,6 @@ impl Client {
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
-    pub fn removed_conversations(&self) -> io::Result<std::collections::BTreeSet<String>> {
-        match self.request(Request::RemovedConversations)? {
-            Reply::RemovedConversations(ids) => Ok(ids),
-            _ => Err(io::ErrorKind::InvalidData.into()),
-        }
-    }
     pub fn undo_remove(&self, id: u64) -> io::Result<()> {
         self.request(Request::UndoRemove(id))?;
         Ok(())
@@ -344,11 +338,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
             Request::Conversations(id) => {
                 Ok(Reply::Conversations(sessions.conversations(&history, id)?))
             }
-            Request::Usage => {
-                let mut sidebar = sessions.sidebar()?;
-                sidebar.workspaces.extend(sidebar.archived_workspaces);
-                Ok(Reply::Usage(history.usage(sidebar.workspaces)))
-            }
+            Request::Usage => Ok(Reply::Usage(history.usage(sessions.workspaces()))),
             Request::HistoryFolders => Ok(Reply::HistoryFolders(history.folders())),
             Request::Sessions => Ok(Reply::Sessions(sessions.list())),
             Request::Organize(change) => {
@@ -394,9 +384,6 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
             } else {
                 Reply::ConfirmArchive
             }),
-            Request::RemovedConversations => Ok(Reply::RemovedConversations(
-                sessions.removed_conversations(),
-            )),
             Request::UndoRemove(id) => {
                 sessions.undo_remove(id)?;
                 Ok(Reply::Updated)

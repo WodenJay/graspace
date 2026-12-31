@@ -119,6 +119,10 @@ impl Records {
         self.organization.sidebar(rows)
     }
 
+    pub fn workspaces(&self) -> Vec<gsp_core::Workspace> {
+        self.organization.all()
+    }
+
     pub fn workspace(&self, id: u64) -> io::Result<gsp_core::Workspace> {
         Ok(self.organization.workspace(id)?)
     }
