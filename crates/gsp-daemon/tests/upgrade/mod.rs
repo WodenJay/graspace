@@ -270,6 +270,8 @@ pub fn run(installer: &Path) -> io::Result<()> {
         launch
             .env("GSP_TEST_RELEASE_ADDR", server.local_addr()?.to_string())
             .env("GSP_TEST_APP_INSTALL", "1");
+        #[cfg(target_os = "macos")]
+        launch.env("GSP_TEST_BUNDLE", "1");
         // Keep the replacement and rollback daemons offline.
         fs::write(home.path().join("automatic-updates"), [0])?;
         Some(server)
@@ -323,6 +325,11 @@ pub fn run(installer: &Path) -> io::Result<()> {
             assert_eq!(client.updates()?.install_failed.unwrap().version, version);
             assert_eq!(download()?, version);
         }
+        // Exercise the handoff of an already open bundle on upgrade and rollback.
+        #[cfg(target_os = "macos")]
+        if !same_pin {
+            open_bundle(home.path())?;
+        }
         assert!(daemon.0.try_wait()?.is_none());
         assert_eq!(
             client.install_update(&version)?.status,
@@ -355,13 +362,23 @@ pub fn run(installer: &Path) -> io::Result<()> {
     let next = connect(home.path())?;
     let executable = fs::canonicalize(expected)?;
     let system = sysinfo::System::new_all();
+    let running = |binary: &Path| {
+        system.processes().values().any(|p| {
+            p.exe()
+                .is_some_and(|path| fs::canonicalize(path).as_deref().ok() == Some(binary))
+        })
+    };
     assert!(
-        system.processes().values().any(|p| p
-            .exe()
-            .is_some_and(|path| fs::canonicalize(path).as_ref().ok() == Some(&executable))),
+        running(&executable),
         "no daemon running from {}",
         executable.display()
     );
+    #[cfg(target_os = "macos")]
+    if mode == "app" && !same_pin {
+        // No second launch: the installer must have reopened the expected build.
+        assert!(running(&executable.with_file_name("gsp-gui")));
+        wait_for_window(home.path(), true)?;
+    }
     drop(system);
     let mut core = Connection::connect(&next.socket)?;
     if rollback {
@@ -397,7 +414,7 @@ pub fn run(installer: &Path) -> io::Result<()> {
     assert!(after.rows[0].live);
     assert_eq!(after.rows[0].label, before.rows[0].label);
     #[cfg(target_os = "macos")]
-    if mode == "app" {
+    if mode == "app" && same_pin {
         open_bundle(home.path())?;
     }
     next.quit_all()?;

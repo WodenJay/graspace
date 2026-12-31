@@ -9,8 +9,12 @@ use std::{
 };
 
 pub(super) fn enabled(source: Source) -> bool {
-    // Enable real installations per platform only after hosted upgrade and rollback pass.
-    const PLATFORM_PROVEN: bool = false;
+    // Only targets that passed the hosted upgrade and rollback matrix.
+    const PLATFORM_PROVEN: bool = cfg!(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+    ));
     match source {
         Source::GitHub => PLATFORM_PROVEN && installed(),
         Source::Disabled => false,
