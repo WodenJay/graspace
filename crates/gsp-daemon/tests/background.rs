@@ -243,6 +243,7 @@ fn main() -> io::Result<()> {
     assert!(removed.rows[1].live);
     assert_eq!(restored.settings()?, settings);
     let old = home.path().join("old-core");
+    std::fs::write(home.path().join("busy-core"), [])?;
     std::fs::write(&old, [])?;
     let mut upgrade = Daemon(upgrade_command(home.path(), &binary)?.spawn()?);
     for _ in 0..100 {
@@ -1004,6 +1005,10 @@ fn stub() -> io::Result<()> {
     let old = Path::new(&env::var_os("GSP_DATA_DIR").unwrap()).join("old-core");
     if std::fs::remove_file(old.with_file_name("fail-core")).is_ok() {
         return Err(io::Error::other("core failed during restart"));
+    }
+    // herdr-core exits successfully while its predecessor still holds the lock.
+    if std::fs::remove_file(old.with_file_name("busy-core")).is_ok() {
+        return Ok(());
     }
     #[cfg(unix)]
     let _ = std::fs::remove_file(&socket);

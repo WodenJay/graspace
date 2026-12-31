@@ -113,20 +113,25 @@ impl Backend {
         // A launchd handoff would replace the PID we check before adopting or stopping the server.
         #[cfg(target_os = "macos")]
         command.env("HC_LAUNCHD_DIRECT", std::process::id().to_string());
-        let mut child = command
+        command
             .arg("serve")
             .env("HC_SESSION", session)
             .env("HC_SOCKET", &socket)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let pid = child.id();
+            .stderr(Stdio::null());
+        let mut child = command.spawn()?;
         let ready = (|| {
             for _ in 0..300 {
                 if let Some(status) = child.try_wait()? {
-                    return Err(io::Error::other(format!("herdr-core exited: {status}")));
+                    if !status.success() {
+                        return Err(io::Error::other(format!("herdr-core exited: {status}")));
+                    }
+                    // The previous core closes its connections before releasing its
+                    // lock. Until then, a new core exits successfully.
+                    child = command.spawn()?;
                 }
+                let pid = child.id();
                 if let Ok(mut rpc) = Connection::connect(&socket) {
                     // During rollback the previous daemon checks its own pin.
                     let actual = if previous.is_some() {
@@ -146,6 +151,7 @@ impl Backend {
             }
             Err(io::ErrorKind::TimedOut.into())
         })();
+        let pid = child.id();
         if let Err(e) = ready {
             let _ = child.kill();
             let _ = child.wait();
