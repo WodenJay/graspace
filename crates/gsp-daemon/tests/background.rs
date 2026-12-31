@@ -266,6 +266,36 @@ fn emit(home: &Path, terminal: &str, bytes: &str) -> io::Result<()> {
         .write_all(bytes.as_bytes())
 }
 
+// Only the stand-in's accepted reports change its registry; emit() alone
+// represents arbitrary terminal output, including well-formed imitations.
+fn accept(home: &Path, terminal: &str, wire: &str, args: &[&str]) -> io::Result<()> {
+    record_acceptance(home, terminal, wire, args)?;
+    emit(home, terminal, wire)
+}
+
+fn record_acceptance(home: &Path, terminal: &str, wire: &str, args: &[&str]) -> io::Result<()> {
+    use serde_json::json;
+    let (_, _, instance): (std::path::PathBuf, u32, String) =
+        postcard::from_bytes(&std::fs::read(home.join("owner"))?).unwrap();
+    let dir = home.join("herdr-core").join(instance);
+    std::fs::create_dir_all(&dir)?;
+    let time: u64 = wire
+        .split_once(":time=")
+        .unwrap()
+        .1
+        .split(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let offset = std::fs::metadata(home.join(terminal)).map_or(0, |f| f.len()) + wire.len() as u64;
+    let record =
+        (!args.is_empty()).then(|| json!({"owner":{"pid":30},"argv":args,"reported_cwd":home}));
+    let word = json!({"time":time,"offset":offset,"record":record});
+    let registry = json!({"terminals":{"1":{"address":terminal,"state":"live","resume":{"words":{"30":word}}}}});
+    std::fs::write(dir.join("terminals.json"), serde_json::to_vec(&registry)?)
+}
+
 fn wait_for(client: &Client, check: impl Fn(&[gsp_core::SessionRow]) -> bool) -> io::Result<()> {
     for _ in 0..100 {
         if check(&client.sidebar()?.rows) {
@@ -448,7 +478,7 @@ fn message_activity() -> io::Result<()> {
     assert!(home.join("checked-root").exists());
     assert_eq!(client.sessions()?[0], agent);
     std::fs::write(home.join("child"), [])?;
-    emit(home, &agent.terminal, &resume)?;
+    accept(home, &agent.terminal, &resume, &["pi", "--session", "abc"])?;
     wait_for(&client, |rows| rows[0].title() == "Previous message")?;
     client.activity(other.id)?;
     let before = client.sidebar()?;
@@ -473,7 +503,7 @@ fn message_activity() -> io::Result<()> {
     wait_for(&client, |rows| rows[0].session.id == agent.id)?;
     assert!(client.sidebar()?.rows[0].updated > before.rows[0].updated);
     client.activity(other.id)?;
-    emit(home, &agent.terminal, &resume)?;
+    accept(home, &agent.terminal, &resume, &["pi", "--session", "abc"])?;
     std::fs::write(home.join("status"), "blocked")?;
     wait_for(&client, |rows| {
         rows.iter().any(|r| r.status == gsp_core::Status::Blocked)
@@ -572,7 +602,12 @@ fn conversations() -> io::Result<()> {
         log,
         r#"{{"type":"message","message":{{"role":"user","timestamp":{now}}}}}"#
     )?;
-    emit(home, &session.terminal, &resume)?;
+    accept(
+        home,
+        &session.terminal,
+        &resume,
+        &["pi", "--session", "abc"],
+    )?;
     wait_for(&client, |rows| rows[0].title() == "Check build")?;
     let send = |client: &Client| -> io::Result<()> {
         writeln!(
@@ -636,7 +671,7 @@ fn conversations() -> io::Result<()> {
     wait_for(&client, |rows| rows[0].title() == "Release")?;
     client.organize(CreateProject("Build".into(), Some(session.id)))?;
     client.organize(Rename(session.id, "Manual title".into()))?;
-    emit(home, &session.terminal, &report("clear=1"))?;
+    accept(home, &session.terminal, &report("clear=1"), &[])?;
     wait_for(&client, |rows| rows.len() == 3)?;
     let split = client.sidebar()?;
     assert_eq!(split.rows[0].group(), Group::Project("Build".into()));
@@ -651,9 +686,38 @@ fn conversations() -> io::Result<()> {
     })?;
     saved(home, "def", "Fork")?;
     let fork = report(&format!("argv=cGk=,LS1zZXNzaW9u,ZGVm:cwd={cwd}"));
+    // Output can arrive before herdr flushes the new registry. The title
+    // provides a barrier: the daemon has consumed the preceding report.
     emit(home, &session.terminal, &fork)?;
-    wait_for(&client, |rows| rows.len() == 3 && rows[0].title() == "Fork")?;
+    let dir = home.file_name().unwrap().to_string_lossy();
+    emit(
+        home,
+        &session.terminal,
+        &format!("\x1b]0;π - Pending - {dir}\x07"),
+    )?;
+    wait_for(&client, |rows| rows[0].title() == "Pending")?;
+    assert_eq!(
+        client.sidebar()?.rows[0]
+            .session
+            .agent
+            .as_ref()
+            .unwrap()
+            .conversation,
+        None
+    );
+    record_acceptance(home, &session.terminal, &fork, &["pi", "--session", "def"])?;
+    wait_for(&client, |rows| {
+        rows.len() == 3
+            && rows[0]
+                .session
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.conversation.as_deref() == Some("def"))
+    })?;
     for forged in [
+        // A foreground process can imitate the wire format, even for real histories.
+        resume.clone(),
+        report("clear=1"),
         resume.replace("pid=30:", "pid=888:"),
         resume.replace("cGk=", "c2g="),
         resume.replace("YWJj", "Li4vYWJj"),
@@ -673,16 +737,31 @@ fn conversations() -> io::Result<()> {
     wait_for(&client, |rows| {
         rows[0].title() == "Fork verified" && rows[0].session.id != session.id
     })?;
+    assert_eq!(
+        client.sidebar()?.rows[0]
+            .session
+            .agent
+            .as_ref()
+            .unwrap()
+            .conversation
+            .as_deref(),
+        Some("def")
+    );
     assert!(client.archive(session.id, false)?);
     assert_eq!(client.sidebar()?.archived[0].title(), "Manual title");
-    emit(home, &session.terminal, &resume)?;
+    accept(
+        home,
+        &session.terminal,
+        &resume,
+        &["pi", "--session", "abc"],
+    )?;
     wait_for(&client, |rows| {
         rows.len() == 3
             && rows[0].session.id == session.id
             && rows[0].live
             && rows.iter().any(|r| r.title() == "Fork verified" && !r.live)
     })?;
-    emit(home, &shell.terminal, &resume)?;
+    accept(home, &shell.terminal, &resume, &["pi", "--session", "abc"])?;
     wait_for(&client, |rows| {
         rows.len() == 3
             && rows
@@ -724,15 +803,16 @@ fn conversations() -> io::Result<()> {
         .append(true)
         .open(directory.join("2026-12-30_ext.jsonl"))?
         .write_all(b"{\"type\":\"session_info\",\"name\":\"Outside\"}\n")?;
-    emit(
+    accept(
         home,
         &shell.terminal,
         &resume.replace("YWJj", "ZXh0,LS1uby10b29scw=="),
+        &["pi", "--session", "ext", "--no-tools"],
     )?;
     wait_for(&client, |rows| {
         rows.len() == 4 && rows[0].title() == "Outside"
     })?;
-    emit(home, &session.terminal, &report("clear=1"))?;
+    accept(home, &session.terminal, &report("clear=1"), &[])?;
     std::fs::write(home.join("exit"), [])?;
     let reopened = client.reopen(session.id)?;
     assert_eq!(reopened.id, session.id);
@@ -789,7 +869,12 @@ fn conversations() -> io::Result<()> {
         std::fs::read(home.join("argv"))?,
         serde_json::to_vec(&serde_json::json!([program, "--session", "abc"]))?
     );
-    emit(home, &recovered.terminal, &resume)?;
+    accept(
+        home,
+        &recovered.terminal,
+        &resume,
+        &["pi", "--session", "abc"],
+    )?;
     emit(
         home,
         &recovered.terminal,

@@ -1,6 +1,6 @@
 use gsp_agents::{Parser, Report};
 use gsp_core::{Agent, Launch, Organization, Session, Status};
-use gsp_herdr_client::{Connection, LiveTerminal, Output, Viewer};
+use gsp_herdr_client::{Accepted, Connection, LiveTerminal, Output, Viewer};
 use std::{
     collections::HashMap,
     io,
@@ -13,6 +13,8 @@ type Live = HashMap<String, LiveTerminal>;
 struct Observer {
     viewer: Viewer,
     parser: Parser,
+    pending: Vec<(Instant, Report)>,
+    offset: u64,
     messages: gsp_agents::Messages,
     clear: Option<Instant>,
     child_seen: bool,
@@ -50,6 +52,8 @@ impl Observers {
             Observer {
                 viewer,
                 parser: Parser::default(),
+                pending: Vec::new(),
+                offset: 0,
                 messages: Default::default(),
                 clear: None,
                 child_seen: false,
@@ -61,7 +65,7 @@ impl Observers {
     }
     pub fn drain(
         &mut self,
-        socket: &Path,
+        backend: &super::backend::Backend,
         sessions: &mut Vec<Session>,
         organization: &mut Organization,
         persist: &impl Fn(&[Session], &Organization) -> io::Result<()>,
@@ -72,6 +76,7 @@ impl Observers {
             self.check_at = Some(now + Duration::from_millis(500));
         }
         let mut snapshot = None;
+        let mut accepted = None;
         let mut closed = Vec::new();
         for (terminal, observer) in &mut self.terminals {
             let Some(row) = sessions.iter().find(|s| s.terminal == *terminal) else {
@@ -93,12 +98,38 @@ impl Observers {
                     }
                 }
             }
+            // The registry writer runs asynchronously. Give a matching report
+            // a bounded retry without blocking other terminals or the GUI.
+            if !reports.is_empty() || (check && !observer.pending.is_empty()) {
+                let mut events = std::mem::take(&mut observer.pending);
+                events.extend(reports.drain(..).map(|event| (now, event)));
+                for (since, event) in events {
+                    if matches!(event, Report::Title(_)) {
+                        reports.push(event);
+                        continue;
+                    }
+                    let registry = accepted.get_or_insert_with(|| {
+                        Accepted::read(&backend.instance).unwrap_or_default()
+                    });
+                    if let Some(offset) = verified_offset(registry, row, &event) {
+                        if offset > observer.offset {
+                            observer.offset = offset;
+                            reports.push(event);
+                        }
+                    } else if now.duration_since(since) < Duration::from_secs(1) {
+                        if observer.pending.len() == 16 {
+                            observer.pending.remove(0);
+                        }
+                        observer.pending.push((since, event));
+                    }
+                }
+            }
             let check_agent = check && row.agent.is_some();
             if reports.is_empty() && !check_agent && observer.clear.is_none_or(|at| at > now) {
                 continue;
             }
             if snapshot.is_none() {
-                snapshot = Some(Connection::connect(socket)?.live_terminals()?);
+                snapshot = Some(Connection::connect(&backend.socket)?.live_terminals()?);
             }
             let live = snapshot.as_ref().unwrap();
             for report in reports.into_iter().map(Some).chain([None]) {
@@ -215,14 +246,14 @@ impl Observer {
         {
             return;
         }
-        if let Report::Identity { pid, .. } | Report::Clear(pid) = &report
+        if let Report::Identity { pid, .. } | Report::Clear { pid, .. } = &report
             && !terminal
                 .foreground_pid
                 .is_some_and(|foreground| belongs_to(*pid, foreground))
         {
             return;
         }
-        if let Report::Clear(pid) = report {
+        if let Report::Clear { pid, .. } = report {
             // Both /new and /quit clear the resume command. Let exit win.
             if rows[index]
                 .agent
@@ -256,6 +287,7 @@ impl Observer {
                 title,
                 restricted,
                 pid,
+                ..
             } => {
                 if agent.reporter.is_some_and(|previous| previous != pid) {
                     return;
@@ -271,7 +303,7 @@ impl Observer {
                 };
                 identify(rows, index, incoming, live);
             }
-            Report::Clear(_) => unreachable!(),
+            Report::Clear { .. } => unreachable!(),
         }
     }
     fn foreground(&mut self, rows: &mut Vec<Session>, index: usize, live: Option<&LiveTerminal>) {
@@ -307,6 +339,16 @@ impl Observer {
         }
     }
 }
+fn verified_offset(registry: &Accepted, row: &Session, event: &Report) -> Option<u64> {
+    match event {
+        Report::Identity {
+            pid, time, argv, ..
+        } => registry.offset(&row.terminal, *pid, *time, Some((argv, &row.workspace))),
+        Report::Clear { pid, time } => registry.offset(&row.terminal, *pid, *time, None),
+        Report::Title(_) => None,
+    }
+}
+
 // A shell may report a launcher rather than its child. This checks the
 // process tree, not the authenticity of bytes written to the terminal.
 fn belongs_to(reporter: u32, foreground: u32) -> bool {

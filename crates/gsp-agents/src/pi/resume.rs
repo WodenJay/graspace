@@ -24,7 +24,8 @@ pub fn parse(payload: &str, workspace: &Path) -> Option<Report> {
     let pid = pid.parse::<u32>().ok()?;
     let (time, rest) = rest.split_once(':')?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-    if pid == 0 || now.abs_diff(time.parse().ok()?) > 60 {
+    let time = time.parse().ok()?;
+    if pid == 0 || now.abs_diff(time) > 60 {
         return None;
     }
     // An observer gets bytes, not herdr-core's MAC verdict. Treat them as
@@ -38,7 +39,7 @@ pub fn parse(payload: &str, workspace: &Path) -> Option<Report> {
         return None;
     }
     if body == "clear=1" {
-        return Some(Report::Clear(pid));
+        return Some(Report::Clear { pid, time });
     }
     let (argv, cwd) = body.strip_prefix("argv=")?.split_once(":cwd=")?;
     if Path::new(&decode(cwd)?) != workspace {
@@ -61,6 +62,8 @@ pub fn parse(payload: &str, workspace: &Path) -> Option<Report> {
         id: id.clone(),
         title,
         restricted: args.len() != 3,
+        argv: args,
         pid,
+        time,
     })
 }

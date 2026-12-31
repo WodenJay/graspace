@@ -7,12 +7,17 @@ use std::{
 
 pub enum Report {
     Title(Option<String>),
-    Clear(u32),
+    Clear {
+        pid: u32,
+        time: u64,
+    },
     Identity {
         id: String,
         title: Option<String>,
         restricted: bool,
+        argv: Vec<String>,
         pid: u32,
+        time: u64,
     },
 }
 

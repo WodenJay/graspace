@@ -8,6 +8,7 @@ use std::{
 
 pub struct Backend {
     pub socket: PathBuf,
+    pub instance: String,
     pid: u32,
     child: Option<Child>,
 }
@@ -46,6 +47,7 @@ impl Backend {
                         }
                         return Ok(Self {
                             socket,
+                            instance: session,
                             pid,
                             child: None,
                         });
@@ -119,6 +121,7 @@ impl Backend {
         }
         Ok(Self {
             socket,
+            instance: session.to_owned(),
             pid,
             child: Some(child),
         })

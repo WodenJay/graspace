@@ -282,7 +282,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
     }
 
     loop {
-        observers.drain(&backend.socket, &mut sessions, &mut organization, &persist)?;
+        observers.drain(&backend, &mut sessions, &mut organization, &persist)?;
         if !settings.notifications {
             observers.notifications.clear();
         }
