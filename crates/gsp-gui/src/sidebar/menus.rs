@@ -1,4 +1,4 @@
-use super::Desktop;
+use super::{Action, Desktop, ListTarget};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
@@ -11,11 +11,27 @@ use gpui_kit::{
 use gsp_core::Organize;
 use std::cell::Cell;
 
-#[derive(Clone)]
+actions!(sidebar, [RemoveItem]);
+
+pub(crate) fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("d", RemoveItem, Some("ListMenu"))]);
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Target {
     Session(u64),
     Workspace(u64),
     Kinds(u64),
+}
+
+impl Target {
+    fn list_target(self) -> Option<ListTarget> {
+        match self {
+            Self::Session(id) => Some(ListTarget::Session(id)),
+            Self::Workspace(id) => Some(ListTarget::Workspace(id)),
+            Self::Kinds(_) => None,
+        }
+    }
 }
 
 pub(super) struct Menu {
@@ -32,6 +48,7 @@ impl Menu {
                 .snap_to_window_with_margin(px(6.))
                 .child(
                     div()
+                        .key_context("ListMenu")
                         .opacity(opacity)
                         .child(self.popup.clone())
                         .children((!open).then(|| div().absolute().inset_0().occlude())),
@@ -178,7 +195,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let mut entries = vec![];
-        match target.clone() {
+        match target {
             Target::Session(id) => {
                 let Some(row) = self.sidebar.rows.iter().find(|r| r.session.id == id) else {
                     return;
@@ -221,21 +238,27 @@ impl Desktop {
         }
         let restore = self.return_focus(w, cx);
         let focus = restore.clone();
-        let archive = if let Target::Session(id) = target {
-            Some(
-                command("Archive", "archive", "A")
-                    .on_click(cx.listener(move |this, _, _, _| this.archive(id, false))),
+        let actions = target.list_target().map(|subject| {
+            (
+                command("Archive", "archive", "A").on_click(
+                    cx.listener(move |this, _, _, _| this.manage(Action::Archive(subject))),
+                ),
+                // Only a native item honors danger(), including its keyboard highlight.
+                item("Remove", "trash")
+                    .action(Box::new(RemoveItem))
+                    .danger()
+                    .on_click(
+                        cx.listener(move |this, _, _, _| this.manage(Action::Remove(subject))),
+                    ),
             )
-        } else {
-            None
-        };
+        });
         let popup = PopupMenu::build(w, cx, move |menu, _, _| {
             let menu = entries.into_iter().fold(
                 menu.action_context(focus).min_w(px(210.)).scrollable(true),
                 PopupMenu::item,
             );
-            if let Some(item) = archive {
-                menu.separator().item(item)
+            if let Some((archive, remove)) = actions {
+                menu.separator().item(archive).item(remove)
             } else {
                 menu
             }
@@ -265,9 +288,10 @@ impl Desktop {
             return;
         }
         if let Some(menu) = &self.menu {
-            let target = menu.target.clone();
+            let target = menu.target;
             match (&target, key.key.as_str()) {
-                (Target::Session(_), "p" | "r" | "a") | (Target::Workspace(_), "r") => (),
+                (Target::Session(_), "p")
+                | (Target::Session(_) | Target::Workspace(_), "r" | "a" | "d") => (),
                 _ => return,
             }
             menu.restore.focus(w, cx);
@@ -278,7 +302,12 @@ impl Desktop {
                         self.organize(Organize::Pin(id, !r.label.pinned));
                     }
                 }
-                Target::Session(id) if key.key == "a" => self.archive(id, false),
+                target if key.key == "a" => {
+                    self.manage(Action::Archive(target.list_target().unwrap()))
+                }
+                target if key.key == "d" => {
+                    self.manage(Action::Remove(target.list_target().unwrap()))
+                }
                 Target::Session(id) => self.rename(id, w, cx),
                 Target::Workspace(id) => self.rename_workspace(id, w, cx),
                 Target::Kinds(_) => return,

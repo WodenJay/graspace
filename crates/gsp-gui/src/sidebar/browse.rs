@@ -1,4 +1,4 @@
-use super::{Command, Desktop, view::*};
+use super::{Action, Command, Desktop, ListTarget, view::*};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
@@ -17,7 +17,7 @@ pub(super) struct Page {
     scroll: ScrollHandle,
     archived: bool,
     sort: Sort,
-    workspace: Option<u64>,
+    pub(super) workspace: Option<u64>,
 }
 
 pub(super) struct Quick {
@@ -47,39 +47,73 @@ fn subtitle(row: &SessionRow) -> String {
 }
 
 impl Desktop {
-    pub(super) fn archive(&mut self, id: u64, confirmed: bool) {
+    pub(super) fn manage(&mut self, action: Action) {
         self.error = None;
-        let _ = self.commands.send(Command::Archive(id, confirmed));
+        let _ = self.commands.send(Command::Manage(action, false));
     }
 
-    pub(super) fn confirm_action(
-        &self,
-        id: u64,
-        resume: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(row) = self.sidebar.rows.iter().find(|r| r.session.id == id) else {
-            return;
-        };
-        let (title, text, action) = if resume {
-            (
-                "Resume with default settings?",
+    pub(super) fn confirm_action(&self, pending: Action, w: &mut Window, cx: &mut Context<Self>) {
+        let (title, text, action) = match pending {
+            Action::Archive(ListTarget::Workspace(id)) => (
+                "Archive this workspace?",
                 format!(
-                    "“{}” used custom options. Resuming without them may give the agent access to more tools.",
-                    row.title()
-                ),
-                "Resume with defaults",
-            )
-        } else {
-            (
-                "Archive this session?",
-                format!(
-                    "“{}” is still running. Archiving stops it. You can restore it from Sessions.",
-                    row.title()
+                    "All running sessions in “{}” will stop. Restore a session from Sessions to bring the workspace back.",
+                    self.sidebar.workspace(id).name
                 ),
                 "Stop and archive",
-            )
+            ),
+            Action::Remove(ListTarget::Workspace(id)) => (
+                "Remove this workspace?",
+                format!(
+                    "This stops any running sessions in “{}” and removes all sessions, including archived ones, and their saved output. Your files and pi conversations stay on disk.",
+                    self.sidebar.workspace(id).name
+                ),
+                "Remove workspace",
+            ),
+            Action::Resume(id)
+            | Action::Archive(ListTarget::Session(id))
+            | Action::Remove(ListTarget::Session(id)) => {
+                let Some(row) = self
+                    .sidebar
+                    .rows
+                    .iter()
+                    .chain(&self.sidebar.archived)
+                    .find(|r| r.session.id == id)
+                else {
+                    return;
+                };
+                let name = row.title();
+                match pending {
+                    Action::Resume(_) => (
+                        "Resume with default settings?",
+                        format!(
+                            "“{name}” used custom options. Resuming without them may give the agent access to more tools."
+                        ),
+                        "Resume with defaults",
+                    ),
+                    Action::Archive(_) => (
+                        "Archive this session?",
+                        format!(
+                            "“{name}” is still running. Archiving stops it. You can restore it from Sessions."
+                        ),
+                        "Stop and archive",
+                    ),
+                    Action::Remove(_) if row.live => (
+                        "Remove this session?",
+                        format!(
+                            "“{name}” will stop and its saved output will be deleted. Your files and pi conversations stay on disk."
+                        ),
+                        "Stop and remove",
+                    ),
+                    Action::Remove(_) => (
+                        "Remove this terminal?",
+                        format!(
+                            "Saved output for “{name}” will be deleted. Your files stay on disk."
+                        ),
+                        "Remove terminal",
+                    ),
+                }
+            }
         };
         let view = cx.weak_entity();
         w.open_alert_dialog(cx, move |dialog, _, cx| {
@@ -99,10 +133,11 @@ impl Desktop {
                 .ok_text(action)
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| {
-                        if resume {
-                            this.start(Command::Reopen(id, true), cx);
+                        let command = Command::Manage(pending, true);
+                        if matches!(pending, Action::Resume(_)) {
+                            this.start(command, cx);
                         } else {
-                            this.archive(id, true);
+                            let _ = this.commands.send(command);
                         }
                     });
                     true
@@ -349,7 +384,8 @@ impl Desktop {
             },
         );
         let current = page.workspace;
-        let workspaces = self.sidebar.workspaces.clone();
+        let mut workspaces = self.sidebar.workspaces.clone();
+        workspaces.extend(self.sidebar.archived_workspaces.iter().cloned());
         let label = current.map_or_else(
             || "All workspaces".to_owned(),
             |id| self.sidebar.workspace(id).name.clone(),
@@ -494,10 +530,21 @@ impl Desktop {
                                     if archived {
                                         this.organize(Organize::Unarchive(id));
                                     } else {
-                                        this.archive(id, false);
+                                        this.manage(Action::Archive(ListTarget::Session(id)));
                                     }
                                 })),
                         )
+                        .when(archived, |el| {
+                            el.child(
+                                Button::new(SharedString::from(format!("remove-{id}")))
+                                    .label("Remove")
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        cx.stop_propagation();
+                                        this.pane_focus(cx).focus(w, cx);
+                                        this.manage(Action::Remove(ListTarget::Session(id)));
+                                    })),
+                            )
+                        })
                         .on_click(cx.listener(move |this, _, w, cx| this.open_row(id, w, cx))),
                 );
             }

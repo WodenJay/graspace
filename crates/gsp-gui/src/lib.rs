@@ -71,6 +71,7 @@ pub fn run() -> anyhow::Result<()> {
             ]);
         }
         input::init(cx);
+        sidebar::init(cx);
         if let Err(e) = render::fonts(cx) {
             *failure.borrow_mut() = Some(e);
             cx.quit();

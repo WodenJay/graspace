@@ -33,7 +33,7 @@ pub struct Workspace {
 pub const PLAYGROUND: u64 = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Remove {
+pub enum ListTarget {
     Session(u64),
     Workspace(u64),
 }
@@ -53,6 +53,7 @@ pub struct Sidebar {
     pub archived: Vec<SessionRow>,
     pub workspaces: Vec<Workspace>,
     pub archived_workspaces: Vec<Workspace>,
+    pub undo_remove: Option<u64>,
     pub selected_workspace: Option<u64>,
 }
 

@@ -193,24 +193,24 @@ impl Records {
         Ok(())
     }
 
-    pub fn remove(&mut self, target: gsp_core::Remove, undo: bool) {
-        use gsp_core::Remove;
+    pub fn remove(&mut self, target: gsp_core::ListTarget, undo: bool) {
+        use gsp_core::ListTarget;
         if undo
-            || matches!(target, Remove::Workspace(id) if self.pending().is_some_and(|s| s.workspace_id == id))
+            || matches!(target, ListTarget::Workspace(id) if self.pending().is_some_and(|s| s.workspace_id == id))
         {
             self.expire();
         }
         self.rows.retain(|row| {
             let remove = match target {
-                Remove::Session(id) => row.id == id,
-                Remove::Workspace(id) => row.workspace_id == id,
+                ListTarget::Session(id) => row.id == id,
+                ListTarget::Workspace(id) => row.workspace_id == id,
             };
             if remove {
                 self.organization.remove(row, undo);
             }
             !remove
         });
-        if let Remove::Workspace(id) = target {
+        if let ListTarget::Workspace(id) = target {
             self.organization.remove_workspace(id);
         }
     }

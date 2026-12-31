@@ -526,13 +526,13 @@ fn kept_output() -> io::Result<()> {
     let client = connect(root)?;
     assert!(!client.sidebar()?.archived[0].live);
     assert_eq!(gsp_daemon::saved_output(root, shell.id)?, bytes);
-    client.remove(gsp_core::Remove::Session(shell.id), true)?;
+    client.remove(gsp_core::ListTarget::Session(shell.id), true)?;
     assert!(gsp_daemon::saved_output(root, shell.id).is_err());
     client.quit_all()
 }
 
 fn remove_workspace() -> io::Result<()> {
-    use gsp_core::{Removal, Remove::*};
+    use gsp_core::{ListTarget::*, Removal};
     let home = Home::new()?;
     let _daemon = start(home.path(), &env::current_exe()?)?;
     let client = connect(home.path())?;
@@ -721,7 +721,7 @@ fn recovery() -> io::Result<()> {
 
 fn remove_agent() -> io::Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use gsp_core::{Removal, Remove};
+    use gsp_core::{ListTarget, Removal};
     let dir = Home::new()?;
     let home = dir.path();
     saved(home, "abc", "Previous message")?;
@@ -736,7 +736,7 @@ fn remove_agent() -> io::Result<()> {
     std::fs::write(home.join("child"), [])?;
     accept(home, &agent.terminal, &resume, &["pi", "--session", "abc"])?;
     wait_for(&client, |rows| rows[0].title() == "Previous message")?;
-    let target = Remove::Session(agent.id);
+    let target = ListTarget::Session(agent.id);
     assert_eq!(client.remove(target, false)?, Removal::Confirm);
     let (_, _, instance): (std::path::PathBuf, u32, String) =
         postcard::from_bytes(&std::fs::read(home.join("owner"))?).unwrap();
@@ -748,12 +748,23 @@ fn remove_agent() -> io::Result<()> {
     assert_eq!(client.remove(target, false)?, Removal::Undo);
     assert!(client.sessions()?.is_empty());
     assert_eq!(client.sidebar()?.selected_workspace, Some(ws.id));
+    assert_eq!(client.sidebar()?.undo_remove, Some(agent.id));
     assert!(client.removed_conversations()?.contains("abc"));
+    assert!(client.archive_workspace(ws.id, false)?);
     client.undo_remove(agent.id)?;
+    assert_eq!(client.sidebar()?.archived[0].session.id, agent.id);
+    client.organize(Unarchive(agent.id))?;
     assert!(client.removed_conversations()?.is_empty());
     assert_eq!(client.sidebar()?.rows[0].title(), "Previous message");
     assert_eq!(gsp_daemon::saved_output(home, agent.id)?, b"kept");
     assert_eq!(client.remove(target, false)?, Removal::Undo);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while gsp_daemon::saved_output(home, agent.id).is_ok() {
+        assert!(std::time::Instant::now() < deadline, "Undo did not expire");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(client.sidebar()?.undo_remove, None);
+    assert!(client.undo_remove(agent.id).is_err());
     client.quit_all()?;
     assert!(daemon.0.wait()?.success());
     std::fs::remove_file(home.join("exit"))?;
@@ -767,7 +778,7 @@ fn remove_agent() -> io::Result<()> {
     assert!(client.removed_conversations()?.is_empty());
     std::fs::write(home.join("exit"), [])?;
     assert_eq!(
-        client.remove(Remove::Workspace(ws.id), true)?,
+        client.remove(ListTarget::Workspace(ws.id), true)?,
         Removal::Done
     );
     assert!(client.removed_conversations()?.contains("abc"));

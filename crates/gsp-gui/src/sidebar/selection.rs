@@ -150,6 +150,7 @@ mod tests {
             rows: rows.collect(),
             archived: Vec::new(),
             archived_workspaces: Vec::new(),
+            undo_remove: None,
             workspaces: Vec::new(),
             selected_workspace: None,
         }

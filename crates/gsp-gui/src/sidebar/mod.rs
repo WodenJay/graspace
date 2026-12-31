@@ -9,12 +9,13 @@ mod settings_controls;
 mod updates;
 mod view;
 mod workspaces;
+pub(crate) use menus::init;
 use selection::{Change, Selection};
 
 use crate::{pane::Pane, shell::Shell};
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
-use gsp_core::{Activation, Failure, Organize, Sidebar};
+use gsp_core::{Activation, Failure, ListTarget, Organize, Removal, Sidebar};
 use gsp_daemon::Client;
 use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 
@@ -50,22 +51,28 @@ fn user_message(error: io::Error) -> String {
     .into()
 }
 
+#[derive(Clone, Copy)]
+enum Action {
+    Resume(u64),
+    Archive(ListTarget),
+    Remove(ListTarget),
+}
+
 enum Command {
     AddWorkspace(PathBuf),
     Create(u64, Kind),
-    Reopen(u64, bool),
+    Manage(Action, bool),
     Restore(u64),
     Activity(u64),
     Viewing(Option<u64>),
     Organize(Organize),
-    Archive(u64, bool),
+    Undo(u64),
 }
 
 enum Outcome {
     Workspace,
     Select(u64),
-    Confirm(u64),
-    ConfirmDefaults(u64),
+    Confirm(Action),
     Activate(Activation),
     Updated,
 }
@@ -87,10 +94,10 @@ impl Command {
             }
             Self::Create(id, Kind::Agent) => Ok(Outcome::Select(client.create_agent(id)?.id)),
             Self::Create(id, Kind::Terminal) => Ok(Outcome::Select(client.create(id)?.id)),
-            Self::Reopen(id, confirmed) => {
+            Self::Manage(Action::Resume(id), confirmed) => {
                 Ok(match client.reopen_with_defaults(id, confirmed)? {
                     Some(row) => Outcome::Select(row.id),
-                    None => Outcome::ConfirmDefaults(id),
+                    None => Outcome::Confirm(Action::Resume(id)),
                 })
             }
             Self::Restore(id) => {
@@ -101,11 +108,27 @@ impl Command {
                 client.organize(change)?;
                 Ok(Outcome::Updated)
             }
-            Self::Archive(id, confirmed) => Ok(if client.archive(id, confirmed)? {
-                Outcome::Updated
-            } else {
-                Outcome::Confirm(id)
-            }),
+            Self::Manage(Action::Archive(target), confirmed) => {
+                let archived = match target {
+                    ListTarget::Session(id) => client.archive(id, confirmed)?,
+                    ListTarget::Workspace(id) => client.archive_workspace(id, confirmed)?,
+                };
+                Ok(if archived {
+                    Outcome::Updated
+                } else {
+                    Outcome::Confirm(Action::Archive(target))
+                })
+            }
+            Self::Manage(Action::Remove(target), confirmed) => {
+                Ok(match client.remove(target, confirmed)? {
+                    Removal::Confirm => Outcome::Confirm(Action::Remove(target)),
+                    Removal::Undo | Removal::Done => Outcome::Updated,
+                })
+            }
+            Self::Undo(id) => {
+                client.undo_remove(id)?;
+                Ok(Outcome::Updated)
+            }
             Self::Viewing(id) => {
                 *viewing = None;
                 *viewing = id.map(|id| client.viewing(id)).transpose()?;
@@ -239,7 +262,11 @@ impl Desktop {
                         let command = rx.recv_timeout(Duration::from_millis(500)).ok();
                         let starting = matches!(
                             command,
-                            Some(Command::Create(..) | Command::Reopen(..) | Command::Restore(_))
+                            Some(
+                                Command::Create(..)
+                                    | Command::Manage(Action::Resume(_), _)
+                                    | Command::Restore(_)
+                            )
                         );
                         let result = match command {
                             Some(cmd) => cmd.execute(&client, &mut viewing),
@@ -272,12 +299,8 @@ impl Desktop {
                                         return;
                                     }
                                     Outcome::Select(id) => Some(id),
-                                    Outcome::ConfirmDefaults(id) => {
-                                        this.confirm_action(id, true, window, cx);
-                                        None
-                                    }
-                                    Outcome::Confirm(id) => {
-                                        this.confirm_action(id, false, window, cx);
+                                    Outcome::Confirm(action) => {
+                                        this.confirm_action(action, window, cx);
                                         None
                                     }
                                     Outcome::Activate(action) => {
@@ -327,6 +350,16 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(page) = &mut self.page
+            && let Some(id) = page.workspace
+            && !sidebar
+                .workspaces
+                .iter()
+                .chain(&sidebar.archived_workspaces)
+                .any(|w| w.id == id)
+        {
+            page.workspace = None;
+        }
         let browsing = self.page.is_some();
         let Some(change) = self.sidebar.refresh(sidebar, select, browsing) else {
             return;
@@ -346,7 +379,14 @@ impl Desktop {
                     self.remember_selection();
                 }
                 if close {
-                    self.pane = None;
+                    if self.pane.take().is_some()
+                        && !browsing
+                        && self.menu.is_none()
+                        && self.quick.is_none()
+                        && self.settings_page.is_none()
+                    {
+                        self.focus.focus(window, cx);
+                    }
                     self.update_viewing(window);
                 }
             }
@@ -527,7 +567,7 @@ impl Desktop {
             && let Some(row) = self.sidebar.current()
             && !row.live
         {
-            self.start(Command::Reopen(row.session.id, false), cx);
+            self.start(Command::Manage(Action::Resume(row.session.id), false), cx);
         } else {
             return;
         }

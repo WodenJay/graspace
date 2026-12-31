@@ -172,7 +172,7 @@ impl Client {
     }
     pub fn remove(
         &self,
-        target: gsp_core::Remove,
+        target: gsp_core::ListTarget,
         confirmed: bool,
     ) -> io::Result<gsp_core::Removal> {
         match self.request(Request::Remove { target, confirmed })? {

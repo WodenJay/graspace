@@ -5,7 +5,7 @@ use crate::{
     output::Output,
     records::{Store, relaunch},
 };
-use gsp_core::{Notification, Organize, Removal, Remove, Session, SessionRow, Sidebar, Status};
+use gsp_core::{ListTarget, Notification, Organize, Removal, Session, SessionRow, Sidebar, Status};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -91,7 +91,15 @@ impl Sessions {
                 command: terminal.and_then(|t| t.command),
             }
         });
-        Ok(self.records.sidebar(rows.collect()))
+        let mut sidebar = self.records.sidebar(rows.collect());
+        // Leave a second for the next GUI poll and the Undo command to arrive.
+        if self.undo_until.is_none_or(|until| {
+            until.saturating_duration_since(std::time::Instant::now())
+                < std::time::Duration::from_secs(1)
+        }) {
+            sidebar.undo_remove = None;
+        }
+        Ok(sidebar)
     }
 
     pub fn organize(&mut self, change: Organize) -> io::Result<()> {
@@ -211,12 +219,12 @@ impl Sessions {
         Ok(true)
     }
 
-    pub fn remove(&mut self, target: Remove, confirmed: bool) -> io::Result<Removal> {
+    pub fn remove(&mut self, target: ListTarget, confirmed: bool) -> io::Result<Removal> {
         let rows = match target {
-            Remove::Workspace(id) => self.workspace_rows(id)?,
-            Remove::Session(id) => vec![self.records.get(id)?.clone()],
+            ListTarget::Workspace(id) => self.workspace_rows(id)?,
+            ListTarget::Session(id) => vec![self.records.get(id)?.clone()],
         };
-        if let Remove::Session(_) = target
+        if let ListTarget::Session(_) = target
             && rows[0].agent.is_some()
             && !self.backend.live()?.contains_key(&rows[0].terminal)
         {

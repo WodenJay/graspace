@@ -1,4 +1,4 @@
-use super::{Command, Desktop, Kind};
+use super::{Action, Command, Desktop, Kind};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
@@ -461,7 +461,10 @@ impl Render for Desktop {
                                             )
                                             .disabled(self.pending)
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.start(Command::Reopen(id, false), cx)
+                                                this.start(
+                                                    Command::Manage(Action::Resume(id), false),
+                                                    cx,
+                                                )
                                             })),
                                     ),
                             )
@@ -469,6 +472,36 @@ impl Render for Desktop {
                 )
             })
             .when(!self.hidden, |root| self.resizable(root, width, cx))
+            .when_some(self.sidebar.undo_remove, |root, id| {
+                root.child(
+                    div()
+                        .absolute()
+                        .bottom(px(space::XL))
+                        .right(px(space::XL))
+                        .occlude()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::LG))
+                        .pl(px(space::LG))
+                        .pr(px(space::SM))
+                        .py(px(space::SM))
+                        .bg(rgb(colors.surface))
+                        .border_1()
+                        .border_color(rgb(colors.edge))
+                        .rounded(px(radius::ROW))
+                        .shadow_md()
+                        .child("Session removed")
+                        .child(
+                            Button::new("undo-remove")
+                                .label("Undo")
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.pane_focus(cx).focus(w, cx);
+                                    let _ = this.commands.send(Command::Undo(id));
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .when_some(
                 self.quick.as_ref().or(self.leaving_quick.as_ref()),
                 |el, q| el.child(self.quick_layer(q, quick.progress, cx)),

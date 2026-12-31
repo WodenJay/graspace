@@ -164,7 +164,7 @@ pub enum Request {
     InstallUpdate(String),
     AddWorkspace(PathBuf),
     ArchiveWorkspace { id: u64, confirmed: bool },
-    Remove { target: Remove, confirmed: bool },
+    Remove { target: ListTarget, confirmed: bool },
     UndoRemove(u64),
     RemovedConversations,
 }

@@ -156,6 +156,11 @@ impl Organization {
     }
 
     pub fn archive_workspace(&mut self, id: u64) {
+        if let Some(row) = self.pending.as_mut().filter(|row| row.workspace_id == id) {
+            row.terminal.clear();
+            self.archived.insert(row.id);
+            self.labels.entry(row.id).or_default().pinned = false;
+        }
         self.archived_workspaces.insert(id);
         if self.selected_workspace == Some(id) {
             self.select_workspace(PLAYGROUND);
@@ -201,6 +206,7 @@ impl Organization {
             archived,
             workspaces,
             archived_workspaces,
+            undo_remove: self.pending.as_ref().map(|row| row.id),
         }
     }
 
