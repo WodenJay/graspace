@@ -1,4 +1,6 @@
+mod projects;
 mod settings;
+pub use projects::*;
 use serde::{Deserialize, Serialize};
 pub use settings::{NewButton, Scheme, Settings, Theme};
 use std::path::PathBuf;
@@ -16,6 +18,7 @@ pub struct SessionRow {
     pub session: Session,
     pub live: bool,
     pub command: Option<String>,
+    pub label: Label,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Default)]
@@ -41,6 +44,9 @@ impl SessionRow {
         self.session.agent.as_ref()?.duplicate.filter(|_| self.live)
     }
     pub fn title(&self) -> std::borrow::Cow<'_, str> {
+        if let Some(name) = &self.label.name {
+            return name.as_str().into();
+        }
         if let Some(agent) = &self.session.agent {
             return agent.title.as_deref().unwrap_or("New session").into();
         }
@@ -68,6 +74,7 @@ pub enum Request {
     SetSettings(Settings),
     Shells,
     CreateAgent(PathBuf),
+    Organize(Organize),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -76,7 +83,7 @@ pub enum Reply {
     Created(Session),
     Stopped,
     Updated,
-    Sidebar(Vec<SessionRow>),
+    Sidebar(Sidebar),
     Settings(Settings),
     Shells(Vec<PathBuf>),
 }

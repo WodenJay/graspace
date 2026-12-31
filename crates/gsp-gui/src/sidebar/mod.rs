@@ -1,10 +1,12 @@
+mod menus;
+mod projects;
 mod settings;
 mod view;
 pub use settings::set_theme;
 
 use crate::{pane::Pane, shell::Shell};
 use gpui_kit::*;
-use gsp_core::SessionRow;
+use gsp_core::{Organize, Sidebar};
 use gsp_daemon::Client;
 use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 
@@ -15,6 +17,7 @@ enum Command {
     Create(PathBuf, Kind),
     Reopen(u64),
     Activity(u64),
+    Organize(Organize),
 }
 
 impl Command {
@@ -23,6 +26,10 @@ impl Command {
             Self::Create(path, Kind::Agent) => Ok(Some(client.create_agent(&path)?.id)),
             Self::Create(path, Kind::Terminal) => Ok(Some(client.create(&path)?.id)),
             Self::Reopen(id) => Ok(Some(client.reopen(id)?.id)),
+            Self::Organize(change) => {
+                client.organize(change)?;
+                Ok(None)
+            }
             Self::Activity(id) => {
                 client.activity(id)?;
                 Ok(None)
@@ -32,12 +39,15 @@ impl Command {
 }
 
 pub struct Desktop {
+    sidebar: Sidebar,
+    items: Vec<projects::Item>,
+    menu: Option<menus::Menu>,
+    rename: Option<(u64, Entity<component::input::InputState>)>,
     settings: gsp_core::Settings,
     has_agent: bool,
     shells: Vec<PathBuf>,
     preferences: Client,
     save_error: bool,
-    rows: Vec<SessionRow>,
     selected: Option<usize>,
     socket: PathBuf,
     commands: mpsc::Sender<Command>,
@@ -52,7 +62,7 @@ pub struct Desktop {
 impl Desktop {
     pub fn new(
         client: Client,
-        rows: Vec<SessionRow>,
+        sidebar: Sidebar,
         settings: gsp_core::Settings,
         shells: Vec<PathBuf>,
         window: &mut Window,
@@ -68,7 +78,10 @@ impl Desktop {
             save_error: false,
             socket: client.socket.clone(),
             commands,
-            rows,
+            items: projects::items(&sidebar),
+            sidebar,
+            menu: None,
+            rename: None,
             selected: None,
             pane: None,
             pending: false,
@@ -78,6 +91,7 @@ impl Desktop {
             scroll: Default::default(),
         };
         if let Some(index) = desktop
+            .sidebar
             .rows
             .iter()
             .position(|row| !row.session.terminal.is_empty())
@@ -129,23 +143,30 @@ impl Desktop {
 
     fn refresh(
         &mut self,
-        rows: Vec<SessionRow>,
+        sidebar: Sidebar,
         select: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if select.is_none() && rows == self.rows {
+        if select.is_none() && sidebar == self.sidebar {
             return;
         }
+        self.items = projects::items(&sidebar);
         let Some(selected) = self.selected else {
-            self.rows = rows;
-            if let Some(index) = self.rows.iter().position(|r| Some(r.session.id) == select) {
+            self.sidebar = sidebar;
+            if let Some(index) = self
+                .sidebar
+                .rows
+                .iter()
+                .position(|r| Some(r.session.id) == select)
+            {
                 self.select(index, window, cx);
             }
             cx.notify();
             return;
         };
-        let old = &self.rows[selected];
+        let old = &self.sidebar.rows[selected];
+        let rows = &sidebar.rows;
         // Follow the terminal across conversation switches, even if its provisional row vanished.
         let index = select
             .and_then(|id| rows.iter().position(|r| r.session.id == id))
@@ -157,10 +178,11 @@ impl Desktop {
             .unwrap_or(0);
         let next = &rows[index];
         let switch = old.session.terminal != next.session.terminal || old.live != next.live;
-        if selected != index {
-            self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        let moved = selected != index || old.group() != next.group();
+        self.sidebar = sidebar;
+        if moved {
+            self.reveal(index);
         }
-        self.rows = rows;
         self.selected = Some(index);
         if switch {
             self.select(index, window, cx);
@@ -170,9 +192,9 @@ impl Desktop {
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = Some(index);
-        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        self.reveal(index);
         self.error = None;
-        let row = &self.rows[index];
+        let row = &self.sidebar.rows[index];
         self.pane = if row.live {
             let shell = Shell {
                 session: row.session.clone(),
@@ -183,7 +205,7 @@ impl Desktop {
                 if let Some(index) = this.selected {
                     let _ = this
                         .commands
-                        .send(Command::Activity(this.rows[index].session.id));
+                        .send(Command::Activity(this.sidebar.rows[index].session.id));
                 }
             })
             .detach();
@@ -223,6 +245,7 @@ impl Desktop {
 
     fn last_workspace(&self) -> &std::path::Path {
         &self
+            .sidebar
             .rows
             .iter()
             .max_by_key(|r| r.session.id)
@@ -235,7 +258,7 @@ impl Desktop {
         let Some(index) = self.selected else {
             return "No session open";
         };
-        if self.rows[index].session.agent.is_some() {
+        if self.sidebar.rows[index].session.agent.is_some() {
             "Session ended. Press Enter to resume."
         } else {
             "Shell closed. Press Enter to open a new one."
@@ -259,6 +282,10 @@ impl Desktop {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.menu.is_some() || self.rename.is_some() {
+            self.project_key(key, window, cx);
+            return;
+        }
         let mods = key.modifiers;
         let primary = if cfg!(target_os = "macos") {
             mods.platform && !mods.control
@@ -270,7 +297,7 @@ impl Desktop {
                 "n" if mods.shift => self.new_session(cx),
                 "b" if mods.shift => self.toggle(cx),
                 "tab" => {
-                    let count = self.rows.len();
+                    let count = self.sidebar.rows.len();
                     let step = if mods.shift { count - 1 } else { 1 };
                     if count > 1 || self.selected.is_none() {
                         let index = self
@@ -289,7 +316,7 @@ impl Desktop {
             && self.pane.is_none()
             && let Some(index) = self.selected
         {
-            self.start(Command::Reopen(self.rows[index].session.id), cx);
+            self.start(Command::Reopen(self.sidebar.rows[index].session.id), cx);
         } else {
             return;
         }
