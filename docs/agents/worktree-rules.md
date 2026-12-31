@@ -11,14 +11,16 @@
 Run Cargo and UI checks from the worktree root through `pwsh -File scripts/cargo-worktree.ps1 <cargo args | ui-smoke [options]>`.
 
 - Linked worktrees share `target/wt/`. On a switch, the wrapper compares crate contents and cleans only crates it cannot safely reuse. Cargo handles downstream rebuilds.
-- For final integration checks, put `-Isolated` before the command, e.g. `pwsh -File scripts/cargo-worktree.ps1 -Isolated test --workspace`.
+- Before pushing, run Clippy, the tests and the `ui-smoke` scenarios your change affects in the shared target.
+- Narrow a run by target or test name, e.g. `test --test background` or `test --lib <name>`. `-p` resolves different dependency features and compiles a second copy of those dependencies.
+- Reserve `-Isolated` for a suspected stale shared build. It compiles every crate again and uses several more GB.
 - After `ui-smoke`, inspect the screenshots under the worktree's `target/ui-smoke/`.
 
 If sccache reports `os error 206`, check `sccache --version`. Version 0.23.0 uses response files for long Rust commands. Short directories alone do not keep GPUI builds below the Windows limit.
 
 ## Linux and macOS checks
 
-Push a worktree's branch only when its work is finished and passes locally, not partway through. CI then tests it on Linux and macOS. Fix all failures together before pushing again, and merge once CI passes.
+Push a worktree's branch only when its work is finished and passes locally, not partway through. CI then runs the full suite from a clean checkout on Windows, Linux and macOS. Fix all failures together before pushing again, and merge once CI passes.
 
 For pre-merge installation or upgrade checks, run `gh workflow run ci.yml --ref <branch>` and verify the run for the pushed SHA.
 

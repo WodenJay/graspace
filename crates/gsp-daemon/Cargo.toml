@@ -34,7 +34,8 @@ notify-rust = "4.19"
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Security_Authorization"] }
+# The tests need JobObjects. Enabling it only for them would build GPUI twice, once for tests and once for the app.
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Security_Authorization", "Win32_System_JobObjects"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

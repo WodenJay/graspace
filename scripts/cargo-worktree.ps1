@@ -14,7 +14,7 @@ if ($isolated) { $arguments = @($args | Select-Object -Skip 1) }
 $snapshot = $null
 if ($arguments[0] -eq 'build-smoke') {
     $snapshot = $arguments[1]
-    $arguments = @('build', '-p', 'gsp-gui', '-p', 'gsp-daemon', '--features', 'ui-smoke')
+    $arguments = @('build', '--workspace')
 }
 $devCommand = $arguments[0] -in 'build', 'b', 'check', 'c', 'clippy', 'run', 'r', 'test', 't', 'ui-smoke'
 $program = 'cargo.exe'
@@ -109,7 +109,7 @@ function Invoke-SharedCargo {
 
     # An interrupted build or an edit during compilation must not certify stale outputs.
     if ([IO.File]::Exists($marker)) { [IO.File]::Delete($marker) }
-    & cargo.exe @arguments
+    & cargo.exe @config @arguments
     if ([IO.Directory]::Exists($target)) {
         $after = Get-CrateInputs
         foreach ($name in $after.Keys) {
@@ -171,6 +171,11 @@ try {
     }
     if (!$targetFlags -and $env:CARGO_BUILD_TARGET) { $targetFlags = @('--target', $env:CARGO_BUILD_TARGET) }
     $devBuild = $devCommand -and $buildProfile -in 'dev', 'test'
+    if ($devBuild -and $program -eq 'cargo.exe' -and $arguments[0] -notin 'run', 'r' -and
+        !($arguments -cmatch '^(-p|--package|--exclude|--manifest-path|--(all-|no-default-)?features|-F)')) {
+        # Match UI smoke and Clippy so switching commands doesn't rebuild GPUI. The code stays inert without GSP_SMOKE.
+        $arguments = @($arguments[0], '--features', 'gsp-gui/ui-smoke,gsp-daemon/ui-smoke') + @($arguments | Select-Object -Skip 1)
+    }
     $shared = !$explicitTarget -and $env:CARGO_TARGET_DIR -ne $localTarget
     $refresh = $shared -and $program -eq 'cargo.exe' -and $arguments[0] -cnotin 'clean', 'metadata', 'tree', '--version', '-V'
     $retry = $false
@@ -183,11 +188,13 @@ try {
         }
         try {
             # Only repeated builds benefit from incremental state. sccache still caches dependencies.
-            if ($devBuild -and !$env:CI) {
-                $env:CARGO_INCREMENTAL = ($isolated -or $locked) ? '0' : ($oldIncremental ?? '1')
-                if ($env:CARGO_INCREMENTAL -eq '1') {
-                    $env:SCCACHE_ALLOW_INCREMENTAL = $oldAllowIncremental ?? '1'
-                }
+            $config = @()
+            if ($devBuild -and !$env:CI -and $program -eq 'cargo.exe') {
+                # sccache hashes CARGO_INCREMENTAL, so setting it would split the dependency cache by mode.
+                $env:CARGO_INCREMENTAL = $null
+                $incremental = !$isolated -and !$locked -and $oldIncremental -ne '0'
+                $config = @('--config', "build.incremental=$("$incremental".ToLower())")
+                if ($incremental) { $env:SCCACHE_ALLOW_INCREMENTAL = $oldAllowIncremental ?? '1' }
             }
             if (!$explicitTarget -and $repo -ne $main -and $env:CARGO_TARGET_DIR -eq $localTarget) {
                 $env:CARGO_BUILD_BUILD_DIR = Get-IsolatedBuildDir
@@ -196,7 +203,7 @@ try {
                 if ($refresh -and !$locked) {
                     Invoke-SharedCargo
                 } else {
-                    & $program @arguments
+                    & $program @config @arguments
                 }
             } 2>&1 | ForEach-Object {
                 if ($shared -and !$locked) { $locked = Get-LockedOutput "$_" }

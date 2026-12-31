@@ -6,6 +6,7 @@ use std::{
     env, io,
     path::Path,
     process::{Child, Command},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -122,29 +123,64 @@ fn main() -> io::Result<()> {
     if let Some(installer) = env::var_os("GSP_TEST_INSTALLER") {
         return upgrade::run(Path::new(&installer));
     }
-    if let Some(file) = env::var_os("GSP_TEST_HERDR") {
-        real(Path::new(&file))?;
-        endings::check(Path::new(&file))?;
-    }
-    history::check()?;
-    workspaces()?;
-    playground_resume()?;
-    old_store()?;
-    updates::run()?;
+    // Copies executables. On Linux, a concurrent fork could still hold one open for writing.
     upgrade::cleanup()?;
-    upgrade::inactive()?;
-    upgrade::rollback("fail-start")?;
-    upgrade::rollback("fail-core")?;
-    failed_observation()?;
-    continued_output()?;
-    kept_output()?;
-    remove_workspace()?;
-    archive_workspace()?;
-    archive()?;
-    recovery()?;
-    remove_agent()?;
-    message_activity()?;
-    conversations()?;
+    // Slowest first, so a long scenario doesn't start last and run alone.
+    let mut scenarios: Vec<(&str, Scenario)> = vec![
+        ("conversations", Box::new(conversations)),
+        ("history", Box::new(history::check)),
+        ("remove_agent", Box::new(remove_agent)),
+    ];
+    if let Some(file) = env::var_os("GSP_TEST_HERDR") {
+        let core = file.clone();
+        scenarios.push(("real", Box::new(move || real(Path::new(&core)))));
+        scenarios.push((
+            "endings",
+            Box::new(move || endings::check(Path::new(&file))),
+        ));
+    }
+    scenarios.extend([
+        ("playground_resume", Box::new(playground_resume) as Scenario),
+        ("updates", Box::new(updates::run)),
+        ("message_activity", Box::new(message_activity)),
+        ("workspaces", Box::new(workspaces)),
+        ("old_store", Box::new(old_store)),
+        ("inactive", Box::new(upgrade::inactive)),
+        ("fail-start", Box::new(|| upgrade::rollback("fail-start"))),
+        ("fail-core", Box::new(|| upgrade::rollback("fail-core"))),
+        ("failed_observation", Box::new(failed_observation)),
+        ("continued_output", Box::new(continued_output)),
+        ("kept_output", Box::new(kept_output)),
+        ("remove_workspace", Box::new(remove_workspace)),
+        ("archive_workspace", Box::new(archive_workspace)),
+        ("archive", Box::new(archive)),
+        ("recovery", Box::new(recovery)),
+        ("lifecycle", Box::new(lifecycle)),
+    ]);
+    run_all(scenarios)
+}
+
+type Scenario = Box<dyn FnOnce() -> io::Result<()> + Send>;
+
+// Each scenario has its own home, daemon and ports, and mostly waits on them.
+fn run_all(scenarios: Vec<(&str, Scenario)>) -> io::Result<()> {
+    let queue = Mutex::new(scenarios.into_iter());
+    let next = || queue.lock().unwrap().next();
+    let work = || -> io::Result<()> {
+        while let Some((name, scenario)) = next() {
+            scenario().map_err(|error| io::Error::other(format!("{name}: {error}")))?;
+        }
+        Ok(())
+    };
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..4).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .try_for_each(|worker| worker.join().unwrap())
+    })
+}
+
+fn lifecycle() -> io::Result<()> {
     let home = Home::new()?;
     let binary = env::current_exe()?;
     let mut daemon = start(home.path(), &binary)?;
