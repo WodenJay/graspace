@@ -393,6 +393,8 @@ pub async fn drive(
                     .iter()
                     .position(|s| s == value)
                     .expect("font not listed");
+                // A tall popup can open under the pointer, highlighting a different row.
+                w.press("home", cx);
                 for _ in 0..index {
                     w.press("down", cx);
                 }

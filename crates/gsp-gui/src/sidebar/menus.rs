@@ -1,5 +1,5 @@
 use super::Desktop;
-use crate::tokens::radius;
+use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
         Icon, WindowExt,
@@ -42,6 +42,30 @@ impl Menu {
 
 fn item(text: &'static str, icon: &'static str) -> PopupMenuItem {
     PopupMenuItem::new(text).icon(Icon::default().path(format!("icons/{icon}.svg")))
+}
+
+fn command(label: &'static str, icon: &'static str, shortcut: &'static str) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| {
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pr(px(space::XS))
+            .h(px(space::SECTION))
+            .text_size(px(type_size::BODY))
+            .child(label)
+            .child(
+                div()
+                    .w(px(space::MD))
+                    .text_center()
+                    .text_size(px(type_size::LABEL))
+                    .text_color(component::Theme::global(cx).muted_foreground)
+                    .child(shortcut),
+            )
+    })
+    .accessibility_label(label)
+    .icon(Icon::default().path(format!("icons/{icon}.svg")))
 }
 
 impl Desktop {
@@ -161,22 +185,23 @@ impl Desktop {
                 };
                 let pin = !row.label.pinned;
                 entries.push(
-                    item(
-                        if pin { "Pin    P" } else { "Unpin    P" },
+                    command(
+                        if pin { "Pin" } else { "Unpin" },
                         if pin { "pin" } else { "pin-off" },
+                        "P",
                     )
                     .on_click(
                         cx.listener(move |this, _, _, _| this.organize(Organize::Pin(id, pin))),
                     ),
                 );
                 entries.push(
-                    item("Rename    R", "pencil")
+                    command("Rename", "pencil", "R")
                         .on_click(cx.listener(move |this, _, w, cx| this.rename(id, w, cx))),
                 );
             }
             Target::Workspace(id) => {
                 entries.push(
-                    item("Rename    R", "pencil").on_click(
+                    command("Rename", "pencil", "R").on_click(
                         cx.listener(move |this, _, w, cx| this.rename_workspace(id, w, cx)),
                     ),
                 );
@@ -198,7 +223,7 @@ impl Desktop {
         let focus = restore.clone();
         let archive = if let Target::Session(id) = target {
             Some(
-                item("Archive    A", "archive")
+                command("Archive", "archive", "A")
                     .on_click(cx.listener(move |this, _, _, _| this.archive(id, false))),
             )
         } else {

@@ -56,8 +56,15 @@ fn chrome_text_meets_wcag_aa_even_on_selection() {
     }
     for theme in gsp_core::Theme::ALL {
         let colors = Colors::for_theme(theme);
+        assert_ne!(colors.surface, colors.menu_highlight, "{theme:?}");
         for fg in [colors.ink, colors.secondary, colors.muted] {
-            for base in [colors.side, colors.pane, colors.selected, colors.surface] {
+            for base in [
+                colors.side,
+                colors.pane,
+                colors.selected,
+                colors.surface,
+                colors.menu_highlight,
+            ] {
                 let hovered = u32::from(rgb(base).blend(rgba(colors.hover))) >> 8;
                 for bg in [base, hovered] {
                     let (a, b) = (luminance(fg), luminance(bg));

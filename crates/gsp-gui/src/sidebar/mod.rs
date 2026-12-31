@@ -5,6 +5,7 @@ mod menus;
 mod resize;
 mod selection;
 mod settings;
+mod settings_controls;
 mod updates;
 mod view;
 mod workspaces;
