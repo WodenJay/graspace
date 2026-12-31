@@ -1,4 +1,4 @@
-use super::{Command, Desktop, Kind};
+use super::{Command, Desktop};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
@@ -386,6 +386,9 @@ impl Render for Desktop {
                             el.child(div().flex_1().min_h_0().child(pane))
                         })
                         .when(row.is_none(), |el| {
+                            if let Some(id) = self.sidebar.selected_workspace {
+                                return el.child(self.overview(id, cx));
+                            }
                             el.child(
                                 div()
                                     .flex_1()
@@ -396,22 +399,10 @@ impl Render for Desktop {
                                     .pb(px(space::HEADER))
                                     .gap(px(space::ACTION_GAP))
                                     .text_color(rgb(colors.muted))
-                                    .child(self.sidebar.selected_workspace.map_or_else(
-                                        || self.ended().to_owned(),
-                                        |id| self.sidebar.workspace(id).name.clone(),
-                                    ))
+                                    .child(self.ended())
                                     .child(
                                         Button::new("start-session")
-                                            .label(
-                                                match (
-                                                    self.sidebar.selected_workspace,
-                                                    self.new_button(),
-                                                ) {
-                                                    (None, _) => "Start in Playground",
-                                                    (_, Kind::Agent) => "New session",
-                                                    (_, Kind::Terminal) => "New terminal",
-                                                },
-                                            )
+                                            .label("Start in Playground")
                                             .on_click(
                                                 cx.listener(|this, _, _, cx| this.new_session(cx)),
                                             ),

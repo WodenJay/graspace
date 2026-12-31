@@ -2,6 +2,7 @@ mod browse;
 mod chrome;
 mod dropdown;
 mod menus;
+mod overview;
 mod resize;
 mod selection;
 mod settings;
@@ -328,6 +329,13 @@ impl Desktop {
     ) {
         let browsing = self.page.is_some();
         let Some(change) = self.sidebar.refresh(sidebar, select, browsing) else {
+            // Refresh elapsed times even when no activity has changed.
+            if !browsing
+                && self.sidebar.current().is_none()
+                && self.sidebar.selected_workspace.is_some()
+            {
+                cx.notify();
+            }
             return;
         };
         self.items = workspaces::items(&self.sidebar);

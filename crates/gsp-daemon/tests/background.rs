@@ -573,7 +573,13 @@ fn recovery() -> io::Result<()> {
         serde_json::to_vec(&workspace)?
     );
     assert_eq!(reopened.terminal, shell.terminal);
-    let rows = client.sidebar()?.rows;
+    let sidebar = client.sidebar()?;
+    assert!(sidebar.overview(shell.workspace_id).is_empty());
+    assert_eq!(
+        sidebar.overview(other.workspace_id)[0].1[0].session.id,
+        other.id
+    );
+    let rows = sidebar.rows;
     assert!(!rows[0].live);
     assert!(rows[1].live);
     client.quit_all()
@@ -626,7 +632,17 @@ fn message_activity() -> io::Result<()> {
     wait_for(&client, |rows| {
         rows.iter().any(|r| r.status == gsp_core::Status::Working)
     })?;
-    assert_eq!(client.sidebar()?.rows[0].session.id, other.id);
+    let sidebar = client.sidebar()?;
+    assert_eq!(sidebar.rows[0].session.id, other.id);
+    let groups = sidebar.overview(agent.workspace_id);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].0, gsp_core::Status::Working);
+    assert_eq!(groups[1].0, gsp_core::Status::None);
+    let working = groups[0].1[0];
+    assert_eq!(working.session.id, agent.id);
+    assert_eq!(working.activity.since_ms, Some(1780000000000));
+    assert_eq!(working.activity.detail.as_deref(), Some("Checking files"));
+    assert!(groups[1].1[0].activity.detail.is_none());
     drop(client);
     writeln!(log, r#""content":"sent"}}}}"#)?;
     let client = connect(home)?;
@@ -639,6 +655,39 @@ fn message_activity() -> io::Result<()> {
         rows.iter().any(|r| r.status == gsp_core::Status::Blocked)
     })?;
     assert_eq!(client.sidebar()?.rows[0].session.id, other.id);
+    let append = |message: serde_json::Value| -> io::Result<()> {
+        writeln!(
+            &log,
+            "{}",
+            serde_json::json!({"type":"message","message":message})
+        )
+    };
+    append(serde_json::json!({"role":"assistant","content":[
+        {"type":"thinking","thinking":"private"},
+        {"type":"text","text":"First\nSecond\n**Third**\n```rust\nsecret\n```\n[Fourth](url)\nShip `it`?"}
+    ]}))?;
+    let detail = |status, text: &str| {
+        wait_for(&client, |rows| {
+            rows.iter().any(|r| {
+                r.session.id == agent.id
+                    && r.status == status
+                    && r.activity.detail.as_deref() == Some(text)
+            })
+        })
+    };
+    use gsp_core::Status;
+    detail(Status::Blocked, "Third\nFourth\nShip it?")?;
+    std::fs::write(home.join("status"), "done")?;
+    detail(Status::Done, "Third\nFourth\nShip it?")?;
+    let _view = client.viewing(agent.id)?;
+    detail(Status::None, "Ship it?")?;
+    append(serde_json::json!({"role":"assistant","content":[
+        {"type":"toolCall","id":"1","name":"read","arguments":{"path":"docs/plan.md"}}
+    ]}))?;
+    std::fs::write(home.join("status"), "working")?;
+    detail(Status::Working, "read docs/plan.md")?;
+    append(serde_json::json!({"role":"toolResult","toolCallId":"1","content":"private"}))?;
+    detail(Status::Working, "Checking files")?;
     client.quit_all()
 }
 
@@ -686,6 +735,10 @@ fn conversations() -> io::Result<()> {
     let alert = client.take_notification()?.unwrap();
     assert_eq!(alert.session, shell.id);
     assert_eq!(alert.title, "Review");
+    assert_eq!(
+        client.sidebar()?.rows[0].activity.detail.as_deref(),
+        Some("Allow access?")
+    );
     assert_eq!(alert.status, Status::Blocked);
     assert_eq!(client.request_quit()?, 1);
     client.activate(gsp_core::Activation::Session(alert.session))?;
@@ -773,7 +826,7 @@ fn conversations() -> io::Result<()> {
     let mut settings = client.settings()?;
     settings.notifications = false;
     client.set_settings(&settings)?;
-    std::fs::write(&status, "blocked")?;
+    std::fs::write(&status, "failed")?;
     wait_for(&client, |rows| rows[1].status == Status::Blocked)?;
     settings.notifications = true;
     client.set_settings(&settings)?;
@@ -1228,10 +1281,17 @@ fn stub() -> io::Result<()> {
                     };
                     let status = std::fs::read_to_string(old.with_file_name("status"))
                         .ok()
-                        .map(|state| json!({"state":state,"app":"pi"}));
+                        .map(|state| {
+                            let msg = if state == "blocked" {
+                                "**Allow** access?"
+                            } else {
+                                "Checking files"
+                            };
+                            json!({"state":state,"app":"pi","msg":msg})
+                        });
                     json!({"terminals":[
                         {"address":"t7","state":if exited {"finished"} else {"live"},"pid":7,"foreground":{"pid":30,"name":"vim"}},
-                        {"address":"t8","state":if old.with_file_name("shell-exit").exists() {"finished"} else {"live"},"status":status,"turn":turn,"pid":8,"foreground":{"pid":if child {30}else{8},"name":if child {"node"}else{"sh"}}}
+                        {"address":"t8","state":if old.with_file_name("shell-exit").exists() {"finished"} else {"live"},"status":status,"status_ms":1780000000000_u64,"turn":turn,"pid":8,"foreground":{"pid":if child {30}else{8},"name":if child {"node"}else{"sh"}}}
                     ]})
                 }
                 "server.restart" => {

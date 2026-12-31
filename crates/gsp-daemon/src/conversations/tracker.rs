@@ -250,6 +250,9 @@ mod tests {
                 at_root,
                 foreground_pid: Some(PID),
                 status: Some(status.into()),
+                since_ms: None,
+                kind: None,
+                message: None,
                 turn,
             };
             self.live.insert(terminal.into(), state);

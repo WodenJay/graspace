@@ -1,4 +1,5 @@
 mod history;
+mod preview;
 pub use history::Messages;
 mod resume;
 use super::{Adapter, Report};
@@ -31,7 +32,7 @@ impl Adapter for Pi {
         use gsp_core::Status;
         match state {
             "working" => Status::Working,
-            "blocked" | "error" => Status::Blocked,
+            "blocked" | "error" | "failed" => Status::Blocked,
             "done" => Status::Done,
             _ => Status::None,
         }

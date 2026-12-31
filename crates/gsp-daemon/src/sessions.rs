@@ -76,15 +76,27 @@ impl Sessions {
             if terminal.is_none() {
                 self.output.keep(session);
             }
+            let status = if terminal.is_some() {
+                self.observers.status(session)
+            } else {
+                Status::None
+            };
             SessionRow {
                 session: session.clone(),
                 live: terminal.is_some(),
                 updated: self.records.updated(session.id),
-                status: if terminal.is_some() {
-                    self.observers.status(session)
-                } else {
-                    Status::None
-                },
+                status,
+                activity: terminal
+                    .as_ref()
+                    .map(|t| gsp_core::Activity {
+                        since_ms: t.since_ms,
+                        kind: t.kind.clone(),
+                        detail: self
+                            .observers
+                            .detail(session, status, t.message.as_deref())
+                            .or_else(|| t.kind.clone()),
+                    })
+                    .unwrap_or_default(),
                 label: self.records.label(session.id),
                 command: terminal.and_then(|t| t.command),
             }

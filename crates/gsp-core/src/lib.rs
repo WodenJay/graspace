@@ -28,7 +28,15 @@ pub struct SessionRow {
     pub updated: u64,
     pub command: Option<String>,
     pub label: Label,
+    pub activity: Activity,
     pub status: Status,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Default)]
+pub struct Activity {
+    pub since_ms: Option<u64>,
+    pub kind: Option<String>,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy, Default)]

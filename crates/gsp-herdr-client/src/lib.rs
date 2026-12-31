@@ -29,6 +29,9 @@ pub struct LiveTerminal {
     pub at_root: Option<bool>,
     pub foreground_pid: Option<u32>,
     pub status: Option<String>,
+    pub since_ms: Option<u64>,
+    pub kind: Option<String>,
+    pub message: Option<String>,
     pub turn: u64,
 }
 
@@ -175,6 +178,9 @@ impl Connection {
                             .and_then(|pid| u32::try_from(pid).ok())
                             .filter(|pid| *pid != 0),
                         status: t["status"]["state"].as_str().map(str::to_owned),
+                        since_ms: t["status_ms"].as_u64().or_else(|| t["created_ms"].as_u64()),
+                        kind: t["status"]["kind"].as_str().map(str::to_owned),
+                        message: t["status"]["msg"].as_str().map(str::to_owned),
                         turn: t["turn"].as_u64().unwrap_or_default(),
                     },
                 ))

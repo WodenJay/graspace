@@ -148,6 +148,7 @@ mod tests {
             },
             live: terminal.starts_with(|c: char| c.is_lowercase()),
             updated: id,
+            activity: Default::default(),
             command: None,
             label: Default::default(),
             status: Default::default(),

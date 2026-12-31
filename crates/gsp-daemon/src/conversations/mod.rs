@@ -45,6 +45,18 @@ impl Observers {
             .map_or(Status::None, |observer| observer.tracker.status())
     }
 
+    pub fn detail(
+        &self,
+        session: &Session,
+        status: Status,
+        message: Option<&str>,
+    ) -> Option<String> {
+        self.terminals
+            .get(&session.terminal)?
+            .messages
+            .detail(status, message)
+    }
+
     pub fn attach(&mut self, backend: &Backend, terminal: &str) -> io::Result<()> {
         let observer = Observer {
             viewer: backend.observe(terminal)?,

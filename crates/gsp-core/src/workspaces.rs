@@ -42,6 +42,21 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
+    pub fn overview(&self, workspace: u64) -> Vec<(crate::Status, Vec<&SessionRow>)> {
+        use crate::Status;
+        [Status::Blocked, Status::Done, Status::Working, Status::None]
+            .into_iter()
+            .filter_map(|status| {
+                let rows: Vec<_> = self
+                    .rows
+                    .iter()
+                    .filter(|r| r.live && r.session.workspace_id == workspace && r.status == status)
+                    .collect();
+                (!rows.is_empty()).then_some((status, rows))
+            })
+            .collect()
+    }
+
     pub fn workspace(&self, id: u64) -> &Workspace {
         self.workspaces
             .iter()
