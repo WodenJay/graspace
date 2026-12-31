@@ -525,6 +525,13 @@ fn continued_output() -> io::Result<()> {
     assert!(client.reopen(shell.id).is_err());
     assert_eq!(gsp_daemon::saved_output(root, shell.id)?, b"before");
     fs::remove_file(blocked)?;
+
+    // A rejected launch after rotating the snapshot must undo that rotation.
+    fs::write(root.join("foreign"), [])?;
+    assert!(client.reopen(shell.id).is_err());
+    fs::remove_file(root.join("foreign"))?;
+    assert_eq!(gsp_daemon::saved_output(root, shell.id)?, b"before");
+    assert!(gsp_daemon::previous_shells(root, shell.id).next().is_none());
     let next = client.reopen(shell.id)?;
     assert_eq!(
         gsp_daemon::previous_shells(root, shell.id)
