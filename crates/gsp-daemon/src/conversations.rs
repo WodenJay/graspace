@@ -23,6 +23,7 @@ struct Observer {
 pub struct Observers {
     terminals: HashMap<String, Observer>,
     check_at: Option<Instant>,
+    pub notifications: std::collections::VecDeque<gsp_core::Notification>,
 }
 impl Observers {
     pub fn viewing(&mut self, session: &Session) -> io::Result<Arc<()>> {
@@ -117,7 +118,25 @@ impl Observers {
                     } else {
                         index
                     };
-                    if observer.update(&next[index], terminal) {
+                    let row = &next[index];
+                    let previous = observer.status;
+                    let finished = observer.update(row, terminal);
+                    if observer.viewed.strong_count() == 0
+                        && (finished
+                            || (observer.status == Status::Blocked && previous != Status::Blocked))
+                    {
+                        let title = organization
+                            .label(row.id)
+                            .name
+                            .or_else(|| row.agent.as_ref()?.title.clone())
+                            .unwrap_or_else(|| "New session".into());
+                        self.notifications.push_back(gsp_core::Notification {
+                            session: row.id,
+                            title,
+                            status: observer.status,
+                        });
+                    }
+                    if finished {
                         next[index..].rotate_left(1);
                     }
                 }

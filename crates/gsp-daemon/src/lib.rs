@@ -107,6 +107,12 @@ impl Client {
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
+    pub fn take_notification(&self) -> io::Result<Option<gsp_core::Notification>> {
+        match self.request(Request::TakeNotification)? {
+            Reply::Notification(value) => Ok(value),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
     pub fn quit_all(&self) -> io::Result<()> {
         match self.request(Request::QuitAll)? {
             Reply::Stopped => Ok(()),
@@ -237,6 +243,9 @@ pub fn run(home: &Path) -> io::Result<()> {
                 persist(&sessions, &next)?;
                 organization = next;
                 Ok(Reply::Updated)
+            }
+            Request::TakeNotification => {
+                Ok(Reply::Notification(observers.notifications.pop_front()))
             }
             Request::Shells => Ok(Reply::Shells(settings::shells())),
             Request::Settings => Ok(Reply::Settings(settings.clone())),

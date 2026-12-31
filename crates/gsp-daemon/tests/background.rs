@@ -379,6 +379,10 @@ fn conversations() -> io::Result<()> {
     wait_for(&client, |rows| rows[0].status == Status::Working)?;
     std::fs::write(&status, "blocked")?;
     wait_for(&client, |rows| rows[0].status == Status::Blocked)?;
+    let alert = client.take_notification()?.unwrap();
+    assert_eq!(alert.session, shell.id);
+    assert_eq!(alert.title, "Review");
+    assert_eq!(alert.status, Status::Blocked);
     let group = gsp_core::Group::Project("Review".into());
     client.organize(gsp_core::Organize::CreateProject(
         "Review".into(),
@@ -400,6 +404,7 @@ fn conversations() -> io::Result<()> {
         rows[0].session.id == shell.id && rows[0].status == Status::None
     })?;
     drop(view);
+    assert!(client.take_notification()?.is_none());
     client.activity(session.id)?;
     drop(client);
     std::fs::write(home.join("turn"), "2")?;
@@ -407,6 +412,9 @@ fn conversations() -> io::Result<()> {
     wait_for(&client, |rows| {
         rows[0].session.id == shell.id && rows[0].status == Status::Done
     })?;
+    let alert = client.take_notification()?.unwrap();
+    assert_eq!(alert.session, shell.id);
+    assert_eq!(alert.status, Status::Done);
     client.activity(session.id)?;
     let view = client.viewing(session.id)?;
     assert_eq!(client.sidebar()?.rows[1].status, Status::Done);

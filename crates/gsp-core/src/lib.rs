@@ -70,6 +70,13 @@ impl SessionRow {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Notification {
+    pub session: u64,
+    pub title: String,
+    pub status: Status,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     Sessions,
@@ -86,6 +93,7 @@ pub enum Request {
     CreateAgent(PathBuf),
     Organize(Organize),
     Viewing(u64),
+    TakeNotification,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -97,6 +105,7 @@ pub enum Reply {
     Sidebar(Sidebar),
     Settings(Settings),
     Shells(Vec<PathBuf>),
+    Notification(Option<Notification>),
 }
 
 pub type Response = Result<Reply, String>;
