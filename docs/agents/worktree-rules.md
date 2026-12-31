@@ -20,6 +20,8 @@ If sccache reports `os error 206`, check `sccache --version`. Version 0.23.0 use
 
 Push a worktree's branch only when its work is finished and passes locally, not partway through. CI then tests it on Linux and macOS. Fix all failures together before pushing again, and merge once CI passes.
 
+For pre-merge installation or upgrade checks, run `gh workflow run ci.yml --ref <branch>` and verify the run for the pushed SHA.
+
 After merging, remove the worktree and delete its branch locally and on GitHub. On Windows, follow the cleanup below first.
 
 ## Windows cleanup
