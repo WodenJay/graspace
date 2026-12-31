@@ -30,6 +30,7 @@ pub fn run() -> anyhow::Result<()> {
         .run(move |cx| {
             gpui_kit::init(cx);
             component::Theme::change(component::ThemeMode::Dark, None, cx);
+            input::init(cx);
             if let Err(e) = render::fonts(cx) {
                 *failure.borrow_mut() = Some(e);
                 cx.quit();

@@ -1,4 +1,6 @@
 //! Terminal emulation for the desktop client.
+mod input;
+pub use input::KeyPress;
 use libghostty_vt::{
     color::Rgb,
     render::{CellIterator, RenderState, RowIterator},
@@ -28,6 +30,7 @@ fn links_vendored_vt() {
 pub struct Frame {
     pub rows: Vec<Arc<Vec<Cell>>>,
     pub cursor: Option<Cursor>,
+    pub input_position: Option<(u16, u16)>,
     pub background: u32,
 }
 #[derive(Clone, Copy)]
@@ -156,18 +159,26 @@ impl Renderer {
         let colors = snap.colors()?;
         let cursor = snap.cursor()?;
         self.cached.background = rgb(colors.background);
-        self.cached.cursor = cursor.viewport.filter(|_| cursor.visible).map(|p| Cursor {
-            x: p.x.saturating_sub(u16::from(p.at_wide_tail)),
-            y: p.y,
-            blink: cursor.blinking,
-            color: rgb(colors.cursor.unwrap_or(colors.foreground)),
-            shape: match cursor.visual_style {
-                CursorStyle::Bar => Shape::Bar,
-                CursorStyle::Underline => Shape::Underline,
-                CursorStyle::BlockHollow => Shape::Hollow,
-                _ => Shape::Block,
-            },
-        });
+        // Full-screen programs may hide the cursor while still accepting text.
+        self.cached.input_position = cursor
+            .viewport
+            .map(|p| (p.x.saturating_sub(u16::from(p.at_wide_tail)), p.y));
+        self.cached.cursor = self
+            .cached
+            .input_position
+            .filter(|_| cursor.visible)
+            .map(|(x, y)| Cursor {
+                x,
+                y,
+                blink: cursor.blinking,
+                color: rgb(colors.cursor.unwrap_or(colors.foreground)),
+                shape: match cursor.visual_style {
+                    CursorStyle::Bar => Shape::Bar,
+                    CursorStyle::Underline => Shape::Underline,
+                    CursorStyle::BlockHollow => Shape::Hollow,
+                    _ => Shape::Block,
+                },
+            });
         self.cached
             .rows
             .resize_with(snap.rows()? as usize, Default::default);
