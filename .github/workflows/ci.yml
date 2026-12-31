@@ -26,16 +26,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Test installs only when install code changes. Releases always test them.
           # A cancelled push may have changed the installer even if this push didn't.
           base=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty')
           package=true
           if [[ -n "$base" ]] && git merge-base --is-ancestor "$base" HEAD &&
             git diff --quiet "$base" HEAD -- \
-              .github/workflows .cargo Cargo.toml Cargo.lock 'crates/*/Cargo.toml' \
-              scripts/release scripts/bundle-herdr.ps1 crates/gsp-herdr-client \
-              crates/gsp-core/src/lib.rs crates/gsp-daemon/{src,tests}/{updates,upgrade*} \
-              crates/gsp-daemon/src/{backend,cleanup,lib,main}.rs crates/gsp-daemon/tests/background.rs \
-              crates/gsp-gui/fonts crates/gsp-gui/src/{lib,main,sidebar/updates}.rs; then
+              .github/workflows scripts/release scripts/bundle-herdr.ps1 \
+              crates/gsp-daemon/{src,tests}/{updates,upgrade*} crates/gsp-daemon/src/cleanup.rs; then
             package=false
           fi
           echo "package=$package" >> "$GITHUB_OUTPUT"
