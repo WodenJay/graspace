@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][string]$Tag)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$null = New-Item -ItemType Directory target/upgrade
+$null = New-Item -ItemType Directory -Force target/upgrade
 $suffix = $IsWindows ? '.exe' : ''
 # Send the existing background harness to the fresh runner, not a Rust toolchain.
 $probe = cargo test --locked -p gsp-daemon --test background --no-run --message-format=json |
@@ -11,6 +11,7 @@ $probe = cargo test --locked -p gsp-daemon --test background --no-run --message-
 Copy-Item $probe.executable "target/upgrade/background$suffix"
 
 # App cases must never present a prerelease as a stable download.
+$build = $env:CARGO_BUILD_BUILD_DIR ?? 'target/fixture/build'
 $cases = @('same', 'failed', 'changed')
 if ($Tag.Contains('-')) { $cases = @('stable') + $cases }
 $null = New-Item -ItemType Directory target/fixture
@@ -40,7 +41,7 @@ try {
         }
         cargo build --manifest-path $manifest --target-dir target/fixture/build --workspace --offline
         Copy-Item "target/fixture/build/debug/gsp-daemon$suffix", "target/fixture/build/debug/gsp-gui$suffix" target/fixture -Force
-        & "$PSScriptRoot/stage.ps1" "v$version" -Profile fixture -Build target/fixture/build/debug/build -OutputDir "target/upgrade/$case"
+        & "$PSScriptRoot/stage.ps1" "v$version" -Profile fixture -Build "$build/debug/build" -OutputDir "target/upgrade/$case"
     }
 } finally {
     Remove-Item -Recurse -Force target/fixture

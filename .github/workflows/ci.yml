@@ -1,124 +1,48 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['*.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['*.md', 'docs/**']
 permissions:
   contents: read
+  actions: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  workspace:
-    outputs:
-      package-tag: ${{ steps.package.outputs.tag }}
-    env:
-      # The matrix builds GPUI for build, Clippy and tests on the same runner.
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-15, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libvulkan-dev patchelf
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.0
-      - run: cargo fmt --all --check
-      - run: cargo build --locked --workspace
-      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - shell: pwsh
-        run: |
-          ./scripts/bundle-herdr.ps1
-          $suffix = $IsWindows ? '.exe' : ''
-          $env:GSP_TEST_HERDR = (Resolve-Path "target/debug/herdr/herdr-core$suffix").Path
-          cargo test --locked --workspace
-      - name: Build and check the package
-        id: package
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
-          $version = ($metadata.packages | Where-Object name -eq 'gsp-core').version
-          $tag = "v$version"
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            if ($env:GITHUB_REF_NAME -cne $tag) { throw "Tag $env:GITHUB_REF_NAME does not match app version $version" }
-            $buildProfile = 'release'
-            cargo build --locked --workspace --release
-            ./scripts/bundle-herdr.ps1 release
-          } else {
-            # Exercise packaging with the binaries already built for tests.
-            $buildProfile = 'debug'
-          }
-          $target = (rustc -vV | Select-String '^host: (.+)$').Matches.Groups[1].Value
-          cargo metadata --locked --filter-platform $target --format-version 1 > target/deps.json
-          ./scripts/release/stage.ps1 $tag -Profile $buildProfile -OutputDir target/dist
-          ./scripts/release/upgrade-fixtures.ps1 $tag
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-        with:
-          name: upgrade-${{ matrix.os }}
-          path: target/upgrade/
-          if-no-files-found: error
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-        with:
-          name: package-${{ matrix.os }}
-          path: target/dist/*
-          if-no-files-found: error
-          retention-days: 1
-
-  install:
-    needs: workspace
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-15, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: package-${{ matrix.os }}
-          path: dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: upgrade-${{ matrix.os }}
-          path: upgrade
-      - name: Test installation without build dependencies
-        env:
-          INSTALL_RUNNER: ${{ runner.environment }}
-          PACKAGE_TAG: ${{ needs.workspace.outputs.package-tag }}
-        shell: pwsh
-        run: ./scripts/release/test-install.ps1
-
-  release:
-    needs: install
-    if: startsWith(github.ref, 'refs/tags/v')
+  changes:
+    if: github.ref == 'refs/heads/main' && !github.event.deleted
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    outputs:
+      package: ${{ steps.changes.outputs.package }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v6
         with:
-          pattern: package-*
-          merge-multiple: true
-          path: dist
-      - env:
+          fetch-depth: 0
+      - id: changes
+        env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          flags=()
-          if [[ $GITHUB_REF_NAME == *-* ]]; then
-            flags=(--prerelease --latest=false)
+          # A cancelled push may have changed the installer even if this push didn't.
+          base=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty')
+          package=true
+          if [[ -n "$base" ]] && git merge-base --is-ancestor "$base" HEAD &&
+            git diff --quiet "$base" HEAD -- \
+              .github/workflows .cargo Cargo.toml Cargo.lock 'crates/*/Cargo.toml' \
+              scripts/release scripts/bundle-herdr.ps1 crates/gsp-herdr-client \
+              crates/gsp-core/src/lib.rs crates/gsp-daemon/{src,tests}/{updates,upgrade*} \
+              crates/gsp-daemon/src/{backend,cleanup,lib,main}.rs crates/gsp-daemon/tests/background.rs \
+              crates/gsp-gui/fonts crates/gsp-gui/src/{lib,main,sidebar/updates}.rs; then
+            package=false
           fi
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}" \
-            --notes 'Windows: run the installer. macOS and Linux: extract the archive and run ./install.sh inside it. Use the same steps to upgrade. Downloads are unsigned.'
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: changes
+    if: ${{ !cancelled() && !github.event.deleted && needs.changes.result != 'failure' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      package: ${{ needs.changes.outputs.package == 'true' }}
