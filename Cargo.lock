@@ -3389,6 +3389,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "postcard",
  "serde_json",
+ "sysinfo",
  "tempfile",
  "tray-icon",
  "windows-sys 0.61.2",

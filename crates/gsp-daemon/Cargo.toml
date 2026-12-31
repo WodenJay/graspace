@@ -14,6 +14,7 @@ gsp-herdr-client = { path = "../gsp-herdr-client" }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 tempfile = "3"
 interprocess = "2"
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 
 notify-rust = "4.19"
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }

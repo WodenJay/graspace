@@ -533,6 +533,14 @@ fn conversations() -> io::Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let cwd = STANDARD.encode(home.to_str().unwrap());
     let resume = report(&format!("argv=cGk=,LS1zZXNzaW9u,YWJj:cwd={cwd}"));
+    saved(home, "xyz", "Unrelated")?;
+    emit(
+        home,
+        &session.terminal,
+        &resume
+            .replace("pid=30:", "pid=4294967294:")
+            .replace("YWJj", "eHl6"),
+    )?;
     emit(home, &session.terminal, &resume)?;
     wait_for(&client, |rows| rows[1].title() == "Check build")?;
     emit(

@@ -199,6 +199,14 @@ impl Observer {
         true
     }
     fn apply(&mut self, rows: &mut Vec<Session>, mut index: usize, report: Report, live: &Live) {
+        if let Report::Identity { pid, .. } = &report
+            && !live
+                .get(&rows[index].terminal)
+                .and_then(|t| t.foreground_pid)
+                .is_some_and(|foreground| belongs_to(*pid, foreground))
+        {
+            return;
+        }
         if let Report::Clear(pid) = report {
             // Both /new and /quit clear the resume command. Let exit win.
             if rows[index]
@@ -284,6 +292,28 @@ impl Observer {
         }
     }
 }
+// A shell may report a launcher rather than its child. This checks the
+// process tree, not the authenticity of bytes written to the terminal.
+fn belongs_to(reporter: u32, foreground: u32) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    if reporter == foreground {
+        return true;
+    }
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
+    let mut current = Pid::from_u32(reporter);
+    for _ in 0..32 {
+        let Some(parent) = system.process(current).and_then(|p| p.parent()) else {
+            return false;
+        };
+        if parent.as_u32() == foreground {
+            return true;
+        }
+        current = parent;
+    }
+    false
+}
+
 pub fn next_id(rows: &[Session]) -> u64 {
     rows.iter().map(|s| s.id).max().unwrap_or(0) + 1
 }

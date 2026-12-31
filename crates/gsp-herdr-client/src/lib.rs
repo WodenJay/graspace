@@ -15,6 +15,7 @@ const VERSION: &str = include_str!("../version.txt").trim_ascii();
 pub struct LiveTerminal {
     pub command: Option<String>,
     pub at_root: Option<bool>,
+    pub foreground_pid: Option<u32>,
     pub status: Option<String>,
     pub turn: u64,
 }
@@ -130,6 +131,11 @@ impl Connection {
                     LiveTerminal {
                         command,
                         at_root,
+                        foreground_pid: foreground["pid"]
+                            .as_u64()
+                            .or_else(|| t["pid"].as_u64())
+                            .and_then(|pid| u32::try_from(pid).ok())
+                            .filter(|pid| *pid != 0),
                         status: t["status"]["state"].as_str().map(str::to_owned),
                         turn: t["turn"].as_u64().unwrap_or_default(),
                     },
