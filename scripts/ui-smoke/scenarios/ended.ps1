@@ -17,6 +17,14 @@ Invoke-Window @(
     'wait No saved output', 'capture missing', 'key enter', 'wait PS >',
     'key ctrl-tab', 'wait PS >', 'type 6200+31; exit', 'key enter',
     'wait Session ended', 'wait 6231', 'capture shell', 'key enter', 'wait PS >',
-    'key ctrl-shift-f', 'type 6231', 'wait 6231', 'capture continued', 'key escape',
-    'type 7300+89; exit', 'key enter', 'wait Session ended', 'wait 7389', 'wait 6231', 'capture both'
+    'wait 6231', 'wait-count 2 PS >', 'settle', 'terminal-fits', 'capture continued',
+    'type 7300+89', 'key enter', 'wait 7389', 'wait 6231', 'capture command',
+    'drag-sidebar 390', 'settle', 'terminal-fits', 'wait 7389', 'wait 6231',
+    'key ctrl-tab', 'wait PS >', 'key ctrl-tab', 'wait 7389', 'wait 6231', 'settle', 'terminal-fits', 'capture returned',
+    'type exit', 'key enter', 'wait Session ended', 'wait 7389', 'wait 6231', 'capture both',
+    'click resume', 'wait-count 4 PS >', 'type 8500+17; exit', 'key enter',
+    'wait Session ended', 'wait 8517', 'wait 7389', 'wait 6231', 'capture three',
+    'key enter', 'wait-count 5 PS >', 'type 1..60 | % { "Result $_" }; exit', 'key enter',
+    'wait Session ended', 'wait Result 60', 'key enter', 'wait PS >', 'wait Result 60', 'capture long',
+    'key ctrl-shift-f', 'type 6231', 'wait 6231', 'capture first'
 )

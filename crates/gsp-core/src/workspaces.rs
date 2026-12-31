@@ -43,6 +43,7 @@ pub const PLAYGROUND: u64 = 0;
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidebar {
+    pub playground_folded: bool,
     pub selected: Option<u64>,
     pub rows: Vec<SessionRow>,
     pub archived: Vec<SessionRow>,
@@ -132,4 +133,6 @@ pub enum Organize {
     SelectWorkspace(u64),
     Unarchive(u64),
     Select(u64),
+    TogglePlayground,
+    SetPlaygroundDirectory(std::path::PathBuf),
 }
