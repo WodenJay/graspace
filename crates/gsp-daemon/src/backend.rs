@@ -173,7 +173,14 @@ impl Backend {
             return Ok(false);
         }
         // Never submit text to an unknown foreground program or a half-typed shell prompt.
-        let _ = rpc.send(terminal, if agent { "\x03\x03" } else { "\x03" });
+        let exit = if agent {
+            "\x03\x03"
+        } else if live.at_root == Some(true) {
+            "\x03\x04" // Cancel pending input before requesting EOF.
+        } else {
+            "\x03"
+        };
+        let _ = rpc.send(terminal, exit);
         for _ in 0..20 {
             std::thread::sleep(Duration::from_millis(25));
             if !rpc.live_terminals()?.contains_key(terminal) {

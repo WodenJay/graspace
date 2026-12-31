@@ -743,11 +743,12 @@ fn stub() -> io::Result<()> {
                 }
                 "terminal.send" => {
                     if request["params"]["terminal"] == "t8" {
+                        assert_eq!(request["params"]["text"], "\x03\x04");
                         std::fs::write(old.with_file_name("shell-exit"), [])?;
                     } else {
                         assert_eq!(request["params"]["terminal"], "t7");
+                        assert_eq!(request["params"]["text"], "\x03");
                     }
-                    assert_eq!(request["params"]["text"], "\x03");
                     std::fs::write(old.with_file_name("asked"), [])?;
                     json!({})
                 }
