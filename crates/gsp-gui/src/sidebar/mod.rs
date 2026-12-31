@@ -440,6 +440,14 @@ impl Desktop {
             .workspace
     }
 
+    #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+    pub fn dormant_selection(&self) -> Option<(u64, usize)> {
+        let rows = &self.sidebar.rows;
+        let row = &rows[self.selected?];
+        (!row.live && self.pane.is_none() && !self.pending && self.error.is_none())
+            .then_some((row.session.id, rows.len()))
+    }
+
     pub fn ended(&self) -> &'static str {
         let Some(index) = self.selected else {
             return if self.sidebar.rows.is_empty() {

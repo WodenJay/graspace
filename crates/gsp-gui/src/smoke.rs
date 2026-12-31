@@ -137,6 +137,60 @@ fn text_input(
     Ok(())
 }
 
+async fn measure_switches(
+    handle: AnyWindowHandle,
+    desktop: &Entity<Desktop>,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    const SESSIONS: u64 = 500;
+    let mut samples = Vec::new();
+    // Wrap both ways and switch between neighbors at the bottom of the virtual list.
+    for _ in 0..10 {
+        for (key, id) in [
+            ("ctrl-shift-tab", 1),
+            ("ctrl-shift-tab", 2),
+            ("ctrl-tab", 1),
+            ("ctrl-tab", SESSIONS),
+        ] {
+            // Let daemon snapshots reach the GUI between inputs, outside the timing window.
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let start = Instant::now();
+            handle.update(cx, |_, w, cx| w.press(key, cx))?;
+            handle.update(cx, |_, w, cx| w.render_frame(cx))?;
+            samples.push(start.elapsed());
+            handle.update(cx, |_, w, cx| {
+                let selection = desktop.read(cx).dormant_selection();
+                ensure!(
+                    selection == Some((id, SESSIONS as usize)),
+                    "{key}: expected dormant session {id} of {SESSIONS}, got {selection:?}"
+                );
+                ensure!(
+                    w.try_find(SharedString::from(format!("pin-{id}")))
+                        .is_some_and(|el| el.visible()),
+                    "{key}: session {id} not visible"
+                );
+                Ok(())
+            })??;
+        }
+    }
+    samples.sort_unstable();
+    let percentile = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1];
+    // Bound perceived input lag, not refresh rate: this runs in a debug build.
+    let limit = Duration::from_millis(100);
+    let report = format!(
+        "{SESSIONS} sessions, {} key-to-frame switches: p50 {:.2?}, p95 {:.2?}, max {:.2?} (p95 limit {limit:?})",
+        samples.len(),
+        percentile(50),
+        percentile(95),
+        percentile(100)
+    );
+    ensure!(percentile(95) <= limit, "{report}");
+    std::fs::write("switch-times", report)?;
+    Ok(())
+}
+
 pub async fn drive(
     steps: Vec<String>,
     handle: AnyWindowHandle,
@@ -172,6 +226,7 @@ pub async fn drive(
             })??,
             "type" => handle.update(cx, |_, w, cx| w.input(value, cx))?,
             "key" => handle.update(cx, |_, w, cx| w.press(value, cx))?,
+            "measure-switches" => measure_switches(handle, &desktop, cx).await?,
             "mark" | "select-mark" | "unmarked" | "commit" | "blur" | "altgr" => {
                 handle.update(cx, |_, w, cx| {
                     let pane = desktop.read(cx).pane.clone().expect("live terminal");
