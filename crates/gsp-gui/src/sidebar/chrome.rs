@@ -102,6 +102,9 @@ impl Desktop {
             .gap(px(space::ICON_GAP))
             .px(px(space::XL))
             .overflow_hidden()
+            .when(settings, |header| {
+                header.child(div().font_weight(FontWeight::MEDIUM).child("Settings"))
+            })
             .when_some(row, |header, row| {
                 header
                     .child(
