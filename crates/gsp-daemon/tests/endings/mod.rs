@@ -46,6 +46,7 @@ for ($i = 0; $i -lt 2; $i++) {
 }
 if ($alt) { [Console]::Write("$([char]27)[?1049l") }
 [Console]::WriteLine("history restored")
+if (Test-Path stubborn) { while ($true) { [void][Console]::ReadKey($true) } }
 "#,
     )
 }
@@ -89,6 +90,14 @@ pub fn check(binary: &Path) -> io::Result<()> {
         }
         Err(io::Error::other("synthetic agent not ready"))
     };
+    #[cfg(windows)]
+    {
+        fs::write(root.join("stubborn"), [])?;
+        let agent = launch(&client)?;
+        assert!(client.archive(agent.id, true)?);
+        assert_output(root, agent.id, "history restored")?;
+        fs::remove_file(root.join("stubborn"))?;
+    }
     let interrupted = launch(&client)?;
     let mut viewer = Connection::connect(&client.socket)?.attach(&interrupted.terminal, 80, 24)?;
     viewer.input(b"\x03")?;
