@@ -77,6 +77,8 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub const BUNDLED_FONT: &str = "JetBrainsMono Nerd Font Mono";
+
     pub fn active_theme(&self, system_light: bool) -> Theme {
         match self.color_mode {
             ColorMode::Light => self.light_theme,
@@ -105,7 +107,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             shell: None,
-            font: "JetBrainsMono Nerd Font Mono".into(),
+            font: Self::BUNDLED_FONT.into(),
             font_size: 13,
             color_mode: ColorMode::System,
             dark_theme: Theme::Dark,

@@ -1,4 +1,5 @@
 //! The desktop client of the Graspace daemon.
+mod fonts;
 mod images;
 mod input;
 mod pane;
@@ -49,7 +50,7 @@ pub fn run() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     let hidden = hidden || std::env::var_os("GSP_TEST_BUNDLE").is_some();
     let (client, rows, home) = shell::Shell::open()?;
-    let settings = client.settings()?;
+    let mut settings = client.settings()?;
     let shells = client.shells()?;
     let failure = Rc::new(RefCell::new(None));
     let result = failure.clone();
@@ -91,6 +92,7 @@ pub fn run() -> anyhow::Result<()> {
             if hidden {
                 smoke::initialize_size(window, cx);
             }
+            fonts::resolve_saved(&mut settings, window, cx);
             cx.new(|cx| sidebar::Desktop::new(client, rows, settings, shells, window, cx))
         });
         cx.on_window_closed(|cx, _| {
