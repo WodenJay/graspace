@@ -8,6 +8,7 @@ mod shell;
 mod sidebar;
 #[cfg(all(debug_assertions, feature = "ui-smoke"))]
 mod smoke;
+mod tokens;
 use gpui_kit::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -61,7 +62,6 @@ pub fn run() -> anyhow::Result<()> {
                 KeyBinding::new(key, NoAction {}, Some("QuickSearch")),
             ]);
         }
-        sidebar::set_theme(settings.theme, cx);
         input::init(cx);
         if let Err(e) = render::fonts(cx) {
             *failure.borrow_mut() = Some(e);

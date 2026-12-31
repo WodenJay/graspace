@@ -1,4 +1,5 @@
 use super::{Command, Desktop, menus::Target, view::*};
+use crate::tokens::{radius, space, type_size};
 use gpui_kit::{component::input::Input, prelude::FluentBuilder, *};
 use gsp_core::{Group, Organize, Sidebar, Status};
 
@@ -187,10 +188,10 @@ impl Desktop {
             Item::Session(index) => self.session_row(*index, focus, window, cx),
             Item::Empty(text) => div()
                 .h(px(34.))
-                .pl(px(38.))
+                .pl(px(space::INDENT))
                 .flex()
                 .items_center()
-                .text_size(px(12.5))
+                .text_size(px(type_size::DETAIL))
                 .text_color(rgb(colors.muted))
                 .child(*text)
                 .into_any_element(),
@@ -214,8 +215,8 @@ impl Desktop {
                         colors,
                     )
                     .h(px(34.))
-                    .pt(px(6.))
-                    .gap(px(4.))
+                    .pt(px(space::COMPACT))
+                    .gap(px(space::XS))
                     .when(closed, |el| el.child(icon("chevron-right", colors.muted))),
                 };
                 row.w_full()
@@ -229,7 +230,7 @@ impl Desktop {
                         this.organize(Organize::Toggle(toggle.clone()))
                     }))
                     .when(*group == Group::Projects, |el| {
-                        el.justify_between().pr(px(5.)).child(
+                        el.justify_between().pr(px(space::CONTROL_Y)).child(
                             button("new-project".into(), "plus").on_click(cx.listener(
                                 |this, _, w, cx| {
                                     cx.stop_propagation();
@@ -277,13 +278,13 @@ impl Desktop {
             .relative()
             .h(px(34.))
             .pl(px(if !pinned && row.label.project.is_some() {
-                38.
+                space::INDENT
             } else {
-                12.
+                space::MD
             }))
-            .pr(px(12.))
-            .gap(px(10.))
-            .rounded(px(9.))
+            .pr(px(space::MD))
+            .gap(px(space::ICON_GAP))
+            .rounded(px(radius::ROW))
             .child(icon(
                 if row.session.agent.is_some() {
                     "agent"
@@ -305,10 +306,8 @@ impl Desktop {
         }
         let bg = if selected {
             colors.selected
-        } else if self.settings.theme == gsp_core::Theme::Dark {
-            0x232427
         } else {
-            0xececef
+            u32::from(rgb(colors.side).blend(rgba(colors.hover))) >> 8
         };
         base.id(("session", id))
             .keyboard(colors)

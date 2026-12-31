@@ -1,4 +1,5 @@
 use super::Desktop;
+use crate::tokens::radius;
 use gpui_kit::{
     component::{
         Icon, WindowExt,
@@ -130,7 +131,7 @@ impl Desktop {
             }
             let dialog = dialog
                 .bg(component::Theme::global(cx).popover)
-                .rounded(px(16.))
+                .rounded(px(radius::DIALOG))
                 .confirm()
                 .entrance(component::dialog::DialogEntrance::FadeSlide)
                 .centered()

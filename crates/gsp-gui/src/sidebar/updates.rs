@@ -1,4 +1,5 @@
 use super::{Desktop, settings::row};
+use crate::tokens::{space, type_size};
 use gpui_kit::{
     component::{Disableable, button::Button},
     prelude::FluentBuilder,
@@ -80,7 +81,7 @@ impl Desktop {
         };
         let detail = |text: String| {
             div()
-                .text_size(px(12.5))
+                .text_size(px(type_size::DETAIL))
                 .text_color(rgb(colors.muted))
                 .child(text)
         };
@@ -120,7 +121,7 @@ impl Desktop {
         let actions = div()
             .flex()
             .flex_wrap()
-            .gap_2()
+            .gap(px(space::SM))
             .when(!installing, |el| el.child(check))
             .when_some(version, |el, version| {
                 if !can_install {
@@ -150,7 +151,7 @@ impl Desktop {
             });
         let message = message.when(!installing && failed.is_none() && ready.is_some(), |el| {
             el.when(!matches!(status, Some(UpdateStatus::Ready)), |el| {
-                el.children(ready.map(|label| div().mt_1().child(label)))
+                el.children(ready.map(|label| div().mt(px(space::XS)).child(label)))
             })
             .when(can_install, |el| {
                 el.child(detail(
