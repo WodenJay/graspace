@@ -185,7 +185,7 @@ impl Desktop {
         let row = &self.sidebar.rows[index];
         let id = row.session.id;
         let pinned = row.label.pinned;
-        let selected = index == self.selected;
+        let selected = Some(index) == self.selected;
         let base = div()
             .w_full()
             .flex()

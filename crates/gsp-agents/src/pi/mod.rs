@@ -42,7 +42,10 @@ impl Adapter for Pi {
     }
     fn resume<'a>(&self, workspace: &std::path::Path, id: &'a str) -> io::Result<[&'a str; 2]> {
         if !resume::valid(id) || history::lookup(workspace, id).is_none() {
-            return Err(io::ErrorKind::NotFound.into());
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Cannot find this conversation. Restore its history and retry, or start a new session.",
+            ));
         }
         Ok(["--session", id])
     }
