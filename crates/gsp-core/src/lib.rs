@@ -32,6 +32,8 @@ pub enum Request {
     Sessions,
     Create(PathBuf),
     QuitAll,
+    // A new installer talks to the previous daemon. Keep this wire index stable.
+    PrepareUpgrade,
     Activity(u64),
     Sidebar,
     Reopen(u64),

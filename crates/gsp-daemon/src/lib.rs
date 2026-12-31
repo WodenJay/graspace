@@ -1,4 +1,5 @@
 mod backend;
+pub mod upgrade;
 use backend::Backend;
 use gsp_core::{Reply, Request, Response, Session, SessionRow};
 use gsp_herdr_client::Connection;
@@ -219,6 +220,8 @@ pub fn run(home: &Path) -> io::Result<()> {
                 }
                 Ok(Reply::Created(session))
             }
+            // Unlike Quit All, release only the daemon and its observers.
+            Request::PrepareUpgrade => Ok(Reply::Stopped),
             Request::QuitAll => {
                 backend.stop()?;
                 Ok(Reply::Stopped)

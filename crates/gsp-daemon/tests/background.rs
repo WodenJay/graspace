@@ -27,8 +27,11 @@ impl Drop for Home {
     fn drop(&mut self) {
         // A failed assertion may kill the daemon while its backend is still alive.
         let _ = std::fs::remove_file(self.path().join("foreign"));
+        let _ = std::fs::remove_file(self.path().join("old-core"));
+        let _ = Client::connect(self.path()).and_then(|c| c.quit_all());
         if let Ok(bytes) = std::fs::read(self.path().join("owner"))
-            && let Ok((socket, pid)) = postcard::from_bytes::<(std::path::PathBuf, u32)>(&bytes)
+            && let Ok((socket, pid, _)) =
+                postcard::from_bytes::<(std::path::PathBuf, u32, String)>(&bytes)
             && let Ok(mut rpc) = Connection::connect(&socket)
         {
             let _ = rpc.stop(pid);
@@ -116,14 +119,41 @@ fn main() -> io::Result<()> {
     assert!(duplicate.0.wait()?.success());
     drop(daemon);
     daemon = start(home.path(), &binary)?;
+    assert_eq!(
+        connect(home.path())?.sessions()?,
+        [resumed.clone(), second.clone()]
+    );
+    let old = home.path().join("old-core");
+    std::fs::write(&old, [])?;
+    let mut upgrade = Command::new(env!("CARGO_BIN_EXE_gsp-daemon"));
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut upgrade, 0x08000000);
+    let mut upgrade = Daemon(
+        upgrade
+            .arg("--upgrade")
+            .env("GSP_DATA_DIR", home.path())
+            .env("GSP_HERDR", &binary)
+            .spawn()?,
+    );
+    for _ in 0..100 {
+        if daemon.0.try_wait()?.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        daemon.0.try_wait()?.is_some_and(|s| s.success()),
+        "previous daemon still running"
+    );
+    assert!(upgrade.0.wait()?.success());
     let next = connect(home.path())?;
+    assert!(!old.exists(), "previous core did not get server.restart");
     let records = next.sessions()?;
     let foreign = home.path().join("foreign");
     std::fs::write(&foreign, [])?;
     assert!(next.quit_all().is_err());
     std::fs::remove_file(foreign)?;
     next.quit_all()?;
-    assert!(daemon.0.wait()?.success());
     assert_eq!(next.socket, client.socket);
     assert_eq!(records, [resumed, second]);
     Ok(())
@@ -184,6 +214,9 @@ fn stub() -> io::Result<()> {
     use std::io::{BufRead, BufReader, Write};
     assert!(env::var("HC_SESSION").unwrap().starts_with("graspace-"));
     let socket = env::var("HC_SOCKET").unwrap();
+    let old = Path::new(&env::var_os("GSP_DATA_DIR").unwrap()).join("old-core");
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&socket);
     let listener = ListenerOptions::new()
         .name(socket.as_str().to_fs_name::<GenericFilePath>()?)
         .create_sync()?;
@@ -197,7 +230,7 @@ fn stub() -> io::Result<()> {
                     let foreign = Path::new(&env::var_os("GSP_DATA_DIR").unwrap())
                         .join("foreign")
                         .exists();
-                    json!({"pid":if foreign {0}else{std::process::id()},"version":"0.1.23"})
+                    json!({"pid":if foreign {0}else{std::process::id()},"version":if old.exists() {"0.1.22"}else{"0.1.23"}})
                 }
                 "terminal.run" => {
                     let params = &request["params"];
@@ -216,6 +249,10 @@ fn stub() -> io::Result<()> {
                         {"address":"t8","state":"live","pid":8,"foreground":{"pid":8,"name":"sh"}}
                     ]})
                 }
+                "server.restart" => {
+                    std::fs::remove_file(&old)?;
+                    json!({})
+                }
                 "server.stop" => json!({}),
                 other => panic!("unexpected {other}"),
             };
@@ -224,7 +261,7 @@ fn stub() -> io::Result<()> {
                 "{}",
                 json!({"jsonrpc":"2.0","id":request["id"],"result":result})
             )?;
-            if request["method"] == "server.stop" {
+            if request["method"] == "server.stop" || request["method"] == "server.restart" {
                 return Ok(());
             }
         }
