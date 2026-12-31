@@ -30,6 +30,15 @@ pub struct Workspace {
     pub name: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryFolder {
+    pub directory: std::path::PathBuf,
+    pub last_used: i64,
+    pub count: usize,
+    /// Conversation starts by local day, oldest first, ending today.
+    pub activity: Vec<u32>,
+}
+
 pub const PLAYGROUND: u64 = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

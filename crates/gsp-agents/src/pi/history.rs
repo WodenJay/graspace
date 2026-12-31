@@ -6,19 +6,26 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-fn directory(workspace: &Path) -> Option<PathBuf> {
+pub fn sessions_dir() -> Option<PathBuf> {
     if let Some(dir) = env::var_os("PI_CODING_AGENT_SESSION_DIR") {
         return Some(dir.into());
     }
     let base = env::var_os("PI_CODING_AGENT_DIR")
         .map(PathBuf::from)
         .or_else(|| Some(env::home_dir()?.join(".pi/agent")))?;
+    Some(base.join("sessions"))
+}
+
+fn directory(workspace: &Path) -> Option<PathBuf> {
+    if let Some(dir) = env::var_os("PI_CODING_AGENT_SESSION_DIR") {
+        return Some(dir.into());
+    }
     let key = workspace
         .to_str()?
         .strip_prefix(['/', '\\'])
         .unwrap_or(workspace.to_str()?)
         .replace(['/', '\\', ':'], "-");
-    Some(base.join("sessions").join(format!("--{key}--")))
+    Some(sessions_dir()?.join(format!("--{key}--")))
 }
 
 // Never open a path supplied by terminal output. Confirm the exact local id

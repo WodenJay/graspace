@@ -1,6 +1,6 @@
 mod history;
 mod preview;
-pub use history::Messages;
+pub use history::{Messages, sessions_dir};
 mod resume;
 use super::{Adapter, Report};
 use gsp_core::Failure;

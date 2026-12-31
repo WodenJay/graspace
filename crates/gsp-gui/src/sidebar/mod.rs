@@ -1,6 +1,7 @@
 mod browse;
 mod chrome;
 mod dropdown;
+mod first_open;
 mod menus;
 mod overview;
 mod resize;
@@ -145,6 +146,7 @@ impl Command {
 
 pub struct Desktop {
     sidebar: Selection,
+    first_open: Option<first_open::Picker>,
     page: Option<browse::Page>,
     quick: Option<browse::Quick>,
     items: Vec<workspaces::Item>,
@@ -219,6 +221,7 @@ impl Desktop {
             commands,
             items: workspaces::items(&sidebar),
             sidebar,
+            first_open: None,
             page: None,
             quick: None,
             menu: None,
@@ -564,6 +567,8 @@ impl Desktop {
                 }
                 _ => return,
             }
+        } else if mods == Modifiers::default() && self.picker_key(&key.key, window, cx) {
+            cx.notify();
         } else if key.key == "enter"
             && mods == Modifiers::default()
             && self.pane_focus(cx).is_focused(window)

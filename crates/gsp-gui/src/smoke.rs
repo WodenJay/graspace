@@ -333,6 +333,19 @@ pub async fn drive(
                 }
                 Ok(())
             })??,
+            "expect-workspace" => {
+                let home = PathBuf::from(std::env::var_os("GSP_DATA_DIR").unwrap());
+                let sidebar = gsp_daemon::Client::connect(&home)?.sidebar()?;
+                ensure!(sidebar.rows.is_empty() && sidebar.archived.is_empty());
+                if value.is_empty() {
+                    ensure!(sidebar.selected_workspace.is_none() && sidebar.workspaces.len() == 1);
+                } else {
+                    let id = sidebar
+                        .selected_workspace
+                        .context("no selected workspace")?;
+                    ensure!(sidebar.workspaces.len() == 2 && sidebar.workspace(id).name == value);
+                }
+            }
             "focused" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 let element = w.try_find(SharedString::from(value.to_owned()));

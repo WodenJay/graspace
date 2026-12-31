@@ -175,6 +175,7 @@ pub enum Request {
     Remove { target: ListTarget, confirmed: bool },
     UndoRemove(u64),
     RemovedConversations,
+    HistoryFolders,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -195,6 +196,7 @@ pub enum Reply {
     Workspace(Workspace),
     Removal(Removal),
     RemovedConversations(std::collections::BTreeSet<String>),
+    HistoryFolders(Option<Vec<HistoryFolder>>),
 }
 
 pub type Response = Result<Reply, Failure>;
