@@ -41,7 +41,7 @@ impl Client {
 }
 
 // Older clients replace the entire positional Settings record on save.
-const PREFERENCE: &str = "automatic-updates";
+pub(super) const PREFERENCE: &str = "automatic-updates";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub(super) struct Checker {
@@ -80,10 +80,7 @@ impl Checker {
             state: Updates {
                 automatic,
                 can_install: install::enabled(source),
-                install_failed: crate::upgrade::failure(home)
-                    .ok()
-                    .flatten()
-                    .map(|f| f.version),
+                install_failed: crate::upgrade::failure(home).ok().flatten(),
                 status: if package.is_some() {
                     UpdateStatus::Ready
                 } else {
@@ -168,11 +165,13 @@ impl Checker {
     fn install_failed(&mut self) {
         self.installer = None;
         let version = self.state.ready.take().unwrap();
-        if self.state.install_failed.as_ref() != Some(&version) {
-            self.state.install_failed = Some(version.clone());
-            let home = self.dir.parent().unwrap();
-            let _ = crate::upgrade::record_failure(home, &version, "Could not start the update");
-        }
+        let reason = "Setup couldn’t finish the update.";
+        self.state.install_failed = Some(gsp_core::InstallFailure {
+            version: version.clone(),
+            reason: reason.into(),
+        });
+        let home = self.dir.parent().unwrap();
+        let _ = crate::upgrade::record_failure(home, &version, reason);
         if self.package.as_ref().unwrap().verified(&self.dir) {
             self.state.ready = Some(version);
         } else {

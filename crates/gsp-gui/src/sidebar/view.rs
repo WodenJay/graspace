@@ -163,7 +163,10 @@ impl Desktop {
     pub(super) fn ready_version(&self) -> Option<&str> {
         let state = self.updates.as_ref()?;
         state.ready.as_deref().filter(|version| {
-            state.install_failed.as_deref() != Some(*version)
+            state
+                .install_failed
+                .as_ref()
+                .is_none_or(|failed| failed.version != *version)
                 && state.status != gsp_core::UpdateStatus::Installing
         })
     }

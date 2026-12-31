@@ -124,6 +124,7 @@ fn main() -> io::Result<()> {
     }
     updates::run()?;
     upgrade::cleanup()?;
+    upgrade::inactive()?;
     upgrade::rollback("fail-start")?;
     upgrade::rollback("fail-core")?;
     failed_observation()?;
@@ -1082,7 +1083,7 @@ fn stub() -> io::Result<()> {
                         && std::fs::remove_file(old.with_file_name("fail-start")).is_ok() =>
                 {
                     // Model an incompatible migration before the new daemon is ready.
-                    for name in ["sessions", "settings"] {
+                    for name in ["sessions", "settings", "automatic-updates"] {
                         std::fs::write(old.with_file_name(name), b"future format")?;
                     }
                     json!(null)

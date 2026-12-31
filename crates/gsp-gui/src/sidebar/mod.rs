@@ -3,6 +3,7 @@ mod dropdown;
 mod menus;
 mod projects;
 mod settings;
+mod updates;
 mod view;
 pub use settings::set_theme;
 

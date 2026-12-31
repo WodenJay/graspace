@@ -22,10 +22,10 @@ UninstallDisplayIcon={#GuiPath}
 
 ; A running core and its ConPTY workers can still have the old images mapped.
 [Files]
-Source: "..\..\target\package\*"; Excludes: "gsp-daemon.exe,graspace-files.txt"; DestDir: "{app}\{#Version}"; Flags: recursesubdirs ignoreversion
-Source: "..\..\target\package\graspace-files.txt"; DestDir: "{app}\{#Version}"; Flags: ignoreversion; BeforeInstall: StageManifest
+Source: "{#Package}\*"; Excludes: "gsp-daemon.exe,graspace-files.txt"; DestDir: "{app}\{#Version}"; Flags: recursesubdirs ignoreversion
+Source: "{#Package}\graspace-files.txt"; DestDir: "{app}\{#Version}"; Flags: ignoreversion; BeforeInstall: StageManifest
 ; Finish the handoff after extraction but before Setup resolves shortcut and uninstall targets.
-Source: "..\..\target\package\gsp-daemon.exe"; DestDir: "{app}\{#Version}"; Flags: ignoreversion; AfterInstall: Upgrade
+Source: "{#Package}\gsp-daemon.exe"; DestDir: "{app}\{#Version}"; Flags: ignoreversion; AfterInstall: Upgrade
 
 [Tasks]
 Name: "startmenuicon"; Description: "Create a &Start menu shortcut"

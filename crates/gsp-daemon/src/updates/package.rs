@@ -8,6 +8,11 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+pub(super) fn newer_stable(candidate: &Version, current: &str) -> bool {
+    let current = Version::parse(current).expect("verified version");
+    candidate.pre.is_empty() && candidate.cmp_precedence(&current).is_gt()
+}
+
 pub(super) fn name(version: &str) -> String {
     #[cfg(windows)]
     let suffix = "windows-x64.exe";
@@ -60,8 +65,7 @@ impl Package {
         let Ok(version) = Version::parse(&self.version) else {
             return false;
         };
-        let current = Version::parse(VERSION).expect("Cargo package version");
-        if !version.pre.is_empty() || !version.cmp_precedence(&current).is_gt() {
+        if !newer_stable(&version, VERSION) {
             return false;
         }
         let Ok(mut file) = fs::File::open(self.path(dir)) else {

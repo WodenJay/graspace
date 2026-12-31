@@ -37,6 +37,8 @@ pub fn run() -> anyhow::Result<()> {
     } else {
         None
     };
+    #[cfg(target_os = "macos")]
+    let hidden = hidden || std::env::var_os("GSP_TEST_BUNDLE").is_some();
     let (client, rows, home) = shell::Shell::open()?;
     let settings = client.settings()?;
     let shells = client.shells()?;

@@ -94,7 +94,13 @@ pub struct Updates {
     // A verified package remains usable while a newer one downloads.
     pub ready: Option<String>,
     pub can_install: bool,
-    pub install_failed: Option<String>,
+    pub install_failed: Option<InstallFailure>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallFailure {
+    pub version: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

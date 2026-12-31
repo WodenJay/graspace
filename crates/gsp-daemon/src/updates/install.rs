@@ -1,4 +1,5 @@
 use super::{Source, installed, package::Package};
+use crate::upgrade::hidden;
 use std::{
     env, fs, io,
     path::Path,
@@ -27,17 +28,6 @@ pub(super) fn enabled(source: Source) -> bool {
                     })
         }
     }
-}
-
-fn hidden(path: &Path) -> Command {
-    let mut command = Command::new(path);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    command
 }
 
 // A separate process owns the staging directory and waits for Setup even after

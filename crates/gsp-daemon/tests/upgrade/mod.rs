@@ -136,6 +136,23 @@ fn wait_removed(path: &Path) -> io::Result<()> {
     )))
 }
 
+pub fn inactive() -> io::Result<()> {
+    let home = Home::new()?;
+    let home = home.path();
+    let failed = super::upgrade_command(home, &home.join("missing-core"))?.status()?;
+    assert!(!failed.success());
+    assert!(gsp_daemon::upgrade::failure(home)?.is_some());
+    assert!(
+        super::upgrade_command(home, &env::current_exe()?)?
+            .status()?
+            .success()
+    );
+    assert!(gsp_daemon::upgrade::failure(home)?.is_none());
+    assert!(fs::File::open(home.join("daemon.lock"))?.try_lock().is_ok());
+    assert!(!home.join("owner").exists());
+    Ok(())
+}
+
 pub fn rollback(fault: &str) -> io::Result<()> {
     let home = Home::new()?;
     let home = home.path();
@@ -145,6 +162,7 @@ pub fn rollback(fault: &str) -> io::Result<()> {
     let mut settings = client.settings()?;
     settings.notifications = false;
     client.set_settings(&settings)?;
+    client.set_automatic_updates(true)?;
     let session = client.create(home)?;
     client.organize(CreateProject("Work".into(), Some(session.id)))?;
     client.organize(Pin(session.id, true))?;
@@ -156,6 +174,7 @@ pub fn rollback(fault: &str) -> io::Result<()> {
     assert!(old.0.try_wait()?.is_some_and(|s| s.success()));
     let restored = connect(home)?;
     assert_eq!(restored.settings()?, settings);
+    assert!(restored.updates()?.automatic);
     assert_eq!(restored.sessions()?, [session]);
     let after = restored.sidebar()?;
     assert!(after.rows[0].live);
@@ -163,10 +182,7 @@ pub fn rollback(fault: &str) -> io::Result<()> {
     assert_eq!(after.rows[0].label, before.rows[0].label);
     let failure = gsp_daemon::upgrade::failure(home)?.unwrap();
     assert_eq!(failure.version, gsp_core::VERSION);
-    assert_eq!(
-        restored.updates()?.install_failed.as_deref(),
-        Some(gsp_core::VERSION)
-    );
+    assert_eq!(restored.updates()?.install_failed.as_ref(), Some(&failure));
     assert!(!failure.reason.is_empty());
     assert!(super::upgrade_command(home, &stub)?.status()?.success());
     assert!(gsp_daemon::upgrade::failure(home)?.is_none());
@@ -193,6 +209,36 @@ fn wait_for(mut ready: impl FnMut() -> io::Result<bool>) -> io::Result<()> {
     Ok(())
 }
 
+// Go through Launch Services: executing Contents/MacOS/gsp-gui directly
+// would not establish that the installed unsigned bundle can open.
+#[cfg(target_os = "macos")]
+fn open_bundle(home: &Path) -> io::Result<()> {
+    let link = Path::new(&env::var_os("HOME").unwrap()).join("Applications/Graspace.app");
+    fs::File::create(home.join("window.lock"))?;
+    assert!(
+        Command::new("/usr/bin/open")
+            .args(["-g", "-j", "-n", "--env", "GSP_TEST_BUNDLE=1", "--env"])
+            .arg(format!("GSP_DATA_DIR={}", home.display()))
+            .arg(link)
+            .status()?
+            .success()
+    );
+    wait_for_window(home, true)
+}
+
+#[cfg(target_os = "macos")]
+fn wait_for_window(home: &Path, open: bool) -> io::Result<()> {
+    let lease = fs::File::open(home.join("window.lock"))?;
+    wait_for(|| match lease.try_lock() {
+        Ok(()) => {
+            lease.unlock()?;
+            Ok(!open)
+        }
+        Err(fs::TryLockError::WouldBlock) => Ok(open),
+        Err(error) => Err(error.into()),
+    })
+}
+
 pub fn run(installer: &Path) -> io::Result<()> {
     if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
         || env::var("INSTALL_RUNNER").as_deref() != Ok("github-hosted")
@@ -207,17 +253,18 @@ pub fn run(installer: &Path) -> io::Result<()> {
     let home = Home::new()?;
     let depth = if cfg!(target_os = "macos") { 4 } else { 1 };
     let old_release = Path::new(&old).ancestors().nth(depth).unwrap();
-    let case = env::var("GSP_TEST_UPGRADE").unwrap_or_default();
+    let mode = env::var("GSP_TEST_UPGRADE").unwrap();
+    let same_pin = env::var("GSP_TEST_FIXTURE").unwrap() == "same";
     let mut setup = command(installer, home.path());
     #[cfg(windows)]
     setup.args(["/VERYSILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART"]);
-    if case == "dormant" {
+    if mode == "dormant" {
         assert!(setup.status()?.success());
         assert!(Path::new(&old).is_file());
         return cold_start(home.path(), Path::new(&expected), old_release);
     }
     let mut launch = command(Path::new(&old), home.path());
-    let server = if case.starts_with("app-") {
+    let server = if mode == "app" {
         let server = std::net::TcpListener::bind("127.0.0.1:0")?;
         server.set_nonblocking(true)?;
         launch
@@ -229,7 +276,6 @@ pub fn run(installer: &Path) -> io::Result<()> {
     } else {
         None
     };
-    let case = case.strip_prefix("app-").unwrap_or(&case);
     daemon = Daemon(launch.spawn()?);
     let client = connect(home.path())?;
     let mut settings = client.settings()?;
@@ -251,7 +297,7 @@ pub fn run(installer: &Path) -> io::Result<()> {
     // An interrupted cleanup left only the receipt. Its disappearance proves
     // the new daemon ran a sweep while the live command still needed the old core.
     let idle = old_release.with_added_extension("1");
-    if case == "same" {
+    if same_pin {
         fs::create_dir(&idle)?;
         fs::write(idle.join(".graspace-installed"), "Graspace 0.0.0-0.1\n")?;
     }
@@ -266,7 +312,7 @@ pub fn run(installer: &Path) -> io::Result<()> {
         assert!(client.updates()?.can_install);
         let version = download()?;
         assert!(client.install_update("99.0.0").is_err());
-        if case == "same" {
+        if same_pin {
             let file = home
                 .path()
                 .join("updates")
@@ -274,7 +320,7 @@ pub fn run(installer: &Path) -> io::Result<()> {
             fs::write(file, b"corrupt")?;
             client.install_update(&version)?;
             wait_for(|| Ok(client.updates()?.ready.is_none()))?;
-            assert_eq!(client.updates()?.install_failed.as_ref(), Some(&version));
+            assert_eq!(client.updates()?.install_failed.unwrap().version, version);
             assert_eq!(download()?, version);
         }
         assert!(daemon.0.try_wait()?.is_none());
@@ -323,13 +369,13 @@ pub fn run(installer: &Path) -> io::Result<()> {
         assert_eq!(core.identity()?.1, "0.1.22");
         let failure = gsp_daemon::upgrade::failure(home.path())?.unwrap();
         assert_eq!(failure.version, "0.0.0");
-        assert_eq!(next.updates()?.install_failed.as_deref(), Some("0.0.0"));
+        assert_eq!(next.updates()?.install_failed.as_ref(), Some(&failure));
         assert!(!failure.reason.is_empty());
     } else {
         assert!(next.updates()?.ready.is_none());
         assert!(next.updates()?.install_failed.is_none());
         let pid = core.pid()?;
-        if case == "same" {
+        if same_pin {
             wait_removed(&idle)?;
             assert_eq!(pid, original_pid);
             let old_bin = Path::new(&old).parent().unwrap();
@@ -350,7 +396,16 @@ pub fn run(installer: &Path) -> io::Result<()> {
     assert_eq!(after.projects, before.projects);
     assert!(after.rows[0].live);
     assert_eq!(after.rows[0].label, before.rows[0].label);
+    #[cfg(target_os = "macos")]
+    if mode == "app" {
+        open_bundle(home.path())?;
+    }
     next.quit_all()?;
+    #[cfg(target_os = "macos")]
+    if mode == "app" {
+        // Let the GUI observe shutdown before the cold start retakes daemon.lock.
+        wait_for_window(home.path(), false)?;
+    }
     if !rollback {
         // Quit replies just before the old daemon releases its startup lock.
         fs::File::open(home.path().join("daemon.lock"))?.lock_shared()?;

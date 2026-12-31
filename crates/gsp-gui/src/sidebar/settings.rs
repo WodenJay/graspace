@@ -4,12 +4,11 @@ use super::{
     view::{Colors, Keyboard, line},
 };
 use gpui_kit::{
-    component::{Disableable, Icon, WindowExt, button::Button, menu::PopupMenuItem},
+    component::{Icon, WindowExt, button::Button, menu::PopupMenuItem},
     prelude::FluentBuilder,
     *,
 };
-use gsp_core::{Scheme, Settings, Theme, UpdateStatus, Updates, VERSION};
-use std::time::Duration;
+use gsp_core::{Scheme, Settings, Theme};
 
 pub fn set_theme(theme: Theme, cx: &mut App) {
     component::Theme::change(
@@ -56,7 +55,7 @@ fn picker(id: &'static str, label: String) -> Button {
         .max_w(px(290.))
 }
 
-fn row(colors: Colors, label: impl IntoElement, control: impl IntoElement) -> Div {
+pub(super) fn row(colors: Colors, label: impl IntoElement, control: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -472,178 +471,6 @@ impl Desktop {
             .child(row(colors, "Color scheme", scheme))
             .child(row(colors, "Font", self.font_picker(cx)))
             .child(row(colors, "Font size", size))
-    }
-
-    pub(super) fn show_updates(&mut self, state: Option<Updates>, cx: &mut Context<Self>) {
-        self.updates = state;
-        let client = self.preferences.clone();
-        // Replacing the task after an action also discards any older snapshot in flight.
-        self.update_poll = Some(cx.spawn(async move |desktop, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(500))
-                    .await;
-                let client = client.clone();
-                let next = cx
-                    .background_executor()
-                    .spawn(async move { client.updates().ok() })
-                    .await;
-                if desktop
-                    .update(cx, |this, cx| {
-                        if this.updates != next {
-                            this.updates = next;
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }));
-        cx.notify();
-    }
-
-    fn updates(&self, cx: &Context<Self>) -> Div {
-        let colors = self.colors();
-        let release = |id: &'static str, label: &'static str, version: String| {
-            Button::new(id).label(label).on_click(move |_, _, cx| {
-                if std::env::var_os("GSP_SMOKE").is_none() {
-                    cx.open_url(&format!(
-                        "https://github.com/WodenJay/graspace/releases/tag/v{version}"
-                    ));
-                }
-            })
-        };
-        let status = self.updates.as_ref().map(|state| &state.status);
-        let state = self.updates.as_ref();
-        let version = state.and_then(|state| state.ready.as_deref());
-        let ready = version.map(|version| format!("Version {version} is ready"));
-        let can_install = state.is_some_and(|state| state.can_install);
-        let installing = matches!(status, Some(UpdateStatus::Installing));
-        let failed = state
-            .and_then(|state| state.install_failed.as_deref())
-            .filter(|failed| !installing && version.is_none_or(|ready| ready == *failed));
-        let (title, reason) = match status {
-            Some(UpdateStatus::Installing) => ("Installing update".into(), None),
-            Some(UpdateStatus::Unchecked) => ("Not checked yet".into(), None),
-            Some(UpdateStatus::Current) => ("Graspace is up to date".into(), None),
-            Some(UpdateStatus::Checking) => ("Checking for updates".into(), None),
-            Some(UpdateStatus::Ready) => (ready.clone().unwrap_or_default(), None),
-            Some(UpdateStatus::Downloading { version, percent }) => {
-                (format!("Downloading {version} · {percent}%"), None)
-            }
-            Some(UpdateStatus::DownloadFailed { version, reason }) => {
-                (format!("Couldn't download {version}"), Some(reason.clone()))
-            }
-            Some(UpdateStatus::Failed(reason)) => {
-                ("Couldn't check for updates".into(), Some(reason.clone()))
-            }
-            None => (
-                "Couldn't check for updates".into(),
-                Some("Couldn't reach Graspace.".into()),
-            ),
-        };
-        let detail = |text: String| {
-            div()
-                .text_size(px(12.5))
-                .text_color(rgb(colors.muted))
-                .child(text)
-        };
-        let message = div()
-            .when_some(failed, |el, version| {
-                el.child(format!("Couldn't install {version}"))
-                    .child(detail(format!("You're still on version {VERSION}")))
-            })
-            .when(
-                failed.is_none()
-                    || !matches!(
-                        status,
-                        Some(UpdateStatus::Ready | UpdateStatus::Unchecked | UpdateStatus::Current)
-                    ),
-                |el| el.child(title).children(reason.clone().map(detail)),
-            );
-        let retry_check = reason.is_some() || (failed.is_some() && version.is_none());
-        let check = Button::new("check-updates")
-            .label(if retry_check {
-                "Try again"
-            } else {
-                "Check for updates"
-            })
-            .loading(matches!(status, Some(UpdateStatus::Checking)))
-            .disabled(matches!(
-                status,
-                Some(UpdateStatus::Checking | UpdateStatus::Downloading { .. })
-            ))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.show_updates(this.preferences.check_for_updates().ok(), cx);
-            }));
-        let actions = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .when(
-                !installing && (version.is_none() || failed.is_none()),
-                |el| el.child(check),
-            )
-            .when_some(version, |el, version| {
-                if !can_install {
-                    return el.child(release(
-                        "download",
-                        if failed.is_some() {
-                            "Try again"
-                        } else {
-                            "Download"
-                        },
-                        version.to_owned(),
-                    ));
-                }
-                let version = version.to_owned();
-                el.child(
-                    Button::new("install-update")
-                        .label(if failed.is_some() {
-                            "Try again"
-                        } else {
-                            "Restart to Update"
-                        })
-                        .disabled(installing)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.show_updates(this.preferences.install_update(&version).ok(), cx);
-                        })),
-                )
-            });
-        let message = message.when(!installing && failed.is_none() && ready.is_some(), |el| {
-            el.when(!matches!(status, Some(UpdateStatus::Ready)), |el| {
-                el.children(ready.map(|label| div().mt_1().child(label)))
-            })
-            .when(can_install, |el| {
-                el.child(detail(
-                    "Your sessions keep running while Graspace restarts".into(),
-                ))
-            })
-        });
-        let automatic = component::switch::Switch::new("automatic-updates")
-            .accessibility_label("Automatic updates")
-            .color(rgb(colors.done))
-            .checked(self.updates.as_ref().is_some_and(|state| state.automatic))
-            .disabled(self.updates.is_none())
-            .on_click(cx.listener(|this, enabled: &bool, _, cx| {
-                let result = this.preferences.set_automatic_updates(*enabled);
-                this.save_error = result.is_err();
-                if let Ok(state) = result {
-                    this.show_updates(Some(state), cx);
-                }
-                cx.notify();
-            }));
-        div()
-            .child(row(colors, "Current version", VERSION))
-            .child(row(colors, message, actions))
-            .child(row(colors, "Automatic updates", automatic))
-            .child(row(
-                colors,
-                "What's new",
-                release("release-notes", "View", VERSION.into()),
-            ))
     }
 
     fn font_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

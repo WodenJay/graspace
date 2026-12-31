@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][ValidatePattern('^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$')][string]$Tag,
       [string]$Profile = 'release', [string]$Build = "target/$Profile/build", [string]$OutputDir)
 $ErrorActionPreference = 'Stop'
-$package = 'target/package'
+$package = "target/$Profile/package"
 if (Test-Path $package) { Remove-Item -Recurse -Force $package }
 $bin = $IsMacOS ? "$package/Graspace.app/Contents/MacOS" : $package
 $null = New-Item -ItemType Directory $bin -Force
@@ -36,7 +36,7 @@ if (!$OutputDir) { return }
 $PSNativeCommandUseErrorActionPreference = $true
 $destination = New-Item -ItemType Directory $OutputDir -Force
 if ($IsWindows) {
-    & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" "/DVersion=$($Tag.Substring(1))" "/O$($destination.FullName)" "$PSScriptRoot/Graspace.iss"
+    & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" "/DPackage=$base" "/DVersion=$($Tag.Substring(1))" "/O$($destination.FullName)" "$PSScriptRoot/Graspace.iss"
 } else {
     $platform = $IsMacOS ? 'macos-arm64' : 'linux-x64'
     $name = "Graspace-$Tag-$platform"

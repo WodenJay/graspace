@@ -64,8 +64,7 @@ pub(super) async fn check(
         .strip_prefix('v')
         .ok_or_else(|| failed("Invalid release version."))?;
     let version = Version::parse(tag).map_err(|_| failed("Invalid release version."))?;
-    let current = Version::parse(ready.unwrap_or(VERSION)).expect("verified version");
-    if !version.pre.is_empty() || !version.cmp_precedence(&current).is_gt() {
+    if !package::newer_stable(&version, ready.unwrap_or(VERSION)) {
         return Ok(None);
     }
     let name = package::name(tag);
@@ -134,7 +133,7 @@ async fn download(
         .as_deref()
         .and_then(|d| d.strip_prefix("sha256:"))
         .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or("GitHub didn’t provide a checksum.")?;
+        .ok_or("Couldn’t verify this download. Try again later.")?;
     let report = |percent| {
         progress.send_replace(UpdateStatus::Downloading {
             version: version.into(),
@@ -173,7 +172,7 @@ async fn download(
         return Err(INTERRUPTED);
     }
     if !digest.eq_ignore_ascii_case(&format!("{:x}", hash.finalize())) {
-        return Err("The download didn’t match its checksum.");
+        return Err("The download was damaged. Try again.");
     }
     file.as_file().sync_all().map_err(|_| SAVE)?;
     Ok(Download {
