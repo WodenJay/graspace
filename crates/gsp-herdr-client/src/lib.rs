@@ -10,6 +10,8 @@ use std::{
 };
 pub use viewer::{Output, Viewer};
 
+const VERSION: &str = include_str!("../version.txt").trim_ascii();
+
 pub struct Connection {
     stream: BufReader<Transport>,
     id: u64,
@@ -46,12 +48,35 @@ impl Connection {
         Ok(reply["result"].take())
     }
 
-    pub fn pid(&mut self) -> io::Result<u32> {
+    fn identity(&mut self) -> io::Result<(u32, String)> {
         let status = self.call("server.status", json!({}))?;
-        if status["version"] != "0.1.23" {
+        Ok((
+            serde_json::from_value(status["pid"].clone())?,
+            serde_json::from_value(status["version"].clone())?,
+        ))
+    }
+
+    /// Like `hc server restart`, hand off the environment and wait for the
+    /// old server to close. The caller starts the new binary in the same session.
+    pub fn restart_if_changed(&mut self, expected: u32) -> io::Result<bool> {
+        let (pid, version) = self.identity()?;
+        if pid != expected {
+            return Err(io::Error::other("foreign herdr-core"));
+        }
+        if version == VERSION {
+            return Ok(false);
+        }
+        self.call("server.restart", json!({}))?;
+        std::io::copy(&mut self.stream, &mut std::io::sink())?;
+        Ok(true)
+    }
+
+    pub fn pid(&mut self) -> io::Result<u32> {
+        let (pid, version) = self.identity()?;
+        if version != VERSION {
             return Err(io::Error::other("unexpected herdr-core version"));
         }
-        Ok(serde_json::from_value(status["pid"].clone())?)
+        Ok(pid)
     }
 
     pub fn stop(&mut self, expected: u32) -> io::Result<()> {

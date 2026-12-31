@@ -21,13 +21,22 @@ pub fn run() -> anyhow::Result<()> {
     } else {
         None
     };
-    let shell = shell::Shell::open()?;
+    let (shell, lease) = shell::Shell::open()?;
     let failure = Rc::new(RefCell::new(None));
     let result = failure.clone();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.spawn(async move |cx| {
+                while !lease.closing() {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(500))
+                        .await;
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
             if let Err(e) = render::fonts(cx) {
                 *failure.borrow_mut() = Some(e);
                 cx.quit();

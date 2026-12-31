@@ -21,7 +21,7 @@ pub struct Shell {
     socket: PathBuf,
 }
 impl Shell {
-    pub fn open() -> Result<Self> {
+    pub fn open() -> Result<(Self, gsp_daemon::upgrade::WindowLease)> {
         let home = env::var_os("GSP_DATA_DIR").map(PathBuf::from).unwrap_or(
             env::home_dir()
                 .context("missing home directory")?
@@ -71,10 +71,13 @@ impl Shell {
             Some(session) => session,
             None => client.create(&env::current_dir()?)?,
         };
-        Ok(Self {
-            session,
-            socket: client.socket,
-        })
+        Ok((
+            Self {
+                session,
+                socket: client.socket,
+            },
+            gsp_daemon::upgrade::WindowLease::acquire(&home)?,
+        ))
     }
     pub fn start(self, grid: Grid) -> (Sender<Input>, Latest) {
         let (tx, rx) = mpsc::channel();

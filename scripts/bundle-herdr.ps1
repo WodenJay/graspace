@@ -1,7 +1,7 @@
 #Requires -Version 7
 param([string]$Profile = 'debug')
 $ErrorActionPreference = 'Stop'
-$version = '0.1.23'
+$version = (Get-Content "$PSScriptRoot/../crates/gsp-herdr-client/version.txt" -Raw).Trim()
 $platform = if ($IsWindows) { 'windows' } elseif ($IsMacOS) { 'macos' } else { 'linux' }
 $arch = switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
     'X64' { 'x86_64' }

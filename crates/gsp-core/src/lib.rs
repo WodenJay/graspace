@@ -13,6 +13,8 @@ pub enum Request {
     Sessions,
     Create(PathBuf),
     QuitAll,
+    // A new installer talks to the previous daemon. Keep this wire index stable.
+    PrepareUpgrade,
 }
 
 #[derive(Serialize, Deserialize)]

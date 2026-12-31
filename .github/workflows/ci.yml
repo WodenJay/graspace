@@ -8,10 +8,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15, ubuntu-latest]
+        os: [windows-latest, macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libvulkan-dev patchelf
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -27,3 +31,48 @@ jobs:
           $suffix = $IsWindows ? '.exe' : ''
           $env:GSP_TEST_HERDR = (Resolve-Path "target/debug/herdr/herdr-core$suffix").Path
           cargo test --locked --workspace
+      - name: Build and check the release package
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = $env:GITHUB_REF_NAME
+          $target = (rustc -vV | Select-String '^host: (.+)$').Matches.Groups[1].Value
+          cargo build --locked --workspace --release
+          cargo metadata --locked --filter-platform $target --format-version 1 > target/deps.json
+          ./scripts/bundle-herdr.ps1 release
+          ./scripts/release/stage.ps1 $tag
+          if ($IsWindows) {
+            & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" "/DVersion=$($tag.Substring(1))" scripts/release/Graspace.iss
+          } else {
+            $platform = $IsMacOS ? 'macos-arm64' : 'linux-x64'
+            $name = "Graspace-$tag-$platform"
+            New-Item -ItemType Directory target/dist
+            Rename-Item target/package $name
+            tar -czf "target/dist/$name.tar.gz" -C target $name
+          }
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: package-${{ matrix.os }}
+          path: target/dist/*
+          if-no-files-found: error
+
+  release:
+    needs: workspace
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --notes 'Windows: run the installer. macOS and Linux: extract the archive and run ./install.sh inside it. Use the same steps to upgrade. Downloads are unsigned.'
