@@ -382,10 +382,25 @@ fn old_store() -> io::Result<()> {
         home.path().join("sessions"),
         b"GSP5\x01\x01\x02/w\x00\x00\x00\x00\x00\x00\x00\x00\x00",
     )?;
+    // The first new session reuses id 1 but must not inherit private scrollback.
+    let output = home.path().join("output");
+    std::fs::create_dir_all(output.join("1.shells"))?;
+    let mut copy = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut copy, b"private output")?;
+    let copy = copy.finish()?;
+    std::fs::write(output.join("1.gz"), &copy)?;
+    std::fs::write(output.join("1.shells/0"), copy)?;
     let _daemon = start(home.path(), &env::current_exe()?)?;
     let client = connect(home.path())?;
     assert!(client.sessions()?.is_empty());
     assert_eq!(client.sidebar()?.workspaces.len(), 1);
+    let new = client.create(client.add_workspace(home.path())?.id)?;
+    assert!(gsp_daemon::saved_output(home.path(), new.id).is_err());
+    assert!(
+        gsp_daemon::previous_shells(home.path(), new.id)
+            .next()
+            .is_none()
+    );
     client.quit_all()
 }
 

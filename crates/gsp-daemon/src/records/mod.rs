@@ -1,5 +1,6 @@
 //! What Graspace remembers about sessions between runs.
 mod format;
+pub(crate) use format::CURRENT;
 mod organization;
 pub(crate) use organization::directory_key;
 

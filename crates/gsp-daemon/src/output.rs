@@ -11,7 +11,10 @@ use std::{
 };
 
 fn path(home: &Path, id: u64) -> PathBuf {
-    home.join("output").join(format!("{id}.gz"))
+    // Incompatible stores restart id allocation. Keep their output separate,
+    // including during an upgrade that may still roll back.
+    home.join("output")
+        .join(format!("{}-{id}.gz", crate::records::CURRENT))
 }
 
 /// Read directly on the pane worker, outside the daemon's RPC and frame limits.
