@@ -31,6 +31,8 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub const BUNDLED_FONT: &str = "JetBrainsMono Nerd Font Mono";
+
     pub fn light_terminal(&self) -> bool {
         match self.scheme {
             Scheme::FollowTheme => self.theme == Theme::Light,
@@ -44,7 +46,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             shell: None,
-            font: "JetBrainsMono Nerd Font Mono".into(),
+            font: Self::BUNDLED_FONT.into(),
             font_size: 13,
             scheme: Scheme::FollowTheme,
             theme: Theme::Dark,

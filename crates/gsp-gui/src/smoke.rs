@@ -226,6 +226,73 @@ pub async fn drive(
             })??,
             "type" => handle.update(cx, |_, w, cx| w.input(value, cx))?,
             "key" => handle.update(cx, |_, w, cx| w.press(value, cx))?,
+            "save-font" => {
+                let home = PathBuf::from(std::env::var_os("GSP_DATA_DIR").unwrap());
+                let client = gsp_daemon::Client::connect(&home)?;
+                let mut settings = client.settings()?;
+                settings.font = value.into();
+                client.set_settings(&settings)?;
+            }
+            "check-fonts" => handle.update(cx, |_, window, cx| {
+                let names = crate::fonts::families(window, cx);
+                ensure!(names.iter().any(|s| s == "JetBrainsMono Nerd Font Mono"));
+                ensure!(!names.iter().any(|s| s == "Geist"));
+                if cx
+                    .text_system()
+                    .all_font_names()
+                    .iter()
+                    .any(|s| s == "Lucida Console")
+                {
+                    ensure!(names.iter().any(|s| s == "Lucida Console"));
+                }
+                anyhow::Ok(())
+            })??,
+            "expect-icon" => handle.update(cx, |_, w, cx| {
+                let pane = desktop.read(cx).pane.as_ref().unwrap().read(cx);
+                let run = TextRun {
+                    len: value.len(),
+                    font: font(pane.family.clone()),
+                    ..Default::default()
+                };
+                let line = crate::fonts::shape_cell(
+                    value.to_owned().into(),
+                    px(pane.metrics.font),
+                    run,
+                    w,
+                );
+                let bundled = cx
+                    .text_system()
+                    .resolve_font(&font("JetBrainsMono Nerd Font Mono"));
+                ensure!(line.runs.len() == 1 && line.runs[0].font_id == bundled);
+                ensure!(line.runs[0].glyphs.iter().any(|glyph| glyph.id.0 != 0));
+                anyhow::Ok(())
+            })??,
+            "choose-font" => handle.update(cx, |_, w, cx| {
+                let names = crate::fonts::families(w, cx);
+                let index = names
+                    .iter()
+                    .position(|s| s == value)
+                    .expect("font not listed");
+                for _ in 0..index {
+                    w.press("down", cx);
+                }
+                w.press("enter", cx);
+            })?,
+            "expect-font" => cx.update(|cx| {
+                let (size, family) = value.split_once(' ').unwrap();
+                let pane = desktop.read(cx).pane.as_ref().unwrap().read(cx);
+                ensure!(pane.family.as_ref() == family, "got {}", pane.family);
+                ensure!(pane.metrics.font == size.parse::<f32>()?);
+                let system = cx.text_system();
+                let id = system.resolve_font(&font(family.to_owned()));
+                let width = system.ch_advance(id, px(pane.metrics.font))?;
+                ensure!(
+                    pane.metrics.width == f32::from(width).round(),
+                    "cell {} vs {width:?}",
+                    pane.metrics.width
+                );
+                anyhow::Ok(())
+            })?,
             "measure-switches" => measure_switches(handle, &desktop, cx).await?,
             "mark" | "select-mark" | "unmarked" | "commit" | "blur" | "altgr" => {
                 handle.update(cx, |_, w, cx| {
