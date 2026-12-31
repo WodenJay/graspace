@@ -52,6 +52,16 @@ pub enum Launch {
     Returned,
 }
 
+impl Session {
+    /// The agent in control of the terminal. It hands control back to the
+    /// shell that started it when it exits.
+    pub fn running_agent(&self) -> Option<&Agent> {
+        self.agent
+            .as_ref()
+            .filter(|agent| agent.launch != Launch::Returned)
+    }
+}
+
 impl SessionRow {
     pub fn jump_to(&self) -> Option<u64> {
         self.session.agent.as_ref()?.duplicate.filter(|_| self.live)

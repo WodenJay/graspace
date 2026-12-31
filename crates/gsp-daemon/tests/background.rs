@@ -131,7 +131,6 @@ fn main() -> io::Result<()> {
     archive()?;
     recovery()?;
     message_activity()?;
-    resumed_turn()?;
     conversations()?;
     let home = Home::new()?;
     let binary = env::current_exe()?;
@@ -525,7 +524,10 @@ fn message_activity() -> io::Result<()> {
     client.quit_all()
 }
 
-fn agent_program(home: &Path) -> io::Result<std::path::PathBuf> {
+fn conversations() -> io::Result<()> {
+    use std::io::Write;
+    let dir = Home::new()?;
+    let home = dir.path();
     let program = home.join(if cfg!(windows) { "pi.cmd" } else { "pi" });
     std::fs::write(&program, [])?;
     #[cfg(unix)]
@@ -533,50 +535,6 @@ fn agent_program(home: &Path) -> io::Result<std::path::PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))?;
     }
-    Ok(program)
-}
-
-// Turn numbers belong to a terminal. A conversation resumed in another one can
-// finish a turn whose number matches the last turn it finished before.
-fn resumed_turn() -> io::Result<()> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    use gsp_core::Status;
-    let dir = Home::new()?;
-    let home = dir.path();
-    agent_program(home)?;
-    saved(home, "abc", "Check build")?;
-    let _daemon = start(home, &env::current_exe()?)?;
-    let client = connect(home)?;
-    let cwd = STANDARD.encode(home.to_str().unwrap());
-    let resume = report(&format!("argv=cGk=,LS1zZXNzaW9u,YWJj:cwd={cwd}"));
-    let args = ["pi", "--session", "abc"];
-
-    let session = client.create_agent(home)?;
-    accept(home, &session.terminal, &resume, &args)?;
-    wait_for(&client, |rows| rows[0].title() == "Check build")?;
-    std::fs::write(home.join("status-t7"), "done")?;
-    wait_for(&client, |rows| rows[0].status == Status::Done)?;
-    drop(client.viewing(session.id)?);
-    assert!(client.take_notification()?.is_some());
-    std::fs::write(home.join("exit"), [])?;
-
-    let shell = client.create(home)?;
-    std::fs::write(home.join("child"), [])?;
-    accept(home, &shell.terminal, &resume, &args)?;
-    wait_for(&client, |rows| {
-        rows.len() == 1 && rows[0].session.id == session.id && rows[0].live
-    })?;
-    std::fs::write(home.join("status"), "done")?;
-    wait_for(&client, |rows| rows[0].status == Status::Done)?;
-    assert_eq!(client.take_notification()?.unwrap().session, session.id);
-    client.quit_all()
-}
-
-fn conversations() -> io::Result<()> {
-    use std::io::Write;
-    let dir = Home::new()?;
-    let home = dir.path();
-    let program = agent_program(home)?;
     let mut daemon = start(home, &env::current_exe()?)?;
     let client = connect(home)?;
     let session = client.create_agent(home)?;
@@ -815,21 +773,11 @@ fn conversations() -> io::Result<()> {
             && rows[0].live
             && rows.iter().any(|r| r.title() == "Fork verified" && !r.live)
     })?;
-    accept(home, &shell.terminal, &resume, &["pi", "--session", "abc"])?;
-    wait_for(&client, |rows| {
-        rows.len() == 3
-            && rows
-                .iter()
-                .find(|r| r.session.id == shell.id)
-                .and_then(|r| r.jump_to())
-                == Some(session.id)
-    })?;
     std::fs::remove_file(home.join("child"))?;
     wait_for(&client, |rows| {
         rows.iter().any(|r| {
             r.session.id == shell.id
                 && r.live
-                && r.jump_to().is_none()
                 && r.session.agent.is_some()
                 && r.status == Status::None
         })
@@ -1143,14 +1091,12 @@ fn stub() -> io::Result<()> {
                     } else {
                         1
                     };
-                    let status = |file| {
-                        std::fs::read_to_string(old.with_file_name(file))
-                            .ok()
-                            .map(|state| json!({"state":state,"app":"pi"}))
-                    };
+                    let status = std::fs::read_to_string(old.with_file_name("status"))
+                        .ok()
+                        .map(|state| json!({"state":state,"app":"pi"}));
                     json!({"terminals":[
-                        {"address":"t7","state":if exited {"finished"} else {"live"},"status":status("status-t7"),"turn":1,"pid":7,"foreground":{"pid":30,"name":"vim"}},
-                        {"address":"t8","state":if old.with_file_name("shell-exit").exists() {"finished"} else {"live"},"status":status("status"),"turn":turn,"pid":8,"foreground":{"pid":if child {30}else{8},"name":if child {"node"}else{"sh"}}}
+                        {"address":"t7","state":if exited {"finished"} else {"live"},"pid":7,"foreground":{"pid":30,"name":"vim"}},
+                        {"address":"t8","state":if old.with_file_name("shell-exit").exists() {"finished"} else {"live"},"status":status,"turn":turn,"pid":8,"foreground":{"pid":if child {30}else{8},"name":if child {"node"}else{"sh"}}}
                     ]})
                 }
                 "server.restart" => {

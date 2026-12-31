@@ -1,0 +1,183 @@
+//! Keeps running terminals, their observers and the saved records in step.
+use crate::{
+    backend::Backend,
+    conversations::{Observers, View},
+    records::Store,
+};
+use gsp_core::{Launch, Notification, Organize, Session, SessionRow, Sidebar, Status};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+pub struct Sessions {
+    backend: Backend,
+    records: Store,
+    observers: Observers,
+}
+
+impl Sessions {
+    pub fn start(home: &Path) -> io::Result<Self> {
+        let mut records = Store::load(home)?;
+        let backend = Backend::start(home, || records.change(|r| r.forget_terminals()))?;
+        #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+        if std::env::var_os("GSP_SMOKE").is_some()
+            && records.rows().is_empty()
+            && home.join("session-list").is_file()
+        {
+            records.change(|r| r.add_ended_sessions(home))?;
+        }
+        Ok(Self {
+            backend,
+            records,
+            observers: Observers::default(),
+        })
+    }
+
+    /// Follows the terminals that kept running without this daemon.
+    pub fn resume(&mut self) -> io::Result<()> {
+        if self.records.rows().iter().all(|s| s.terminal.is_empty()) {
+            return Ok(());
+        }
+        let live = self.backend.live()?;
+        for session in self.records.rows() {
+            if live.contains_key(&session.terminal) {
+                self.observers.attach(&self.backend, &session.terminal)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn socket(&self) -> &Path {
+        self.backend.socket()
+    }
+
+    /// Most recently active first.
+    pub fn list(&self) -> Vec<Session> {
+        self.records.rows().iter().rev().cloned().collect()
+    }
+
+    pub fn sidebar(&self) -> io::Result<Sidebar> {
+        let mut live = self.backend.live()?;
+        let rows = self.records.rows().iter().rev().map(|session| {
+            let terminal = live.remove(&session.terminal);
+            SessionRow {
+                session: session.clone(),
+                live: terminal.is_some(),
+                updated: self.records.updated(session.id),
+                status: if terminal.is_some() {
+                    self.observers.status(session)
+                } else {
+                    Status::None
+                },
+                label: self.records.label(session.id),
+                command: terminal.and_then(|t| t.command),
+            }
+        });
+        Ok(self.records.sidebar(rows.collect()))
+    }
+
+    pub fn organize(&mut self, change: Organize) -> io::Result<()> {
+        self.records.try_change(|r| r.organize(change))
+    }
+
+    pub fn create(
+        &mut self,
+        workspace: PathBuf,
+        agent: bool,
+        shell: Option<&Path>,
+    ) -> io::Result<Session> {
+        let session = Session {
+            id: self.records.next_id(),
+            workspace,
+            terminal: String::new(),
+            agent: agent.then(Default::default),
+        };
+        self.launch(session, shell)
+    }
+
+    /// None asks the caller to confirm dropping the launch restrictions, which
+    /// can grant additional tools.
+    pub fn reopen(
+        &mut self,
+        id: u64,
+        confirmed: bool,
+        shell: Option<&Path>,
+    ) -> io::Result<Option<Session>> {
+        let mut session = self.records.get(id)?.clone();
+        if self.backend.live()?.contains_key(&session.terminal) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if let Some(agent) = &mut session.agent
+            && agent.restricted
+        {
+            if !confirmed {
+                return Ok(None);
+            }
+            agent.restricted = false;
+        }
+        // Keep the restored row available for retry even if its workspace is missing.
+        self.records.change(|r| r.unarchive(id))?;
+        self.launch(session, shell).map(Some)
+    }
+
+    fn launch(&mut self, mut session: Session, shell: Option<&Path>) -> io::Result<Session> {
+        session.terminal =
+            self.backend
+                .create(&session.workspace, session.agent.as_ref(), shell)?;
+        if let Some(agent) = &mut session.agent {
+            agent.launch = Launch::Direct;
+            agent.reporter = None;
+            agent.duplicate = None;
+        }
+        let recorded = self
+            .observers
+            .attach(&self.backend, &session.terminal)
+            .and_then(|()| self.records.change(|r| r.launched(session.clone())));
+        if let Err(error) = recorded {
+            // Nothing would ever show or stop a terminal without a row.
+            self.backend.stop_session(&session, true)?;
+            return Err(error);
+        }
+        Ok(session)
+    }
+
+    /// False asks the caller to confirm stopping ongoing work.
+    pub fn archive(&mut self, id: u64, confirmed: bool) -> io::Result<bool> {
+        if !self
+            .backend
+            .stop_session(self.records.get(id)?, confirmed)?
+        {
+            return Ok(false);
+        }
+        self.records.change(|r| r.archive(id))?;
+        Ok(true)
+    }
+
+    pub fn view(&mut self, id: u64) -> io::Result<View> {
+        self.records.get(id)?;
+        self.records.change(|r| r.mark_read(id))?;
+        self.observers.view(self.records.get(id)?)
+    }
+
+    /// Only shells need a submitted-line hint from the GUI. Agent menus,
+    /// commands and queued prompts can all consume Enter without sending.
+    pub fn line_submitted(&mut self, id: u64) -> io::Result<()> {
+        if self.records.get(id)?.running_agent().is_some() {
+            return Ok(());
+        }
+        self.records.change(|r| r.touch(id))
+    }
+
+    pub fn observe(&mut self) -> io::Result<Vec<Notification>> {
+        self.observers.drain(&self.backend, &mut self.records)
+    }
+
+    pub fn running(&self) -> io::Result<usize> {
+        self.backend.running(self.records.rows())
+    }
+
+    pub fn stop(&mut self) -> io::Result<()> {
+        self.backend.stop(self.records.rows())
+    }
+}

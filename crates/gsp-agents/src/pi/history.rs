@@ -106,9 +106,8 @@ impl Default for Messages {
 impl Messages {
     pub fn sent(&mut self, row: &gsp_core::Session) -> bool {
         let Some(id) = row
-            .agent
-            .as_ref()
-            .filter(|a| a.launch != gsp_core::Launch::Returned && a.duplicate.is_none())
+            .running_agent()
+            .filter(|a| a.duplicate.is_none())
             .and_then(|a| a.conversation.as_ref())
         else {
             if self.current.take().is_some() {

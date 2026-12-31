@@ -1,0 +1,214 @@
+//! Follows the agent conversations in running terminals.
+mod tracker;
+
+use crate::{
+    backend::{Backend, Live},
+    records::Store,
+};
+use gsp_agents::{Messages, Parser, Report};
+use gsp_core::{Notification, Session, Status};
+use gsp_herdr_client::{Accepted, Output, Viewer};
+use std::{
+    collections::HashMap,
+    io,
+    time::{Duration, Instant},
+};
+use tracker::Tracker;
+pub use tracker::View;
+
+struct Observer {
+    viewer: Viewer,
+    parser: Parser,
+    pending: Vec<(Instant, Report)>,
+    offset: u64,
+    messages: Messages,
+    tracker: Tracker,
+}
+
+#[derive(Default)]
+pub struct Observers {
+    terminals: HashMap<String, Observer>,
+    check_at: Option<Instant>,
+}
+
+impl Observers {
+    pub fn view(&mut self, session: &Session) -> io::Result<View> {
+        let observer = self
+            .terminals
+            .get_mut(&session.terminal)
+            .ok_or(io::ErrorKind::NotFound)?;
+        Ok(observer.tracker.view())
+    }
+
+    pub fn status(&self, session: &Session) -> Status {
+        self.terminals
+            .get(&session.terminal)
+            .map_or(Status::None, |observer| observer.tracker.status())
+    }
+
+    pub fn attach(&mut self, backend: &Backend, terminal: &str) -> io::Result<()> {
+        let observer = Observer {
+            viewer: backend.observe(terminal)?,
+            parser: Parser::default(),
+            pending: Vec::new(),
+            offset: 0,
+            messages: Default::default(),
+            tracker: Default::default(),
+        };
+        self.terminals.insert(terminal.to_owned(), observer);
+        Ok(())
+    }
+
+    /// Runs on every daemon loop, so it only queries herdr-core, its registry
+    /// and the process table once a terminal has something to check.
+    pub fn drain(
+        &mut self,
+        backend: &Backend,
+        records: &mut Store,
+    ) -> io::Result<Vec<Notification>> {
+        let now = Instant::now();
+        let check = self.check_at.is_none_or(|at| at <= now);
+        if check {
+            self.check_at = Some(now + Duration::from_millis(500));
+        }
+        let mut accepted = None;
+        let mut closed = Vec::new();
+        let mut due = Vec::new();
+        for (terminal, observer) in &mut self.terminals {
+            let Some(row) = records.at(terminal) else {
+                closed.push(terminal.clone());
+                continue;
+            };
+            let (events, open) = observer.poll(row);
+            if !open {
+                closed.push(terminal.clone());
+            }
+            let reports = observer.confirm(row, events, check, now, |row, event| {
+                let registry = accepted.get_or_insert_with(|| backend.accepted());
+                verified_offset(registry, row, event)
+            });
+            if !reports.is_empty() || (check && row.agent.is_some()) || observer.tracker.due(now) {
+                due.push((terminal.clone(), reports));
+            }
+        }
+        let mut notifications = Vec::new();
+        if !due.is_empty() {
+            let live = backend.live()?;
+            for (terminal, reports) in &mut due {
+                reports.retain(|report| from_foreground(report, terminal, &live));
+            }
+            records.change(|records| {
+                for (terminal, reports) in due {
+                    let observer = self.terminals.get_mut(&terminal).unwrap();
+                    let messages = &mut observer.messages;
+                    notifications.extend(observer.tracker.check(
+                        records,
+                        &terminal,
+                        reports,
+                        &live,
+                        now,
+                        |row| messages.sent(row),
+                    ));
+                }
+            })?;
+        }
+        for terminal in closed {
+            self.terminals.remove(&terminal);
+        }
+        Ok(notifications)
+    }
+}
+
+impl Observer {
+    /// Also tells whether the terminal can still report more.
+    fn poll(&mut self, row: &Session) -> (Vec<Report>, bool) {
+        let mut reports = Vec::new();
+        for _ in 0..64 {
+            match self.viewer.poll() {
+                Ok(Some(Output::Bytes(data))) => {
+                    self.parser
+                        .feed(&data, &row.workspace, |report| reports.push(report))
+                }
+                Ok(None) => break,
+                _ => return (reports, false),
+            }
+        }
+        (reports, true)
+    }
+
+    /// Keeps the reports that herdr-core accepted. Its registry writer runs
+    /// asynchronously, so give a matching report a bounded retry without
+    /// blocking other terminals or the GUI.
+    fn confirm(
+        &mut self,
+        row: &Session,
+        events: Vec<Report>,
+        retry: bool,
+        now: Instant,
+        mut offset: impl FnMut(&Session, &Report) -> Option<u64>,
+    ) -> Vec<Report> {
+        let mut reports = Vec::new();
+        if events.is_empty() && !retry {
+            return reports;
+        }
+        let pending = std::mem::take(&mut self.pending);
+        let events = events.into_iter().map(|event| (now, event));
+        for (since, event) in pending.into_iter().chain(events) {
+            if matches!(event, Report::Title(_)) {
+                reports.push(event);
+            } else if let Some(offset) = offset(row, &event) {
+                if offset > self.offset {
+                    self.offset = offset;
+                    reports.push(event);
+                }
+            } else if now.duration_since(since) < Duration::from_secs(1) {
+                if self.pending.len() == 16 {
+                    self.pending.remove(0);
+                }
+                self.pending.push((since, event));
+            }
+        }
+        reports
+    }
+}
+
+fn from_foreground(report: &Report, terminal: &str, live: &Live) -> bool {
+    let (Report::Identity { pid, .. } | Report::Clear { pid, .. }) = report else {
+        return true;
+    };
+    live.get(terminal)
+        .and_then(|terminal| terminal.foreground_pid)
+        .is_some_and(|foreground| belongs_to(*pid, foreground))
+}
+
+fn verified_offset(registry: &Accepted, row: &Session, event: &Report) -> Option<u64> {
+    match event {
+        Report::Identity {
+            pid, time, argv, ..
+        } => registry.offset(&row.terminal, *pid, *time, Some((argv, &row.workspace))),
+        Report::Clear { pid, time } => registry.offset(&row.terminal, *pid, *time, None),
+        Report::Title(_) => None,
+    }
+}
+
+// A shell may report a launcher rather than its child. This checks the
+// process tree, not the authenticity of bytes written to the terminal.
+fn belongs_to(reporter: u32, foreground: u32) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    if reporter == foreground {
+        return true;
+    }
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
+    let mut current = Pid::from_u32(reporter);
+    for _ in 0..32 {
+        let Some(parent) = system.process(current).and_then(|p| p.parent()) else {
+            return false;
+        };
+        if parent.as_u32() == foreground {
+            return true;
+        }
+        current = parent;
+    }
+    false
+}

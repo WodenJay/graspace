@@ -1,24 +1,23 @@
-use gsp_herdr_client::Connection;
+use gsp_herdr_client::{Accepted, Connection, LiveTerminal, Viewer};
 use std::{
+    collections::HashMap,
     env, fs, io,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Duration,
 };
 
+pub type Live = HashMap<String, LiveTerminal>;
+
 pub struct Backend {
-    pub socket: PathBuf,
-    pub instance: String,
+    socket: PathBuf,
+    instance: String,
     pid: u32,
     child: Option<Child>,
 }
 
-fn busy(session: &gsp_core::Session, live: &gsp_herdr_client::LiveTerminal) -> bool {
-    if session
-        .agent
-        .as_ref()
-        .is_some_and(|a| a.launch != gsp_core::Launch::Returned)
-    {
+fn busy(session: &gsp_core::Session, live: &LiveTerminal) -> bool {
+    if session.running_agent().is_some() {
         live.status.as_deref().is_some_and(|state| {
             matches!(
                 gsp_agents::DEFAULT.status(state),
@@ -208,8 +207,25 @@ impl Backend {
         rpc.run(&program, workspace)
     }
 
+    /// Clients attach their panes directly to this server.
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    pub fn live(&self) -> io::Result<Live> {
+        Connection::connect(&self.socket)?.live_terminals()
+    }
+
+    pub fn observe(&self, terminal: &str) -> io::Result<Viewer> {
+        Connection::connect(&self.socket)?.observe(terminal)
+    }
+
+    pub fn accepted(&self) -> Accepted {
+        Accepted::read(&self.instance).unwrap_or_default()
+    }
+
     pub fn running(&self, sessions: &[gsp_core::Session]) -> io::Result<usize> {
-        let live = Connection::connect(&self.socket)?.live_terminals()?;
+        let live = self.live()?;
         Ok(sessions
             .iter()
             .filter(|s| live.get(&s.terminal).is_some_and(|t| busy(s, t)))
@@ -225,15 +241,11 @@ impl Backend {
         let Some(live) = rpc.live_terminals()?.remove(terminal) else {
             return Ok(true);
         };
-        let agent = session
-            .agent
-            .as_ref()
-            .is_some_and(|a| a.launch != gsp_core::Launch::Returned);
         if !confirmed && busy(session, &live) {
             return Ok(false);
         }
         // Never submit text to an unknown foreground program or a half-typed shell prompt.
-        let exit = if agent {
+        let exit = if session.running_agent().is_some() {
             "\x03\x03"
         } else if live.at_root == Some(true) {
             "\x03\x04" // Cancel pending input before requesting EOF.
@@ -260,12 +272,7 @@ impl Backend {
         let live = rpc.live_terminals()?;
         let agents: Vec<_> = sessions
             .iter()
-            .filter(|s| {
-                s.agent
-                    .as_ref()
-                    .is_some_and(|a| a.launch != gsp_core::Launch::Returned)
-                    && live.contains_key(&s.terminal)
-            })
+            .filter(|s| s.running_agent().is_some() && live.contains_key(&s.terminal))
             .map(|s| &s.terminal)
             .collect();
         for terminal in &agents {

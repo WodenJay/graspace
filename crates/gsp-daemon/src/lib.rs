@@ -1,15 +1,18 @@
 mod backend;
 mod cleanup;
 mod conversations;
+mod records;
+mod sessions;
 mod settings;
 mod updates;
 pub use updates::install_update;
 pub mod upgrade;
 use backend::Backend;
-use gsp_core::{Organization, Organize, Reply, Request, Response, Session, SessionRow, Sidebar};
-use gsp_herdr_client::Connection;
+use gsp_core::{Organize, Reply, Request, Response, Session, Sidebar};
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, Stream, prelude::*};
+use sessions::Sessions;
 use std::{
+    collections::VecDeque,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -202,76 +205,12 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
     let listener = ListenerOptions::new()
         .name(address.as_path().to_fs_name::<GenericFilePath>()?)
         .create_sync()?;
-    let records = home.join("sessions");
-    let mut organization = Organization::default();
-    let mut sessions: Vec<Session> = match fs::read(&records) {
-        Ok(mut bytes) if matches!(bytes.get(..4), Some(b"GSP2" | b"GSP3" | b"GSP4" | b"GSP5")) => {
-            if bytes.starts_with(b"GSP2") {
-                // GSP2 had neither the archive set nor activity timestamps.
-                bytes.extend([0, 0]);
-            }
-            if matches!(&bytes[..4], b"GSP2" | b"GSP3") {
-                bytes.push(0); // No remembered selection.
-            }
-            if !bytes.starts_with(b"GSP5") {
-                bytes.push(0); // No acknowledged turns.
-            }
-            let (rows, labels) = postcard::from_bytes(&bytes[4..]).map_err(io::Error::other)?;
-            organization = labels;
-            rows
-        }
-        Ok(bytes) => match bytes.strip_prefix(b"GSP1") {
-            Some(data) => postcard::from_bytes(data).map_err(io::Error::other)?,
-            None => postcard::from_bytes::<Vec<(u64, PathBuf, String)>>(&bytes)
-                .map_err(io::Error::other)?
-                .into_iter()
-                .map(|(id, workspace, terminal)| Session {
-                    id,
-                    workspace,
-                    terminal,
-                    agent: None,
-                })
-                .collect(),
-        },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e),
-    };
-    let persist = |rows: &[Session], labels: &Organization| {
-        let bytes = postcard::to_stdvec(&(rows, labels)).map_err(io::Error::other)?;
-        save(&records, [b"GSP5".as_slice(), &bytes].concat())
-    };
     let mut settings = settings::load(home)?;
     let mut updates = updates::Checker::new(home);
-    let mut backend = Backend::start(home, || {
-        if sessions.iter().any(|s| !s.terminal.is_empty()) {
-            organization.completed.clear();
-            for session in &mut sessions {
-                session.terminal.clear();
-                if let Some(agent) = &mut session.agent {
-                    agent.reporter = None;
-                    agent.duplicate = None;
-                }
-            }
-            persist(&sessions, &organization)?;
-        }
-        Ok(())
-    })?;
-    #[cfg(all(debug_assertions, feature = "ui-smoke"))]
-    if std::env::var_os("GSP_SMOKE").is_some()
-        && sessions.is_empty()
-        && home.join("session-list").is_file()
-    {
-        // Missing terminal IDs model ended sessions; empty IDs would launch shells on selection.
-        sessions.extend((1..=500).map(|id| Session {
-            id,
-            workspace: home.join(format!("Session {id}")),
-            terminal: format!("ended-{id}"),
-            agent: None,
-        }));
-    }
+    let mut sessions = Sessions::start(home)?;
     save(
         &home.join("daemon.addr"),
-        postcard::to_stdvec(&(&address, &backend.socket)).map_err(io::Error::other)?,
+        postcard::to_stdvec(&(&address, sessions.socket())).map_err(io::Error::other)?,
     )?;
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -288,22 +227,15 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
     });
     ready();
     let mut activation = None;
-    let mut observers = conversations::Observers::default();
-    if sessions.iter().any(|s| !s.terminal.is_empty()) {
-        let live = Connection::connect(&backend.socket)?.live_terminals()?;
-        for session in &sessions {
-            if live.contains_key(&session.terminal) {
-                observers.attach(&backend.socket, &session.terminal)?;
-            }
-        }
-    }
+    let mut notifications = VecDeque::new();
+    sessions.resume()?;
 
     cleanup::start();
     loop {
         updates.tick();
-        observers.drain(&backend, &mut sessions, &mut organization, &persist)?;
+        notifications.extend(sessions.observe()?);
         if !settings.notifications {
-            observers.notifications.clear();
+            notifications.clear();
         }
         let (mut stream, request) = match rx.recv_timeout(std::time::Duration::from_millis(20)) {
             Ok(item) => item,
@@ -311,32 +243,13 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
         let mut viewing = None;
-        let record_launch = |backend: &Backend,
-                             observers: &mut conversations::Observers,
-                             session: &Session,
-                             next: &[Session],
-                             labels: &gsp_core::Organization| {
-            if let Err(error) = observers
-                .attach(&backend.socket, &session.terminal)
-                .and_then(|()| persist(next, labels))
-            {
-                backend.stop_session(session, true)?;
-                return Err(error);
-            }
-            Ok(Reply::Created(session.clone()))
-        };
         let result: io::Result<Reply> = (|| match request {
-            Request::Sessions => Ok(Reply::Sessions(sessions.iter().rev().cloned().collect())),
+            Request::Sessions => Ok(Reply::Sessions(sessions.list())),
             Request::Organize(change) => {
-                let mut next = organization.clone();
-                next.apply(change, &sessions).map_err(io::Error::other)?;
-                persist(&sessions, &next)?;
-                organization = next;
+                sessions.organize(change)?;
                 Ok(Reply::Updated)
             }
-            Request::TakeNotification => {
-                Ok(Reply::Notification(observers.notifications.pop_front()))
-            }
+            Request::TakeNotification => Ok(Reply::Notification(notifications.pop_front())),
             Request::Activate(target) => {
                 activation = Some(target);
                 Ok(Reply::Updated)
@@ -362,159 +275,44 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                 settings = next;
                 Ok(Reply::Updated)
             }
-            Request::Sidebar => {
-                let mut live = Connection::connect(&backend.socket)?.live_terminals()?;
-                let rows = sessions
-                    .iter()
-                    .rev()
-                    .map(|session| {
-                        let command = live.remove(&session.terminal);
-                        SessionRow {
-                            session: session.clone(),
-                            live: command.is_some(),
-                            updated: organization.updated(session.id),
-                            status: if command.is_some() {
-                                observers.status(session)
-                            } else {
-                                gsp_core::Status::None
-                            },
-                            label: organization.label(session.id),
-                            command: command.and_then(|t| t.command),
-                        }
-                    })
-                    .collect();
-                Ok(Reply::Sidebar(organization.sidebar(rows)))
-            }
-            Request::Archive { id, confirmed } => {
-                let mut next = sessions.clone();
-                let session = next
-                    .iter_mut()
-                    .find(|s| s.id == id)
-                    .ok_or(io::ErrorKind::NotFound)?;
-                if !backend.stop_session(session, confirmed)? {
-                    return Ok(Reply::ConfirmArchive);
-                }
-                session.terminal.clear();
-                let mut labels = organization.clone();
-                labels.set_archived(id, true);
-                persist(&next, &labels)?;
-                sessions = next;
-                organization = labels;
-                Ok(Reply::Updated)
-            }
+            Request::Sidebar => Ok(Reply::Sidebar(sessions.sidebar()?)),
+            Request::Archive { id, confirmed } => Ok(if sessions.archive(id, confirmed)? {
+                Reply::Updated
+            } else {
+                Reply::ConfirmArchive
+            }),
             Request::Reopen { id, confirmed } => {
-                let mut next = sessions.clone();
-                let session = next
-                    .iter_mut()
-                    .find(|s| s.id == id)
-                    .ok_or(io::ErrorKind::NotFound)?;
-                if Connection::connect(&backend.socket)?
-                    .live_terminals()?
-                    .contains_key(&session.terminal)
-                {
-                    return Err(io::ErrorKind::AlreadyExists.into());
-                }
-                // Dropping launch restrictions can grant additional tools.
-                if let Some(agent) = &mut session.agent
-                    && agent.restricted
-                {
-                    if !confirmed {
-                        return Ok(Reply::ConfirmDefaults);
-                    }
-                    agent.restricted = false;
-                }
-                // Keep the restored row available for retry even if its workspace is missing.
-                let mut labels = organization.clone();
-                if labels.set_archived(id, false) {
-                    persist(&sessions, &labels)?;
-                    organization = labels;
-                }
-                session.terminal = backend.create(
-                    &session.workspace,
-                    session.agent.as_ref(),
-                    settings.shell.as_deref(),
-                )?;
-                if let Some(agent) = &mut session.agent {
-                    agent.launch = gsp_core::Launch::Direct;
-                    agent.reporter = None;
-                    agent.duplicate = None;
-                }
-                let session = session.clone();
-                let mut labels = organization.clone();
-                labels.completed.remove(&id);
-                let reply = record_launch(&backend, &mut observers, &session, &next, &labels)?;
-                organization = labels;
-                sessions = next;
-                Ok(reply)
+                let session = sessions.reopen(id, confirmed, settings.shell.as_deref())?;
+                Ok(session.map_or(Reply::ConfirmDefaults, Reply::Created))
             }
             Request::Viewing(id) => {
-                let session = sessions
-                    .iter()
-                    .find(|s| s.id == id)
-                    .ok_or(io::ErrorKind::NotFound)?;
-                if let Some(done) = organization.completed.get(&id)
-                    && done.unread
-                {
-                    let mut labels = organization.clone();
-                    labels.completed.get_mut(&id).unwrap().unread = false;
-                    persist(&sessions, &labels)?;
-                    organization = labels;
-                }
-                viewing = Some(observers.viewing(session)?);
+                viewing = Some(sessions.view(id)?);
                 Ok(Reply::Updated)
             }
             Request::Activity(id) => {
-                let index = sessions
-                    .iter()
-                    .position(|s| s.id == id)
-                    .ok_or(io::ErrorKind::NotFound)?;
-                // Only shells need a submitted-line hint from the GUI. Agent menus,
-                // commands and queued prompts can all consume Enter without sending.
-                if sessions[index]
-                    .agent
-                    .as_ref()
-                    .is_some_and(|a| a.launch != gsp_core::Launch::Returned)
-                {
-                    return Ok(Reply::Updated);
-                }
-                let mut next = sessions.clone();
-                next[index..].rotate_left(1);
-                let mut labels = organization.clone();
-                labels.touch(id);
-                persist(&next, &labels)?;
-                sessions = next;
-                organization = labels;
+                sessions.line_submitted(id)?;
                 Ok(Reply::Updated)
             }
-            Request::Create(ref workspace) | Request::CreateAgent(ref workspace) => {
-                let agent = matches!(request, Request::CreateAgent(_)).then(Default::default);
-                let terminal =
-                    backend.create(workspace, agent.as_ref(), settings.shell.as_deref())?;
-                let session = Session {
-                    id: conversations::next_id(&sessions),
-                    workspace: workspace.clone(),
-                    terminal,
-                    agent,
-                };
-                let mut labels = organization.clone();
-                labels.touch(session.id);
-                let mut next = sessions.clone();
-                next.push(session.clone());
-                let reply = record_launch(&backend, &mut observers, &session, &next, &labels)?;
-                sessions = next;
-                organization = labels;
-                Ok(reply)
+            Request::Create(workspace) => {
+                let session = sessions.create(workspace, false, settings.shell.as_deref())?;
+                Ok(Reply::Created(session))
+            }
+            Request::CreateAgent(workspace) => {
+                let session = sessions.create(workspace, true, settings.shell.as_deref())?;
+                Ok(Reply::Created(session))
             }
             // Unlike Quit All, release only the daemon and its observers.
             Request::PrepareUpgrade => Ok(Reply::Stopped),
-            Request::RequestQuit | Request::QuitAll => {
-                if matches!(request, Request::RequestQuit) {
-                    let n = backend.running(&sessions)?;
-                    if n > 0 {
-                        return Ok(Reply::ConfirmQuit(n));
-                    }
+            Request::RequestQuit => {
+                let running = sessions.running()?;
+                if running > 0 {
+                    return Ok(Reply::ConfirmQuit(running));
                 }
-                backend.stop(&sessions)?;
+                sessions.stop()?;
+                Ok(Reply::Stopped)
+            }
+            Request::QuitAll => {
+                sessions.stop()?;
                 Ok(Reply::Stopped)
             }
         })();
