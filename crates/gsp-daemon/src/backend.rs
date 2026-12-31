@@ -1,0 +1,140 @@
+use gsp_herdr_client::Connection;
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+
+pub struct Backend {
+    pub socket: PathBuf,
+    pid: u32,
+    child: Option<Child>,
+}
+
+impl Backend {
+    pub fn start(home: &Path) -> io::Result<Self> {
+        let owner = home.join("owner");
+        match fs::read(&owner) {
+            Ok(bytes) => {
+                let (socket, pid): (PathBuf, u32) =
+                    postcard::from_bytes(&bytes).map_err(io::Error::other)?;
+                match Connection::connect(&socket) {
+                    Ok(mut connection) => {
+                        if connection.pid()? != pid {
+                            return Err(io::Error::other("foreign herdr-core"));
+                        }
+                        return Ok(Self {
+                            socket,
+                            pid,
+                            child: None,
+                        });
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                        ) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        let name = tempfile::Builder::new()
+            .prefix("graspace-")
+            .rand_bytes(20)
+            .tempfile_in(home)?;
+        let session = name.path().file_name().unwrap();
+        #[cfg(windows)]
+        let socket = Path::new(r"\\.\pipe").join(session);
+        #[cfg(unix)]
+        let socket = home.join("hc.sock");
+        let binary = match env::var_os("GSP_HERDR") {
+            Some(file) => PathBuf::from(file),
+            None => env::current_exe()?
+                .with_file_name("herdr")
+                .join(format!("herdr-core{}", env::consts::EXE_SUFFIX)),
+        };
+        let mut command = Command::new(binary);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+        let mut child = command
+            .arg("serve")
+            .env("HC_SESSION", session)
+            .env("HC_SOCKET", &socket)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let pid = child.id();
+        let ready = (|| {
+            for _ in 0..300 {
+                if child.try_wait()?.is_some() {
+                    return Err(io::Error::other("herdr-core exited"));
+                }
+                if let Ok(mut rpc) = Connection::connect(&socket) {
+                    if rpc.pid()? != pid {
+                        return Err(io::Error::other("foreign herdr-core"));
+                    }
+                    return super::save(
+                        &owner,
+                        postcard::to_stdvec(&(&socket, pid)).map_err(io::Error::other)?,
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(io::ErrorKind::TimedOut.into())
+        })();
+        if let Err(e) = ready {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+        Ok(Self {
+            socket,
+            pid,
+            child: Some(child),
+        })
+    }
+
+    pub fn create(&self, workspace: &Path) -> io::Result<String> {
+        if !workspace.is_absolute() || !workspace.is_dir() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut rpc = Connection::connect(&self.socket)?;
+        if rpc.pid()? != self.pid {
+            return Err(io::Error::other("foreign herdr-core"));
+        }
+        rpc.run(&shell()?, workspace)
+    }
+
+    pub fn stop(&mut self) -> io::Result<()> {
+        Connection::connect(&self.socket)?.stop(self.pid)?;
+        if let Some(child) = &mut self.child {
+            child.wait()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn shell() -> io::Result<PathBuf> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    for name in ["pwsh.exe", "powershell.exe"] {
+        if let Some(program) = env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|p| p.is_absolute() && p.is_file())
+        {
+            return Ok(program);
+        }
+    }
+    Err(io::Error::other("PowerShell not found"))
+}
+#[cfg(unix)]
+fn shell() -> io::Result<PathBuf> {
+    Ok(env::var_os("SHELL")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_file())
+        .unwrap_or_else(|| PathBuf::from("/bin/sh")))
+}

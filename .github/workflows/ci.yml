@@ -1,0 +1,29 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  workspace:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+      - run: cargo fmt --all --check
+      - run: cargo build --locked --workspace
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - shell: pwsh
+        run: |
+          ./scripts/bundle-herdr.ps1
+          $suffix = $IsWindows ? '.exe' : ''
+          $env:GSP_TEST_HERDR = (Resolve-Path "target/debug/herdr/herdr-core$suffix").Path
+          cargo test --locked --workspace

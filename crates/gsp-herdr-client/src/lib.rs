@@ -1,0 +1,77 @@
+use serde_json::{Value, json};
+#[cfg(windows)]
+use std::fs::File as Transport;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as Transport;
+use std::{
+    io::{self, BufRead, BufReader, Write},
+    path::Path,
+};
+
+pub struct Connection {
+    stream: BufReader<Transport>,
+    id: u64,
+}
+
+impl Connection {
+    pub fn connect(socket: &Path) -> io::Result<Self> {
+        #[cfg(windows)]
+        let stream = Transport::options().read(true).write(true).open(socket)?;
+        #[cfg(unix)]
+        let stream = Transport::connect(socket)?;
+        Ok(Self {
+            stream: BufReader::new(stream),
+            id: 0,
+        })
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> io::Result<Value> {
+        self.id += 1;
+        writeln!(
+            self.stream.get_mut(),
+            "{}",
+            json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params})
+        )?;
+        let mut line = String::new();
+        self.stream.read_line(&mut line)?;
+        let mut reply: Value = serde_json::from_str(&line)?;
+        if reply["id"] != self.id || reply["jsonrpc"] != "2.0" {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if let Some(error) = reply.get("error") {
+            return Err(io::Error::other(error.to_string()));
+        }
+        Ok(reply["result"].take())
+    }
+
+    pub fn pid(&mut self) -> io::Result<u32> {
+        let status = self.call("server.status", json!({}))?;
+        if status["version"] != "0.1.23" {
+            return Err(io::Error::other("unexpected herdr-core version"));
+        }
+        Ok(serde_json::from_value(status["pid"].clone())?)
+    }
+
+    pub fn stop(&mut self, expected: u32) -> io::Result<()> {
+        if self.pid()? != expected {
+            return Err(io::Error::other("foreign herdr-core"));
+        }
+        self.call("server.stop", json!({}))?;
+        Ok(())
+    }
+
+    pub fn run(&mut self, shell: &Path, cwd: &Path) -> io::Result<String> {
+        let result = self.call("terminal.run", json!({"argv":[shell],"cwd":cwd}))?;
+        Ok(serde_json::from_value(result["address"].clone())?)
+    }
+
+    pub fn send(&mut self, terminal: &str, text: &str) -> io::Result<()> {
+        self.call("terminal.send", json!({"terminal":terminal,"text":text}))?;
+        Ok(())
+    }
+
+    pub fn read(&mut self, terminal: &str) -> io::Result<String> {
+        let result = self.call("terminal.read", json!({"terminal":terminal,"lines":100}))?;
+        Ok(serde_json::from_value(result["text"].clone())?)
+    }
+}

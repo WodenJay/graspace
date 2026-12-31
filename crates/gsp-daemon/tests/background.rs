@@ -1,0 +1,205 @@
+#![windows_subsystem = "windows"]
+
+use gsp_daemon::Client;
+use std::{
+    env, io,
+    path::Path,
+    process::{Child, Command},
+    time::Duration,
+};
+
+use gsp_herdr_client::Connection;
+
+struct Home(tempfile::TempDir);
+impl Home {
+    fn new() -> io::Result<Self> {
+        #[cfg(unix)]
+        let dir = tempfile::tempdir_in("/tmp")?;
+        #[cfg(windows)]
+        let dir = tempfile::tempdir()?;
+        Ok(Self(dir))
+    }
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+impl Drop for Home {
+    fn drop(&mut self) {
+        // A failed assertion may kill the daemon while its backend is still alive.
+        let _ = std::fs::remove_file(self.path().join("foreign"));
+        if let Ok(bytes) = std::fs::read(self.path().join("owner"))
+            && let Ok((socket, pid)) = postcard::from_bytes::<(std::path::PathBuf, u32)>(&bytes)
+            && let Ok(mut rpc) = Connection::connect(&socket)
+        {
+            let _ = rpc.stop(pid);
+        }
+    }
+}
+
+struct Daemon(Child);
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start(home: &Path, binary: &Path) -> io::Result<Daemon> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_gsp-daemon"));
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+    for key in [
+        "HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "USERPROFILE",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+    ] {
+        command.env(key, home);
+    }
+    Ok(Daemon(
+        command
+            .env("GSP_DATA_DIR", home)
+            .env("GSP_HERDR", binary)
+            .env("XDG_STATE_HOME", home)
+            .env("XDG_CONFIG_HOME", home)
+            .spawn()?,
+    ))
+}
+
+fn connect(home: &Path) -> io::Result<Client> {
+    for _ in 0..400 {
+        if let Ok(client) = Client::connect(home)
+            && client.sessions().is_ok()
+        {
+            return Ok(client);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Err(io::Error::other("daemon not ready"))
+}
+
+fn main() -> io::Result<()> {
+    if env::args().nth(1).as_deref() == Some("serve") {
+        return stub();
+    }
+    if let Some(file) = env::var_os("GSP_TEST_HERDR") {
+        real(Path::new(&file))?;
+    }
+    let home = Home::new()?;
+    let binary = env::current_exe()?;
+    let mut daemon = start(home.path(), &binary)?;
+    let client = connect(home.path())?;
+    assert!(client.sessions()?.is_empty());
+    let session = client.create(home.path())?;
+    assert_eq!(session.workspace, home.path());
+    assert_eq!(session.terminal, "t7");
+    let mut duplicate = start(home.path(), &binary)?;
+    assert!(duplicate.0.wait()?.success());
+    drop(daemon);
+    daemon = start(home.path(), &binary)?;
+    let next = connect(home.path())?;
+    let records = next.sessions()?;
+    let foreign = home.path().join("foreign");
+    std::fs::write(&foreign, [])?;
+    assert!(next.quit_all().is_err());
+    std::fs::remove_file(foreign)?;
+    next.quit_all()?;
+    assert!(daemon.0.wait()?.success());
+    assert_eq!(next.socket, client.socket);
+    assert_eq!(records, [session]);
+    Ok(())
+}
+
+fn real(binary: &Path) -> io::Result<()> {
+    eprintln!("Testing real herdr-core: {}", binary.display());
+    let home = Home::new()?;
+    let config = home.path().join("herdr-core");
+    std::fs::create_dir(&config)?;
+    std::fs::write(config.join("config.toml"), "socket = 'unrelated.sock'\n")?;
+    let mut daemon = start(home.path(), binary)?;
+    let client = connect(home.path())?;
+    let check = (|| -> io::Result<()> {
+        let session = client.create(home.path())?;
+        let mut rpc = Connection::connect(&client.socket)?;
+        let command = if cfg!(windows) {
+            "Write-Output (3100 + 27)\r"
+        } else {
+            "echo $((3100 + 27))\r"
+        };
+        rpc.send(&session.terminal, command)?;
+        for _ in 0..200 {
+            if rpc.read(&session.terminal)?.contains("3127") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(rpc);
+        drop(client);
+        daemon.0.kill()?;
+        daemon.0.wait()?;
+        daemon = start(home.path(), binary)?;
+        let next = connect(home.path())?;
+        let mut rpc = Connection::connect(&next.socket)?;
+        if next.sessions()? != [session.clone()] || !rpc.read(&session.terminal)?.contains("3127") {
+            return Err(io::Error::other("missing earlier output"));
+        }
+        rpc.send(&session.terminal, &command.replace("3100", "4100"))?;
+        for _ in 0..200 {
+            if rpc.read(&session.terminal)?.contains("4127") {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(io::Error::other(
+            "shell did not respond after daemon restart",
+        ))
+    })();
+    Client::connect(home.path())?.quit_all()?;
+    assert!(daemon.0.wait()?.success());
+    check
+}
+
+fn stub() -> io::Result<()> {
+    use interprocess::local_socket::{GenericFilePath, ListenerOptions, prelude::*};
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Write};
+    assert!(env::var("HC_SESSION").unwrap().starts_with("graspace-"));
+    let socket = env::var("HC_SOCKET").unwrap();
+    let listener = ListenerOptions::new()
+        .name(socket.as_str().to_fs_name::<GenericFilePath>()?)
+        .create_sync()?;
+    for stream in listener.incoming() {
+        let stream = stream?;
+        for line in BufReader::new(&stream).lines() {
+            let request: Value = serde_json::from_str(&line?)?;
+            let result = match request["method"].as_str().unwrap() {
+                "server.status" => {
+                    let foreign = Path::new(&env::var_os("GSP_DATA_DIR").unwrap())
+                        .join("foreign")
+                        .exists();
+                    json!({"pid":if foreign {0}else{std::process::id()},"version":"0.1.23"})
+                }
+                "terminal.run" => {
+                    let params = &request["params"];
+                    assert!(params.get("keep").is_none());
+                    assert!(Path::new(params["argv"][0].as_str().unwrap()).is_absolute());
+                    assert_eq!(params["cwd"], env::var("GSP_DATA_DIR").unwrap());
+                    json!({"address":"t7"})
+                }
+                "server.stop" => json!({}),
+                other => panic!("unexpected {other}"),
+            };
+            writeln!(
+                &mut &stream,
+                "{}",
+                json!({"jsonrpc":"2.0","id":request["id"],"result":result})
+            )?;
+            if request["method"] == "server.stop" {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
