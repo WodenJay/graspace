@@ -25,6 +25,14 @@ impl AssetSource for Assets {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn linux_icon() -> image::RgbaImage {
+    let image = image::load_from_memory(include_bytes!("../../../icons/graspace.png"))
+        .expect("bundled application icon");
+    // Keep _NET_WM_ICON within the X11 property request limit.
+    image.thumbnail(128, 128).into_rgba8()
+}
+
 pub fn run() -> anyhow::Result<()> {
     let hidden = std::env::var_os("GSP_SMOKE").is_some();
     anyhow::ensure!(
@@ -61,6 +69,10 @@ pub fn run() -> anyhow::Result<()> {
             return;
         }
         let options = WindowOptions {
+            #[cfg(target_os = "linux")]
+            app_id: Some("dev.graspace".into()),
+            #[cfg(target_os = "linux")]
+            icon: Some(linux_icon().into()),
             show: !hidden,
             focus: !hidden,
             titlebar: Some(TitlebarOptions {

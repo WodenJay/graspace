@@ -16,11 +16,15 @@ impl Global for Clipboard {}
 pub fn initialize_size(window: &mut Window, cx: &mut App) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowPos,
+        GCLP_HICON, GetClassLongPtrW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+        SetWindowPos,
     };
     let RawWindowHandle::Win32(handle) = window.window_handle().unwrap().as_raw() else {
         unreachable!()
     };
+    // SAFETY: GPUI owns this live window and its registered class.
+    let icon = unsafe { GetClassLongPtrW(handle.hwnd.get() as _, GCLP_HICON) };
+    assert_ne!(icon, 0, "missing window/taskbar icon");
     let scale = window.scale_factor();
     // SAFETY: this window owns the HWND and we are on its GUI thread.
     let ok = unsafe {
