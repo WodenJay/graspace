@@ -32,12 +32,26 @@ pub struct Workspace {
 
 pub const PLAYGROUND: u64 = 0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Remove {
+    Session(u64),
+    Workspace(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Removal {
+    Confirm,
+    Undo,
+    Done,
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidebar {
     pub selected: Option<u64>,
     pub rows: Vec<SessionRow>,
     pub archived: Vec<SessionRow>,
     pub workspaces: Vec<Workspace>,
+    pub archived_workspaces: Vec<Workspace>,
     pub selected_workspace: Option<u64>,
 }
 
@@ -45,6 +59,7 @@ impl Sidebar {
     pub fn workspace(&self, id: u64) -> &Workspace {
         self.workspaces
             .iter()
+            .chain(&self.archived_workspaces)
             .find(|w| w.id == id)
             .expect("session belongs to a workspace")
     }

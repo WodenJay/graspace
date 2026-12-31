@@ -1,6 +1,6 @@
 use gsp_core::{Failure, Label, Organize, PLAYGROUND, Session, SessionRow, Sidebar, Workspace};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Completion {
@@ -10,9 +10,14 @@ pub struct Completion {
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Organization {
+    pub removed: BTreeSet<String>,
+    pub pending: Option<Session>,
+    last_workspace: u64,
+    pub last_session: u64,
     labels: BTreeMap<u64, Label>,
     workspaces: Vec<Workspace>,
     selected_workspace: Option<u64>,
+    archived_workspaces: std::collections::BTreeSet<u64>,
     archived: std::collections::BTreeSet<u64>,
     updated: BTreeMap<u64, u64>,
     selected: Option<u64>,
@@ -72,8 +77,9 @@ impl Organization {
             .into_iter()
             .find(|w| key(&w.directory).ok().as_ref() == Some(&target))
             .unwrap_or_else(|| {
+                self.last_workspace += 1;
                 let workspace = Workspace {
-                    id: self.workspaces.last().map_or(1, |w| w.id + 1),
+                    id: self.last_workspace,
                     name: directory
                         .file_name()
                         .unwrap_or(directory.as_os_str())
@@ -84,19 +90,45 @@ impl Organization {
                 self.workspaces.push(workspace.clone());
                 workspace
             });
+        self.archived_workspaces.remove(&workspace.id);
         self.select_workspace(workspace.id);
         Ok(workspace)
     }
 
-    /// Ids are reused, so a discarded row must not leave anything behind.
+    pub fn remove(&mut self, session: &Session, undo: bool) {
+        if let Some(id) = session.agent.as_ref().and_then(|a| a.conversation.clone()) {
+            self.removed.insert(id);
+        }
+        if self.selected == Some(session.id) {
+            self.select_workspace(session.workspace_id);
+        }
+        if undo {
+            self.pending = Some(session.clone());
+        } else {
+            self.forget(session.id);
+        }
+    }
+
+    pub fn remove_workspace(&mut self, id: u64) {
+        self.workspaces.retain(|w| w.id != id);
+        self.archived_workspaces.remove(&id);
+        if self.selected_workspace == Some(id) {
+            self.select_workspace(PLAYGROUND);
+        }
+    }
+
     pub fn replace(&mut self, discarded: u64, by: u64) {
+        if self.selected == Some(discarded) {
+            self.selected = Some(by);
+        }
+        self.forget(discarded);
+    }
+
+    pub fn forget(&mut self, discarded: u64) {
         self.labels.remove(&discarded);
         self.updated.remove(&discarded);
         self.archived.remove(&discarded);
         self.completed.remove(&discarded);
-        if self.selected == Some(discarded) {
-            self.selected = Some(by);
-        }
     }
 
     pub fn touch(&mut self, id: u64) {
@@ -117,12 +149,24 @@ impl Organization {
         self.labels.get(&id).cloned().unwrap_or_default()
     }
 
-    pub fn set_archived(&mut self, id: u64, archived: bool) {
+    pub fn archive_workspace(&mut self, id: u64) {
+        self.archived_workspaces.insert(id);
+        if self.selected_workspace == Some(id) {
+            self.select_workspace(PLAYGROUND);
+        }
+    }
+
+    pub fn set_archived(&mut self, session: &Session, archived: bool) {
+        let id = session.id;
+        if archived && self.selected == Some(id) {
+            self.select_workspace(session.workspace_id);
+        }
         if archived {
             self.labels.entry(id).or_default().pinned = false;
             self.archived.insert(id);
         } else {
             self.archived.remove(&id);
+            self.archived_workspaces.remove(&session.workspace_id);
         }
     }
 
@@ -139,12 +183,17 @@ impl Organization {
                 r.session.workspace_id
             }
         });
+        let (workspaces, archived_workspaces) = self
+            .all()
+            .into_iter()
+            .partition(|w| !self.archived_workspaces.contains(&w.id));
         Sidebar {
             selected: self.selected,
             selected_workspace: self.selected_workspace,
             rows,
             archived,
-            workspaces: self.all(),
+            workspaces,
+            archived_workspaces,
         }
     }
 
@@ -166,7 +215,11 @@ impl Organization {
                 self.select_workspace(id);
             }
             Organize::Unarchive(id) => {
-                self.set_archived(session_id(id)?, false);
+                let session = sessions
+                    .iter()
+                    .find(|s| s.id == id)
+                    .ok_or("Unknown session")?;
+                self.set_archived(session, false);
             }
             Organize::Rename(id, text) => {
                 self.labels.entry(session_id(id)?).or_default().name = Some(name(&text)?)

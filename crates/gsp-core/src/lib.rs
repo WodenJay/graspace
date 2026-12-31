@@ -163,6 +163,10 @@ pub enum Request {
     CheckForUpdates,
     InstallUpdate(String),
     AddWorkspace(PathBuf),
+    ArchiveWorkspace { id: u64, confirmed: bool },
+    Remove { target: Remove, confirmed: bool },
+    UndoRemove(u64),
+    RemovedConversations,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -181,6 +185,8 @@ pub enum Reply {
     ConfirmQuit(usize),
     Updates(Updates),
     Workspace(Workspace),
+    Removal(Removal),
+    RemovedConversations(std::collections::BTreeSet<String>),
 }
 
 pub type Response = Result<Reply, Failure>;

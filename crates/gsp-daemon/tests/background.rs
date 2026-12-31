@@ -134,8 +134,11 @@ fn main() -> io::Result<()> {
     upgrade::rollback("fail-core")?;
     failed_observation()?;
     kept_output()?;
+    remove_workspace()?;
+    archive_workspace()?;
     archive()?;
     recovery()?;
+    remove_agent()?;
     message_activity()?;
     conversations()?;
     let home = Home::new()?;
@@ -456,6 +459,76 @@ fn kept_output() -> io::Result<()> {
     let client = connect(root)?;
     assert!(!client.sidebar()?.archived[0].live);
     assert_eq!(gsp_daemon::saved_output(root, shell.id)?, bytes);
+    client.remove(gsp_core::Remove::Session(shell.id), true)?;
+    assert!(gsp_daemon::saved_output(root, shell.id).is_err());
+    client.quit_all()
+}
+
+fn remove_workspace() -> io::Result<()> {
+    use gsp_core::{Removal, Remove::*};
+    let home = Home::new()?;
+    let _daemon = start(home.path(), &env::current_exe()?)?;
+    let client = connect(home.path())?;
+    let dir = home.path().join("missing-folder");
+    std::fs::create_dir(&dir)?;
+    let file = dir.join("notes");
+    std::fs::write(&file, "mine")?;
+    let ws = client.add_workspace(&dir)?;
+    let shell = client.create(ws.id)?;
+    assert_eq!(client.remove(Session(shell.id), false)?, Removal::Confirm);
+    assert!(client.sidebar()?.rows[0].live);
+    assert!(client.archive(shell.id, true)?);
+    assert_eq!(client.remove(Session(shell.id), false)?, Removal::Confirm);
+    let other = client.create(ws.id)?;
+    client.organize(Select(other.id))?;
+    assert!(
+        client
+            .remove(Workspace(gsp_core::PLAYGROUND), true)
+            .is_err()
+    );
+    assert_eq!(client.remove(Workspace(ws.id), false)?, Removal::Confirm);
+    assert_eq!(client.sessions()?.len(), 2);
+    assert_eq!(client.remove(Workspace(ws.id), true)?, Removal::Done);
+    assert!(client.sessions()?.is_empty());
+    let sidebar = client.sidebar()?;
+    assert!(sidebar.archived.is_empty());
+    assert_eq!(sidebar.workspaces.len(), 1);
+    assert_eq!(sidebar.selected, None);
+    assert_eq!(sidebar.selected_workspace, Some(gsp_core::PLAYGROUND));
+    assert_eq!(std::fs::read_to_string(file)?, "mine");
+    assert_eq!(std::fs::read_dir(dir)?.count(), 1);
+    client.quit_all()
+}
+
+fn archive_workspace() -> io::Result<()> {
+    let home = Home::new()?;
+    let _daemon = start(home.path(), &env::current_exe()?)?;
+    let client = connect(home.path())?;
+    let ws = client.add_workspace(home.path())?;
+    let busy = client.create(ws.id)?;
+    client.organize(Select(busy.id))?;
+    assert!(
+        client
+            .archive_workspace(gsp_core::PLAYGROUND, true)
+            .is_err()
+    );
+    assert!(!client.archive_workspace(ws.id, false)?);
+    assert!(client.sidebar()?.rows[0].live);
+    assert!(client.archive_workspace(ws.id, true)?);
+    let sidebar = client.sidebar()?;
+    assert_eq!(sidebar.selected, None);
+    assert_eq!(sidebar.selected_workspace, Some(gsp_core::PLAYGROUND));
+    assert_eq!(sidebar.workspaces.len(), 1);
+    assert_eq!(sidebar.archived[0].session.id, busy.id);
+    assert_eq!(sidebar.workspace(ws.id), &ws);
+    client.organize(Unarchive(busy.id))?;
+    assert_eq!(client.sidebar()?.workspaces[0], ws);
+    client.organize(Select(busy.id))?;
+    assert!(client.archive(busy.id, false)?);
+    assert_eq!(client.sidebar()?.selected_workspace, Some(ws.id));
+    assert!(client.archive_workspace(ws.id, false)?);
+    assert_eq!(client.add_workspace(home.path())?, ws);
+    assert_eq!(client.sidebar()?.workspaces[0], ws);
     client.quit_all()
 }
 
@@ -576,6 +649,62 @@ fn recovery() -> io::Result<()> {
     let rows = client.sidebar()?.rows;
     assert!(!rows[0].live);
     assert!(rows[1].live);
+    client.quit_all()
+}
+
+fn remove_agent() -> io::Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use gsp_core::{Removal, Remove};
+    let dir = Home::new()?;
+    let home = dir.path();
+    saved(home, "abc", "Previous message")?;
+    let pi = history(home, "abc");
+    let bytes = std::fs::read(&pi)?;
+    let mut daemon = start(home, &env::current_exe()?)?;
+    let client = connect(home)?;
+    let ws = client.add_workspace(home)?;
+    let agent = client.create(ws.id)?;
+    let cwd = STANDARD.encode(home.to_str().unwrap());
+    let resume = report(&format!("argv=cGk=,LS1zZXNzaW9u,YWJj:cwd={cwd}"));
+    std::fs::write(home.join("child"), [])?;
+    accept(home, &agent.terminal, &resume, &["pi", "--session", "abc"])?;
+    wait_for(&client, |rows| rows[0].title() == "Previous message")?;
+    let target = Remove::Session(agent.id);
+    assert_eq!(client.remove(target, false)?, Removal::Confirm);
+    let (_, _, instance): (std::path::PathBuf, u32, String) =
+        postcard::from_bytes(&std::fs::read(home.join("owner"))?).unwrap();
+    let screens = home.join("herdr-core").join(instance).join("screens");
+    std::fs::create_dir_all(&screens)?;
+    std::fs::write(screens.join(format!("{}.snap", agent.terminal)), b"kept")?;
+    std::fs::write(home.join("exit"), [])?;
+    client.organize(Select(agent.id))?;
+    assert_eq!(client.remove(target, false)?, Removal::Undo);
+    assert!(client.sessions()?.is_empty());
+    assert_eq!(client.sidebar()?.selected_workspace, Some(ws.id));
+    assert!(client.removed_conversations()?.contains("abc"));
+    client.undo_remove(agent.id)?;
+    assert!(client.removed_conversations()?.is_empty());
+    assert_eq!(client.sidebar()?.rows[0].title(), "Previous message");
+    assert_eq!(gsp_daemon::saved_output(home, agent.id)?, b"kept");
+    assert_eq!(client.remove(target, false)?, Removal::Undo);
+    client.quit_all()?;
+    assert!(daemon.0.wait()?.success());
+    std::fs::remove_file(home.join("exit"))?;
+    let _restart = start(home, &env::current_exe()?)?;
+    let client = connect(home)?;
+    assert!(client.removed_conversations()?.contains("abc"));
+    assert!(gsp_daemon::saved_output(home, agent.id).is_err());
+    let shell = client.create(ws.id)?;
+    accept(home, &shell.terminal, &resume, &["pi", "--session", "abc"])?;
+    wait_for(&client, |rows| rows[0].title() == "Previous message")?;
+    assert!(client.removed_conversations()?.is_empty());
+    std::fs::write(home.join("exit"), [])?;
+    assert_eq!(
+        client.remove(Remove::Workspace(ws.id), true)?,
+        Removal::Done
+    );
+    assert!(client.removed_conversations()?.contains("abc"));
+    assert_eq!(std::fs::read(pi)?, bytes);
     client.quit_all()
 }
 

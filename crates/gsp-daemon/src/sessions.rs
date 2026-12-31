@@ -5,7 +5,7 @@ use crate::{
     output::Output,
     records::{Store, relaunch},
 };
-use gsp_core::{Notification, Organize, Session, SessionRow, Sidebar, Status};
+use gsp_core::{Notification, Organize, Removal, Remove, Session, SessionRow, Sidebar, Status};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -16,6 +16,7 @@ pub struct Sessions {
     output: Output,
     records: Store,
     observers: Observers,
+    undo_until: Option<std::time::Instant>,
 }
 
 impl Sessions {
@@ -43,6 +44,7 @@ impl Sessions {
             backend,
             records,
             observers: Observers::default(),
+            undo_until: None,
         })
     }
 
@@ -179,6 +181,79 @@ impl Sessions {
         Ok(true)
     }
 
+    fn workspace_rows(&self, id: u64) -> io::Result<Vec<Session>> {
+        if id == gsp_core::PLAYGROUND {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.records.workspace(id)?;
+        Ok(self
+            .records
+            .rows()
+            .iter()
+            .filter(|r| r.workspace_id == id)
+            .cloned()
+            .collect())
+    }
+
+    pub fn archive_workspace(&mut self, id: u64, confirmed: bool) -> io::Result<bool> {
+        let rows = self.workspace_rows(id)?;
+        let live = self.backend.live()?;
+        if !confirmed && rows.iter().any(|r| live.contains_key(&r.terminal)) {
+            return Ok(false);
+        }
+        for row in &rows {
+            if live.contains_key(&row.terminal) {
+                self.backend.stop_session(row, true)?;
+            }
+            self.output.keep(row);
+        }
+        self.records.change(|r| r.archive_workspace(id))?;
+        Ok(true)
+    }
+
+    pub fn remove(&mut self, target: Remove, confirmed: bool) -> io::Result<Removal> {
+        let rows = match target {
+            Remove::Workspace(id) => self.workspace_rows(id)?,
+            Remove::Session(id) => vec![self.records.get(id)?.clone()],
+        };
+        if let Remove::Session(_) = target
+            && rows[0].agent.is_some()
+            && !self.backend.live()?.contains_key(&rows[0].terminal)
+        {
+            self.output.keep(&rows[0]);
+            self.records.change(|r| r.remove(target, true))?;
+            self.undo_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(6));
+            return Ok(Removal::Undo);
+        }
+        if !confirmed {
+            return Ok(Removal::Confirm);
+        }
+        let live = self.backend.live()?;
+        for row in &rows {
+            if live.contains_key(&row.terminal) {
+                self.backend.stop_session(row, true)?;
+            }
+        }
+        self.records.change(|r| r.remove(target, false))?;
+        Ok(Removal::Done)
+    }
+
+    pub fn removed_conversations(&self) -> std::collections::BTreeSet<String> {
+        self.records.removed_conversations().clone()
+    }
+
+    pub fn undo_remove(&mut self, id: u64) -> io::Result<()> {
+        self.records.try_change(|r| r.undo_remove(id))?;
+        self.undo_until = None;
+        Ok(())
+    }
+
+    fn expire(&mut self) -> io::Result<()> {
+        self.records.change(|r| r.expire())?;
+        self.undo_until = None;
+        Ok(())
+    }
+
     pub fn view(&mut self, id: u64) -> io::Result<View> {
         self.records.get(id)?;
         self.records.change(|r| r.mark_read(id))?;
@@ -195,6 +270,12 @@ impl Sessions {
     }
 
     pub fn observe(&mut self) -> io::Result<Vec<Notification>> {
+        if self
+            .undo_until
+            .is_some_and(|end| std::time::Instant::now() >= end)
+        {
+            self.expire()?;
+        }
         self.output.tick(self.records.rows(), &self.backend);
         self.observers.drain(&self.backend, &mut self.records)
     }
@@ -204,6 +285,7 @@ impl Sessions {
     }
 
     pub fn stop(&mut self) -> io::Result<()> {
+        self.expire()?;
         self.backend.stop(self.records.rows())?;
         for row in self.records.rows() {
             self.output.keep(row);
