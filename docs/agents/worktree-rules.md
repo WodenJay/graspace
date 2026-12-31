@@ -20,6 +20,8 @@ If sccache reports `os error 206`, check `sccache --version`. Version 0.23.0 use
 
 Push every worktree's branch to GitHub under its own name. CI tests it on Linux and macOS. Fix any failure and push again until CI passes, then merge the branch.
 
+After merging, remove the worktree and delete its branch locally and on GitHub. On Windows, follow the cleanup below first.
+
 ## Windows cleanup
 
 Before removing a worktree, run `pwsh -File scripts/cargo-worktree.ps1 -Isolated clean` from its root. This also removes its intermediate files under `target/<8-digit hex ID>/` in the main checkout. Avoid running `cargo clean` in the main checkout while worktrees are building: it clears all of those directories.
