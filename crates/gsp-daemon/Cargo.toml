@@ -13,6 +13,7 @@ ui-smoke = []
 upgrade-fixture = []
 
 [dependencies]
+jiff = "0.2"
 gsp-agents = { path = "../gsp-agents" }
 gsp-core = { path = "../gsp-core" }
 gsp-herdr-client = { path = "../gsp-herdr-client" }

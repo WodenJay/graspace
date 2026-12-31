@@ -321,6 +321,7 @@ impl Render for Desktop {
         if !quick.should_render() || self.quick.is_some() {
             self.leaving_quick = None;
         }
+        self.update_picker(window, cx);
         let row = self.sidebar.current();
         let layer = layer
             .capture_key_down(cx.listener(Self::key))
@@ -385,7 +386,10 @@ impl Render for Desktop {
                         .when_some(self.pane.clone(), |el, pane| {
                             el.child(div().flex_1().min_h_0().child(pane))
                         })
-                        .when(row.is_none(), |el| {
+                        .when_some(self.first_open.as_ref(), |el, picker| {
+                            el.child(self.render_picker(picker, window, cx))
+                        })
+                        .when(row.is_none() && self.first_open.is_none(), |el| {
                             el.child(
                                 div()
                                     .flex_1()

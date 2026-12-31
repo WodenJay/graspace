@@ -73,6 +73,9 @@ impl Desktop {
         if let Some(page) = &self.page {
             return page.input.focus_handle(cx);
         }
+        if let Some(input) = self.picker_input() {
+            return input.focus_handle(cx);
+        }
         self.pane
             .as_ref()
             .map_or(&self.focus, |p| &p.read(cx).focus)

@@ -14,6 +14,8 @@ $failedTag = 'v0.0.0'
 $expected = (Get-Content "$PSScriptRoot/../../crates/gsp-herdr-client/version.txt" -Raw).Trim()
 $root = [IO.Directory]::CreateTempSubdirectory('graspace-').FullName
 $env:GSP_DATA_DIR = "$root/data"
+$env:PI_CODING_AGENT_DIR = "$root/pi"
+Remove-Item Env:PI_CODING_AGENT_SESSION_DIR -ErrorAction SilentlyContinue
 
 function Invoke-Setup($file, $options = '') {
     $p = Start-Process $file -ArgumentList "/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART $options" -NoNewWindow -PassThru -Wait

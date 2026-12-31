@@ -3,6 +3,7 @@ mod output;
 pub use output::{previous_shells, saved_output};
 mod cleanup;
 mod conversations;
+mod history;
 mod records;
 mod sessions;
 mod settings;
@@ -118,6 +119,12 @@ impl Client {
     pub fn create_agent(&self, workspace: u64) -> io::Result<Session> {
         match self.request(Request::CreateAgent(workspace))? {
             Reply::Created(row) => Ok(row),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn history_folders(&self) -> io::Result<Option<Vec<gsp_core::HistoryFolder>>> {
+        match self.request(Request::HistoryFolders)? {
+            Reply::HistoryFolders(folders) => Ok(folders),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
@@ -265,6 +272,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         fs::write(home.join("adopted-core"), [])?;
         return Err(io::Error::other("fixture failed after core handoff"));
     }
+    let history = history::History::start(home);
     let mut activation = None;
     let mut notifications = VecDeque::new();
     sessions.resume()?;
@@ -283,6 +291,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         };
         let mut viewing = None;
         let result: io::Result<Reply> = (|| match request {
+            Request::HistoryFolders => Ok(Reply::HistoryFolders(history.folders())),
             Request::Sessions => Ok(Reply::Sessions(sessions.list())),
             Request::Organize(change) => {
                 sessions.organize(change)?;

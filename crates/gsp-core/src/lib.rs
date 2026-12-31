@@ -163,6 +163,7 @@ pub enum Request {
     CheckForUpdates,
     InstallUpdate(String),
     AddWorkspace(PathBuf),
+    HistoryFolders,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -181,6 +182,7 @@ pub enum Reply {
     ConfirmQuit(usize),
     Updates(Updates),
     Workspace(Workspace),
+    HistoryFolders(Option<Vec<HistoryFolder>>),
 }
 
 pub type Response = Result<Reply, Failure>;

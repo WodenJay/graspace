@@ -34,6 +34,8 @@ fn command(file: &Path, home: &Path) -> Command {
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
     command
         .env("GSP_DATA_DIR", home)
+        .env("PI_CODING_AGENT_DIR", home.join("adapter"))
+        .env_remove("PI_CODING_AGENT_SESSION_DIR")
         .env_remove("GSP_HERDR")
         .env("XDG_STATE_HOME", home)
         .env("XDG_CONFIG_HOME", home);
@@ -223,6 +225,13 @@ fn open_bundle(home: &Path) -> io::Result<()> {
         Command::new("/usr/bin/open")
             .args(["-g", "-j", "-n", "--env", "GSP_TEST_BUNDLE=1", "--env"])
             .arg(format!("GSP_DATA_DIR={}", home.display()))
+            .arg("--env")
+            .arg(format!("PI_CODING_AGENT_DIR={}/adapter", home.display()))
+            .arg("--env")
+            .arg(format!(
+                "PI_CODING_AGENT_SESSION_DIR={}/adapter/sessions",
+                home.display()
+            ))
             .arg(link)
             .status()?
             .success()

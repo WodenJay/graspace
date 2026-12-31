@@ -62,6 +62,9 @@ pub(super) fn items(sidebar: &Sidebar) -> Vec<Item> {
         }
     }
     items.push(Item::Workspaces);
+    if sidebar.workspaces.len() == 1 {
+        items.push(Item::Empty("No workspaces yet"));
+    }
     for workspace in &sidebar.workspaces {
         let group = Group::Workspace(workspace.id);
         items.push(Item::Heading(group.clone()));
@@ -279,7 +282,7 @@ impl Desktop {
         }
     }
 
-    fn add_workspace(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn add_workspace(&mut self, cx: &mut Context<Self>) {
         self.error = None;
         #[cfg(all(debug_assertions, feature = "ui-smoke"))]
         if std::env::var_os("GSP_SMOKE").is_some() {

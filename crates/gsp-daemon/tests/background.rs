@@ -13,6 +13,7 @@ use gsp_herdr_client::Connection;
 
 mod common;
 mod endings;
+mod history;
 mod updates;
 mod upgrade;
 
@@ -125,6 +126,7 @@ fn main() -> io::Result<()> {
         real(Path::new(&file))?;
         endings::check(Path::new(&file))?;
     }
+    history::check()?;
     workspaces()?;
     old_store()?;
     updates::run()?;
