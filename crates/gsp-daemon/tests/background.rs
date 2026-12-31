@@ -102,7 +102,10 @@ fn main() -> io::Result<()> {
     assert!(duplicate.0.wait()?.success());
     drop(daemon);
     daemon = start(home.path(), &binary)?;
-    assert_eq!(connect(home.path())?.sessions()?, [session.clone()]);
+    assert_eq!(
+        connect(home.path())?.sessions()?,
+        std::slice::from_ref(&session)
+    );
     let old = home.path().join("old-core");
     std::fs::write(&old, [])?;
     let mut upgrade = Command::new(env!("CARGO_BIN_EXE_gsp-daemon"));
