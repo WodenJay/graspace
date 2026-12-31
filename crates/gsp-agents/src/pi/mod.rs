@@ -1,4 +1,5 @@
 mod history;
+pub use history::Messages;
 mod resume;
 use super::{Adapter, Report};
 use std::{env, io, path::PathBuf};
