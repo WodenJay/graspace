@@ -337,7 +337,9 @@ impl Desktop {
                                         this.pane = None;
                                         this.update_viewing(window);
                                         this.reveal_current();
-                                        this.focus.focus(window, cx);
+                                        if this.can_focus_content(window, cx) {
+                                            this.focus.focus(window, cx);
+                                        }
                                         cx.notify();
                                         return;
                                     }
@@ -429,12 +431,7 @@ impl Desktop {
                     self.remember_selection();
                 }
                 if close {
-                    if self.pane.take().is_some()
-                        && !browsing
-                        && self.menu.is_none()
-                        && self.quick.is_none()
-                        && self.settings_page.is_none()
-                    {
+                    if self.pane.take().is_some() && self.can_focus_content(window, cx) {
                         self.focus.focus(window, cx);
                     }
                     self.update_viewing(window);
@@ -495,12 +492,20 @@ impl Desktop {
             .detach();
             Some(pane)
         };
-        // A background refresh can replace the pane while Settings owns focus.
-        if self.settings_page.is_none() {
+        if self.can_focus_content(window, cx) {
             self.pane_focus(cx).focus(window, cx);
         }
         self.update_viewing(window);
         cx.notify();
+    }
+
+    fn can_focus_content(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.page.is_none()
+            && self.settings_page.is_none()
+            && self.quick.is_none()
+            && self.menu.is_none()
+            && self.rename.is_none()
+            && (window.focused(cx).is_none() || !window.has_active_dialog(cx))
     }
 
     fn update_viewing(&self, window: &Window) {

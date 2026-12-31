@@ -280,6 +280,7 @@ pub async fn drive(
         }
         window.render_frame(cx);
     })?;
+    let mut remembered = None;
     for step in steps {
         let (op, value) = step.split_once(' ').unwrap_or((&step, ""));
         match op {
@@ -365,6 +366,28 @@ pub async fn drive(
                 ensure!(
                     w.find(SharedString::from(value.to_owned())).disabled() == Some(true),
                     "expected disabled control: {value}"
+                );
+                Ok(())
+            })??,
+            "pane-focused" => handle.update(cx, |_, w, cx| {
+                let pane = desktop.read(cx).pane.as_ref().context("missing pane")?;
+                ensure!(
+                    pane.read(cx).focus.is_focused(w),
+                    "focus not restored to current pane"
+                );
+                Ok(())
+            })??,
+            "remember-focus" => {
+                remembered = Some(
+                    handle
+                        .update(cx, |_, w, cx| w.focused(cx))?
+                        .context("missing focus")?,
+                );
+            }
+            "same-focus" => handle.update(cx, |_, w, cx| {
+                ensure!(
+                    remembered.is_some() && w.focused(cx) == remembered,
+                    "focus changed during refresh"
                 );
                 Ok(())
             })??,
