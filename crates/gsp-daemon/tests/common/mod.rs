@@ -34,6 +34,8 @@ pub fn supervise() -> io::Result<()> {
     let root = tempfile::tempdir_in("/tmp")?;
     #[cfg(windows)]
     let root = tempfile::tempdir()?;
+    let log = root.path().join("upgrade.log");
+    std::fs::File::create(&log)?;
     let mut tests = hidden()?
         .arg("tests")
         .env("GSP_TEST_ROOT", root.path())
@@ -54,6 +56,11 @@ pub fn supervise() -> io::Result<()> {
     #[cfg(windows)]
     let _ = tests.kill();
     let status = tests.wait()?;
+    if !status.success()
+        && let Ok(bytes) = std::fs::read(log)
+    {
+        eprint!("{}", String::from_utf8_lossy(&bytes));
+    }
     // Job termination can finish asynchronously while files are still open.
     for _ in 0..100 {
         if std::fs::remove_dir_all(root.path()).is_ok() {

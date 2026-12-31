@@ -3,7 +3,7 @@ use gsp_core::InstallFailure;
 use std::{
     env,
     fs::{self, File},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -135,32 +135,56 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
+// A pipe could keep the installer waiting for a successful, long-lived daemon.
+fn startup_log() -> Option<File> {
+    let root = PathBuf::from(env::var_os("GSP_TEST_ROOT")?);
+    File::options()
+        .append(true)
+        .open(root.join("upgrade.log"))
+        .ok()
+}
+
+fn replacement(binary: &Path) -> Command {
+    let mut command = hidden(binary);
+    if let Some(log) = startup_log() {
+        command.stderr(log);
+    }
+    command
+}
+
+fn check_running(child: &mut Child, name: &str) -> io::Result<()> {
+    if let Some(status) = child.try_wait()? {
+        let message = format!("replacement {name} exited: {status}");
+        if let Some(mut log) = startup_log() {
+            let _ = writeln!(log, "{message}");
+        }
+        return Err(io::Error::other(message));
+    }
+    Ok(())
+}
+
 fn wait_for_daemon(home: &Path, daemon: &mut Child) -> io::Result<()> {
     // A stalled startup can accept a connection without answering it.
     let dir = home.to_owned();
     let probe =
         thread::spawn(move || wait(|| Ok(Client::connect(&dir).is_ok_and(|c| c.answers()))));
     wait(|| {
-        if daemon.try_wait()?.is_some() {
-            return Err(io::Error::other("replacement daemon exited"));
-        }
+        check_running(daemon, "daemon")?;
         Ok(probe.is_finished())
     })?;
     probe.join().unwrap()
 }
 
 fn start(home: &Path, binary: &Path, reopen: bool) -> io::Result<()> {
-    let mut daemon = hidden(binary).spawn()?;
+    let mut daemon = replacement(binary).spawn()?;
     let result = (|| {
         wait_for_daemon(home, &mut daemon)?;
         if reopen {
             let mut gui =
-                hidden(&binary.with_file_name(format!("gsp-gui{}", env::consts::EXE_SUFFIX)))
+                replacement(&binary.with_file_name(format!("gsp-gui{}", env::consts::EXE_SUFFIX)))
                     .spawn()?;
             let ready = wait(|| {
-                if gui.try_wait()?.is_some() {
-                    return Err(io::Error::other("replacement window exited"));
-                }
+                check_running(&mut gui, "window")?;
                 Ok(!available(&File::open(home.join("window.lock"))?)?)
             });
             if ready.is_err() {
@@ -191,7 +215,7 @@ fn validate(home: &Path, binary: &Path) -> io::Result<()> {
             fs::copy(source, dir.join(name))?;
         }
     }
-    let mut probe = hidden(binary)
+    let mut probe = replacement(binary)
         .env("GSP_DATA_DIR", dir)
         .env_remove("GSP_TEST_RELEASE_ADDR")
         .spawn()?;

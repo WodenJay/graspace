@@ -141,6 +141,10 @@ pub fn inactive() -> io::Result<()> {
     let home = home.path();
     let failed = super::upgrade_command(home, &home.join("missing-core"))?.status()?;
     assert!(!failed.success());
+    let root = env::var_os("GSP_TEST_ROOT").unwrap();
+    let log = fs::read_to_string(Path::new(&root).join("upgrade.log"))?;
+    assert!(log.contains("Error:"), "missing startup stderr: {log}");
+    assert!(log.contains("replacement daemon exited: "), "{log}");
     assert!(gsp_daemon::upgrade::failure(home)?.is_some());
     assert!(
         super::upgrade_command(home, &env::current_exe()?)?
