@@ -16,6 +16,15 @@ use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 const WIDTH: f32 = 269.;
 use gsp_core::NewButton as Kind;
 
+fn workspace_label(path: &std::path::Path) -> String {
+    // Smoke fixtures live under the user's temp directory. Keep it out of screenshots.
+    #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+    if std::env::var_os("GSP_SMOKE").is_some() {
+        return r"C:\Demo\Graspace".into();
+    }
+    path.display().to_string()
+}
+
 fn user_message(error: io::Error) -> String {
     let detail = error.to_string();
     eprintln!("Session update failed: {detail}");

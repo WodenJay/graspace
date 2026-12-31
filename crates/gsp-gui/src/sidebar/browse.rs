@@ -34,9 +34,9 @@ fn symbol(row: &SessionRow) -> &'static str {
 }
 
 fn subtitle(row: &SessionRow) -> String {
-    let path = row.session.workspace.display();
+    let path = super::workspace_label(&row.session.workspace);
     if row.updated == 0 {
-        return path.to_string();
+        return path;
     }
     let time = jiff::Timestamp::from_millisecond(row.updated as i64)
         .unwrap()

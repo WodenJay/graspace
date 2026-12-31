@@ -217,7 +217,7 @@ impl Desktop {
                                 let path = path.clone();
                                 let desktop = desktop.clone();
                                 menu = menu.item(
-                                    PopupMenuItem::new(path.display().to_string())
+                                    PopupMenuItem::new(super::workspace_label(&path))
                                         .checked(path == last)
                                         .on_click(move |_, _, cx| {
                                             let _ = desktop.update(cx, |this, cx| {
@@ -494,7 +494,7 @@ impl Render for Desktop {
                             .text_color(rgb(colors.muted))
                             .text_size(px(12.5))
                             .truncate()
-                            .child(row.session.workspace.display().to_string()),
+                            .child(super::workspace_label(&row.session.workspace)),
                     )
             });
         div()
