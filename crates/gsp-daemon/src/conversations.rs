@@ -13,6 +13,7 @@ type Live = HashMap<String, LiveTerminal>;
 struct Observer {
     viewer: Viewer,
     parser: Parser,
+    messages: gsp_agents::Messages,
     clear: Option<Instant>,
     child_seen: bool,
     status: Status,
@@ -49,6 +50,7 @@ impl Observers {
             Observer {
                 viewer,
                 parser: Parser::default(),
+                messages: Default::default(),
                 clear: None,
                 child_seen: false,
                 status: Status::None,
@@ -105,7 +107,7 @@ impl Observers {
                     .iter()
                     .position(|row| row.terminal == *terminal)
                     .unwrap();
-                let mut finished = false;
+                let mut activity = false;
                 if let Some(report) = report {
                     observer.apply(&mut next, index, report, live);
                 } else {
@@ -119,7 +121,8 @@ impl Observers {
                     };
                     let row = &next[index];
                     let previous = observer.status;
-                    finished = observer.update(row, terminal, organization);
+                    let finished = observer.update(row, terminal, organization);
+                    activity = observer.messages.sent(row) || finished;
                     if observer.viewed.strong_count() == 0
                         && (finished
                             || (observer.status == Status::Blocked && previous != Status::Blocked))
@@ -135,16 +138,16 @@ impl Observers {
                             status: observer.status,
                         });
                     }
-                    if finished {
+                    if activity {
                         next[index..].rotate_left(1);
                     }
                 }
-                if finished || next != *sessions {
+                if activity || next != *sessions {
                     if sessions.len() != next.len() {
                         organization.follow_conversation(sessions[index].id, &next);
                     }
                     if let Some(active) = next.iter().find(|row| row.terminal == *terminal) {
-                        if finished || active.id != sessions[index].id {
+                        if activity || active.id != sessions[index].id {
                             organization.touch(active.id);
                         }
                         organization.set_archived(active.id, false);

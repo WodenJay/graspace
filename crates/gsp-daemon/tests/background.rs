@@ -109,6 +109,7 @@ fn main() -> io::Result<()> {
     failed_observation()?;
     archive()?;
     recovery()?;
+    message_activity()?;
     conversations()?;
     let home = Home::new()?;
     let binary = env::current_exe()?;
@@ -285,20 +286,21 @@ fn report(payload: &str) -> String {
         "af".repeat(32)
     )
 }
-fn saved(home: &Path, id: &str, message: &str) -> io::Result<()> {
+fn history(home: &Path, id: &str) -> std::path::PathBuf {
     let cwd = home
         .to_str()
         .unwrap()
         .trim_start_matches(['/', '\\'])
         .replace(['/', '\\', ':'], "-");
     let dir = home.join("adapter/sessions").join(format!("--{cwd}--"));
-    std::fs::create_dir_all(&dir)?;
+    dir.join(format!("2026-12-30_{id}.jsonl"))
+}
+fn saved(home: &Path, id: &str, message: &str) -> io::Result<()> {
+    let path = history(home, id);
+    std::fs::create_dir_all(path.parent().unwrap())?;
     let header = serde_json::json!({"type":"session","id":id,"cwd":home});
     let first = serde_json::json!({"type":"message","message":{"role":"user","content":[{"type":"text","text":message}]}});
-    std::fs::write(
-        dir.join(format!("2026-12-30_{id}.jsonl")),
-        format!("{header}\n{first}\n"),
-    )
+    std::fs::write(path, format!("{header}\n{first}\n"))
 }
 fn failed_observation() -> io::Result<()> {
     let home = Home::new()?;
@@ -417,6 +419,53 @@ fn recovery() -> io::Result<()> {
     client.quit_all()
 }
 
+fn message_activity() -> io::Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Write;
+    let dir = Home::new()?;
+    let home = dir.path();
+    saved(home, "abc", "Previous message")?;
+    let _daemon = start(home, &env::current_exe()?)?;
+    let client = connect(home)?;
+    let other = client.create(home)?;
+    let agent = client.create(home)?;
+    std::fs::write(home.join("child"), [])?;
+    let cwd = STANDARD.encode(home.to_str().unwrap());
+    let resume = report(&format!("argv=cGk=,LS1zZXNzaW9u,YWJj:cwd={cwd}"));
+    emit(home, &agent.terminal, &resume)?;
+    wait_for(&client, |rows| rows[0].title() == "Previous message")?;
+    client.activity(other.id)?;
+    let before = client.sidebar()?;
+    client.activity(agent.id)?;
+    assert_eq!(client.sidebar()?, before, "an Enter key is not a message");
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .open(history(home, "abc"))?;
+    writeln!(
+        log,
+        r#"{{"type":"message","message":{{"role":"assistant"}}}}"#
+    )?;
+    write!(log, r#"{{"type":"message","message":{{"role":"user","#)?;
+    std::fs::write(home.join("status"), "working")?;
+    wait_for(&client, |rows| {
+        rows.iter().any(|r| r.status == gsp_core::Status::Working)
+    })?;
+    assert_eq!(client.sidebar()?.rows[0].session.id, other.id);
+    drop(client);
+    writeln!(log, r#""content":"sent"}}}}"#)?;
+    let client = connect(home)?;
+    wait_for(&client, |rows| rows[0].session.id == agent.id)?;
+    assert!(client.sidebar()?.rows[0].updated > before.rows[0].updated);
+    client.activity(other.id)?;
+    emit(home, &agent.terminal, &resume)?;
+    std::fs::write(home.join("status"), "blocked")?;
+    wait_for(&client, |rows| {
+        rows.iter().any(|r| r.status == gsp_core::Status::Blocked)
+    })?;
+    assert_eq!(client.sidebar()?.rows[0].session.id, other.id);
+    client.quit_all()
+}
+
 fn conversations() -> io::Result<()> {
     use std::io::Write;
     let dir = Home::new()?;
@@ -484,7 +533,38 @@ fn conversations() -> io::Result<()> {
     client.organize(gsp_core::Organize::RemoveProject("Review".into()))?;
     std::fs::remove_file(&status)?;
     wait_for(&client, |rows| rows[0].status == Status::None)?;
-    client.activity(session.id)?;
+    saved(home, "abc", "Check build")?;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let cwd = STANDARD.encode(home.to_str().unwrap());
+    let resume = report(&format!("argv=cGk=,LS1zZXNzaW9u,YWJj:cwd={cwd}"));
+    saved(home, "xyz", "Unrelated")?;
+    emit(
+        home,
+        &session.terminal,
+        &resume
+            .replace("pid=30:", "pid=4294967294:")
+            .replace("YWJj", "eHl6"),
+    )?;
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .open(history(home, "abc"))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    writeln!(
+        log,
+        r#"{{"type":"message","message":{{"role":"user","timestamp":{now}}}}}"#
+    )?;
+    emit(home, &session.terminal, &resume)?;
+    wait_for(&client, |rows| rows[0].title() == "Check build")?;
+    let send = |client: &Client| -> io::Result<()> {
+        writeln!(
+            &log,
+            r#"{{"type":"message","message":{{"role":"user","content":"Next"}}}}"#
+        )?;
+        wait_for(client, |rows| rows[0].session.id == session.id)
+    };
     let view = client.viewing(shell.id)?;
     let before = client.sidebar()?.rows[0].updated;
     assert_eq!(client.sidebar()?.rows[0].session.id, session.id);
@@ -495,7 +575,7 @@ fn conversations() -> io::Result<()> {
     assert!(client.sidebar()?.rows[0].updated > before);
     drop(view);
     assert!(client.take_notification()?.is_none());
-    client.activity(session.id)?;
+    send(&client)?;
     drop(client);
     std::fs::write(home.join("turn"), "2")?;
     let client = connect(home)?;
@@ -505,7 +585,7 @@ fn conversations() -> io::Result<()> {
     let alert = client.take_notification()?.unwrap();
     assert_eq!(alert.session, shell.id);
     assert_eq!(alert.status, Status::Done);
-    client.activity(session.id)?;
+    send(&client)?;
     let view = client.viewing(session.id)?;
     assert_eq!(client.sidebar()?.rows[1].status, Status::Done);
     drop(view);
@@ -528,21 +608,7 @@ fn conversations() -> io::Result<()> {
     settings.notifications = true;
     client.set_settings(&settings)?;
     assert!(client.take_notification()?.is_none());
-    client.activity(shell.id)?;
-    saved(home, "abc", "Check build")?;
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    let cwd = STANDARD.encode(home.to_str().unwrap());
-    let resume = report(&format!("argv=cGk=,LS1zZXNzaW9u,YWJj:cwd={cwd}"));
-    saved(home, "xyz", "Unrelated")?;
-    emit(
-        home,
-        &session.terminal,
-        &resume
-            .replace("pid=30:", "pid=4294967294:")
-            .replace("YWJj", "eHl6"),
-    )?;
-    emit(home, &session.terminal, &resume)?;
-    wait_for(&client, |rows| rows[1].title() == "Check build")?;
+    drop(log);
     emit(
         home,
         &session.terminal,
@@ -551,7 +617,7 @@ fn conversations() -> io::Result<()> {
             home.file_name().unwrap().to_string_lossy()
         ),
     )?;
-    wait_for(&client, |rows| rows[1].title() == "Release")?;
+    wait_for(&client, |rows| rows[0].title() == "Release")?;
     client.organize(CreateProject("Build".into(), Some(session.id)))?;
     client.organize(Rename(session.id, "Manual title".into()))?;
     emit(home, &session.terminal, &report("clear=1"))?;
@@ -565,7 +631,7 @@ fn conversations() -> io::Result<()> {
         rows.len() == 3
             && rows[0].title() == "New session"
             && rows[0].session.terminal == session.terminal
-            && !rows[2].live
+            && rows.iter().any(|r| r.session.id == session.id && !r.live)
     })?;
     saved(home, "def", "Fork")?;
     let fork = report(&format!("argv=cGk=,LS1zZXNzaW9u,ZGVm:cwd={cwd}"));

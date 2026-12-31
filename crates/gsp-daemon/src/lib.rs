@@ -436,6 +436,15 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                     .iter()
                     .position(|s| s.id == id)
                     .ok_or(io::ErrorKind::NotFound)?;
+                // Only shells need a submitted-line hint from the GUI. Agent menus,
+                // commands and queued prompts can all consume Enter without sending.
+                if sessions[index]
+                    .agent
+                    .as_ref()
+                    .is_some_and(|a| a.launch != gsp_core::Launch::Returned)
+                {
+                    return Ok(Reply::Updated);
+                }
                 let mut next = sessions.clone();
                 next[index..].rotate_left(1);
                 let mut labels = organization.clone();

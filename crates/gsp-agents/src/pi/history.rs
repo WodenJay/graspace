@@ -1,8 +1,9 @@
 use serde_json::Value;
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 fn directory(workspace: &Path) -> Option<PathBuf> {
@@ -22,7 +23,7 @@ fn directory(workspace: &Path) -> Option<PathBuf> {
 
 // Never open a path supplied by terminal output. Confirm the exact local id
 // before allowing a resume (the CLI also accepts ambiguous id prefixes).
-pub fn lookup(workspace: &Path, id: &str) -> Option<Option<String>> {
+fn open(workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
     let suffix = format!("_{id}.jsonl");
     let entries = fs::read_dir(directory(workspace)?).ok()?;
     for entry in entries.flatten() {
@@ -32,39 +33,143 @@ pub fn lookup(workspace: &Path, id: &str) -> Option<Option<String>> {
             continue;
         }
         let file = fs::File::open(entry.path()).ok()?;
-        let mut lines = BufReader::new(file.take(1024 * 1024)).lines();
-        let header: Value = serde_json::from_str(&lines.next()?.ok()?).ok()?;
+        let mut reader = BufReader::new(file);
+        let header = reader.by_ref().take(65536).lines().next()?.ok()?;
+        let header: Value = serde_json::from_str(&header).ok()?;
         if header["type"] != "session"
             || header["id"] != id
             || Path::new(header["cwd"].as_str()?) != workspace
         {
             continue;
         }
-        let mut name = None;
-        let mut first = None;
-        for line in lines.map_while(Result::ok) {
-            let Ok(entry) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if entry["type"] == "session_info" {
-                name = entry["name"].as_str().and_then(label);
-            }
-            let message = &entry["message"];
-            if first.is_none() && entry["type"] == "message" && message["role"] == "user" {
-                let content = &message["content"];
-                let text = content.as_str().or_else(|| {
-                    content
-                        .as_array()?
-                        .iter()
-                        .find(|part| part["type"] == "text")?["text"]
-                        .as_str()
-                });
-                first = text.and_then(label);
-            }
-        }
-        return Some(name.or(first));
+        return Some(reader);
     }
     None
+}
+
+pub fn lookup(workspace: &Path, id: &str) -> Option<Option<String>> {
+    let lines = open(workspace, id)?.take(1024 * 1024).lines();
+    let mut name = None;
+    let mut first = None;
+    for line in lines.map_while(Result::ok) {
+        let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if entry["type"] == "session_info" {
+            name = entry["name"].as_str().and_then(label);
+        }
+        let message = &entry["message"];
+        if first.is_none() && entry["type"] == "message" && message["role"] == "user" {
+            let content = &message["content"];
+            let text = content.as_str().or_else(|| {
+                content
+                    .as_array()?
+                    .iter()
+                    .find(|part| part["type"] == "text")?["text"]
+                    .as_str()
+            });
+            first = text.and_then(label);
+        }
+    }
+    Some(name.or(first))
+}
+
+// Skip content entirely, especially embedded screenshots and tool results.
+#[derive(serde::Deserialize)]
+struct Entry<'a> {
+    r#type: &'a str,
+    #[serde(borrow)]
+    message: Message<'a>,
+}
+#[derive(serde::Deserialize)]
+struct Message<'a> {
+    role: &'a str,
+    timestamp: Option<u64>,
+}
+
+// The first user message is persisted *before* the first identity report.
+// Later messages append to that same file, even while no GUI is attached.
+pub struct Messages {
+    since: SystemTime,
+    current: Option<(String, BufReader<fs::File>)>,
+}
+
+impl Default for Messages {
+    fn default() -> Self {
+        Self {
+            since: SystemTime::now(),
+            current: None,
+        }
+    }
+}
+
+impl Messages {
+    pub fn sent(&mut self, row: &gsp_core::Session) -> bool {
+        let Some(id) = row
+            .agent
+            .as_ref()
+            .filter(|a| a.launch != gsp_core::Launch::Returned && a.duplicate.is_none())
+            .and_then(|a| a.conversation.as_ref())
+        else {
+            if self.current.take().is_some() {
+                self.since = SystemTime::now();
+            }
+            return false;
+        };
+        let initial = self.current.as_ref().is_none_or(|(key, _)| key != id);
+        if initial {
+            let Some(mut reader) = open(&row.workspace, id) else {
+                return false;
+            };
+            // Don't replay the history of a reopened conversation.
+            if reader
+                .get_ref()
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|mtime| mtime < self.since)
+                && reader.seek(SeekFrom::End(0)).is_err()
+            {
+                return false;
+            }
+            self.current = Some((id.clone(), reader));
+        }
+        let since = self
+            .since
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        self.since = SystemTime::now();
+        let (_, reader) = self.current.as_mut().unwrap();
+        let mut sent = false;
+        let mut line = Vec::new();
+        while let Ok(n) = reader
+            .by_ref()
+            .take(32 * 1024 * 1024)
+            .read_until(b'\n', &mut line)
+        {
+            if n == 0 {
+                break;
+            }
+            if !line.ends_with(b"\n") {
+                if n == 32 * 1024 * 1024 {
+                    let _ = reader.skip_until(b'\n');
+                    break;
+                }
+                // The writer can still be completing this record.
+                let _ = reader.seek_relative(-(n as i64));
+                break;
+            }
+            if let Ok(record) = serde_json::from_slice::<Entry>(&line)
+                && record.r#type == "message"
+                && record.message.role == "user"
+                && (!initial || record.message.timestamp.is_some_and(|t| t as u128 >= since))
+            {
+                sent = true;
+            }
+            line.clear();
+        }
+        sent
+    }
 }
 fn label(text: &str) -> Option<String> {
     let text: String = text
