@@ -4,11 +4,12 @@ use super::{
     view::{Colors, Keyboard, line},
 };
 use gpui_kit::{
-    component::{Icon, WindowExt, button::Button, menu::PopupMenuItem},
+    component::{Disableable, Icon, WindowExt, button::Button, menu::PopupMenuItem},
     prelude::FluentBuilder,
     *,
 };
-use gsp_core::{Scheme, Settings, Theme, VERSION};
+use gsp_core::{Scheme, Settings, Theme, UpdateStatus, Updates, VERSION};
+use std::time::Duration;
 
 pub fn set_theme(theme: Theme, cx: &mut App) {
     component::Theme::change(
@@ -46,6 +47,8 @@ pub(super) struct Page {
     section: Section,
     back: FocusHandle,
     return_to_sidebar: bool,
+    updates: Option<Updates>,
+    poll: Option<Task<()>>,
 }
 
 fn picker(id: &'static str, label: String) -> Button {
@@ -150,6 +153,8 @@ impl Desktop {
             section: Section::General,
             back,
             return_to_sidebar: window.last_input_was_keyboard(),
+            updates: None,
+            poll: None,
         });
         self.update_viewing(window);
         cx.notify();
@@ -225,6 +230,10 @@ impl Desktop {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(page) = &mut this.settings_page {
                             page.section = section;
+                            page.poll = None;
+                            if section == Section::Updates {
+                                this.show_updates(this.preferences.updates().ok(), cx);
+                            }
                             cx.notify();
                         }
                     })),
@@ -233,7 +242,7 @@ impl Desktop {
         let (title, rows) = match page.section {
             Section::General => ("General", self.general(cx)),
             Section::Appearance => ("Appearance", self.appearance(cx)),
-            Section::Updates => ("Updates", self.updates()),
+            Section::Updates => ("Updates", self.updates(page, cx)),
         };
         let content = div()
             .id("settings-content")
@@ -460,20 +469,121 @@ impl Desktop {
             .child(row(colors, "Font size", size))
     }
 
-    fn updates(&self) -> Div {
+    fn show_updates(&mut self, state: Option<Updates>, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.settings_page else {
+            return;
+        };
+        page.updates = state;
+        let client = self.preferences.clone();
+        // Replacing the task after an action also discards any older snapshot in flight.
+        page.poll = Some(cx.spawn(async move |desktop, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let client = client.clone();
+                let next = cx
+                    .background_executor()
+                    .spawn(async move { client.updates().ok() })
+                    .await;
+                if desktop
+                    .update(cx, |this, cx| {
+                        if let Some(page) = &mut this.settings_page
+                            && page.updates != next
+                        {
+                            page.updates = next;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    fn updates(&self, page: &Page, cx: &Context<Self>) -> Div {
         let colors = self.colors();
-        let view = Button::new("release-notes")
-            .label("View")
-            .on_click(|_, _, cx| {
+        let release = |id: &'static str, label: &'static str, version: String| {
+            Button::new(id).label(label).on_click(move |_, _, cx| {
                 if std::env::var_os("GSP_SMOKE").is_none() {
                     cx.open_url(&format!(
-                        "https://github.com/WodenJay/graspace/releases/tag/v{VERSION}"
+                        "https://github.com/WodenJay/graspace/releases/tag/v{version}"
                     ));
                 }
-            });
+            })
+        };
+        let status = page.updates.as_ref().map(|state| &state.status);
+        let (title, reason) = match status {
+            Some(UpdateStatus::Unchecked) => ("Not checked yet".into(), None),
+            Some(UpdateStatus::Current) => ("Graspace is up to date".into(), None),
+            Some(UpdateStatus::Checking) => ("Checking for updates".into(), None),
+            Some(UpdateStatus::Available(version)) => {
+                (format!("Version {version} is available"), None)
+            }
+            Some(UpdateStatus::Failed(reason)) => {
+                ("Couldn't check for updates".into(), Some(reason.clone()))
+            }
+            None => (
+                "Couldn't check for updates".into(),
+                Some("Couldn't reach Graspace.".into()),
+            ),
+        };
+        let message = div().child(title).when_some(reason.clone(), |el, reason| {
+            el.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(colors.muted))
+                    .child(reason),
+            )
+        });
+        let check = Button::new("check-updates")
+            .label(if reason.is_some() {
+                "Try again"
+            } else {
+                "Check for updates"
+            })
+            .loading(matches!(status, Some(UpdateStatus::Checking)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_updates(this.preferences.check_for_updates().ok(), cx);
+            }));
+        let actions =
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(check)
+                .when_some(status, |el, status| {
+                    if let UpdateStatus::Available(version) = status {
+                        el.child(release("download", "Download", version.clone()))
+                    } else {
+                        el
+                    }
+                });
+        let automatic = component::switch::Switch::new("automatic-updates")
+            .accessibility_label("Automatic updates")
+            .color(rgb(colors.done))
+            .checked(page.updates.as_ref().is_some_and(|state| state.automatic))
+            .disabled(page.updates.is_none())
+            .on_click(cx.listener(|this, enabled: &bool, _, cx| {
+                let result = this.preferences.set_automatic_updates(*enabled);
+                this.save_error = result.is_err();
+                if let Ok(state) = result {
+                    this.show_updates(Some(state), cx);
+                }
+                cx.notify();
+            }));
         div()
             .child(row(colors, "Current version", VERSION))
-            .child(row(colors, "What's new", view))
+            .child(row(colors, message, actions))
+            .child(row(colors, "Automatic updates", automatic))
+            .child(row(
+                colors,
+                "What's new",
+                release("release-notes", "View", VERSION.into()),
+            ))
     }
 
     fn font_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

@@ -1,6 +1,7 @@
 mod backend;
 mod conversations;
 mod settings;
+mod updates;
 pub mod upgrade;
 use backend::Backend;
 use gsp_core::{Organization, Organize, Reply, Request, Response, Session, SessionRow, Sidebar};
@@ -238,6 +239,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         save(&records, [b"GSP5".as_slice(), &bytes].concat())
     };
     let mut settings = settings::load(home)?;
+    let mut updates = updates::Checker::new(home);
     let mut backend = Backend::start(home, || {
         if sessions.iter().any(|s| !s.terminal.is_empty()) {
             organization.completed.clear();
@@ -295,6 +297,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
     }
 
     loop {
+        updates.tick();
         observers.drain(&backend, &mut sessions, &mut organization, &persist)?;
         if !settings.notifications {
             observers.notifications.clear();
@@ -338,6 +341,15 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
             Request::TakeActivation => Ok(Reply::Activation(activation.take())),
             Request::Shells => Ok(Reply::Shells(settings::shells())),
             Request::Settings => Ok(Reply::Settings(settings.clone())),
+            Request::Updates => Ok(Reply::Updates(updates.state.clone())),
+            Request::CheckForUpdates => {
+                updates.check();
+                Ok(Reply::Updates(updates.state.clone()))
+            }
+            Request::SetAutomaticUpdates(enabled) => {
+                updates.set_automatic(home, enabled)?;
+                Ok(Reply::Updates(updates.state.clone()))
+            }
             Request::SetSettings(next) => {
                 settings::store(home, &next)?;
                 settings = next;

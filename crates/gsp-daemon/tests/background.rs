@@ -12,6 +12,7 @@ use std::{
 use gsp_herdr_client::Connection;
 
 mod common;
+mod updates;
 mod upgrade;
 
 struct Home(tempfile::TempDir);
@@ -74,6 +75,7 @@ fn daemon_command(home: &Path, binary: &Path) -> io::Result<Command> {
         command.env_remove("PI_CODING_AGENT_SESSION_DIR");
     }
     command
+        .env_remove("GSP_TEST_RELEASE_ADDR")
         .env("GSP_DATA_DIR", home)
         .env("GSP_HERDR", binary)
         .env("XDG_STATE_HOME", home)
@@ -120,6 +122,7 @@ fn main() -> io::Result<()> {
     if let Some(file) = env::var_os("GSP_TEST_HERDR") {
         real(Path::new(&file))?;
     }
+    updates::run()?;
     upgrade::rollback("fail-start")?;
     upgrade::rollback("fail-core")?;
     failed_observation()?;

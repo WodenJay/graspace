@@ -87,6 +87,21 @@ pub enum Activation {
     Quit,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Updates {
+    pub automatic: bool,
+    pub status: UpdateStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpdateStatus {
+    Unchecked,
+    Checking,
+    Current,
+    Available(String),
+    Failed(String),
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     Sessions,
@@ -108,6 +123,9 @@ pub enum Request {
     Activate(Activation),
     TakeActivation,
     RequestQuit,
+    Updates,
+    SetAutomaticUpdates(bool),
+    CheckForUpdates,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -124,6 +142,7 @@ pub enum Reply {
     Notification(Option<Notification>),
     Activation(Option<Activation>),
     ConfirmQuit(usize),
+    Updates(Updates),
 }
 
 pub type Response = Result<Reply, String>;
