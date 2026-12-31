@@ -154,6 +154,7 @@ mod tests {
             status: Default::default(),
         });
         Sidebar {
+            playground_folded: false,
             selected: None,
             rows: rows.collect(),
             archived: Vec::new(),

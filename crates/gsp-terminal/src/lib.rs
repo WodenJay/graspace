@@ -92,7 +92,15 @@ pub struct Screen {
     terminal: Terminal<'static>,
     renderer: Rc<RefCell<Renderer>>,
     dirty: bool,
+    viewport: Viewport,
 }
+#[derive(PartialEq)]
+enum Viewport {
+    Native,
+    FollowShell,
+    ReadingShell,
+}
+
 struct Hold(Rc<RefCell<Renderer>>);
 // A single write can end one synchronized frame and start another. Capture
 // at the hold boundary, before the parser consumes any of the next frame.
@@ -156,6 +164,7 @@ impl Screen {
             mouse: libghostty_vt::mouse::Encoder::new()?,
             renderer,
             dirty: true,
+            viewport: Viewport::Native,
         };
         screen.set_theme(gsp_core::Theme::Dark)?;
         Ok(screen)
@@ -180,6 +189,9 @@ impl Screen {
     pub fn begin_shell(&mut self) -> Result<()> {
         self.after_output(self.terminal.rows()? as usize)?;
         self.write(b"\x1b[H");
+        // Growing the PTY must not pull earlier shells into its addressable rows.
+        self.terminal.enable_resize_pull_scrollback(false)?;
+        self.viewport = Viewport::FollowShell;
         Ok(())
     }
 
@@ -219,9 +231,41 @@ impl Screen {
         self.dirty = true;
         Ok(())
     }
+    fn shell_bottom(&self) -> Result<usize> {
+        use libghostty_vt::point::{Coordinate, Point};
+        let history = self.terminal.scrollback_rows()?;
+        if history == 0 || self.terminal.is_mouse_tracking()? {
+            return Ok(history);
+        }
+        let cols = self.terminal.cols()?;
+        let mut top = history;
+        // A line editor may move the cursor above text it has already drawn.
+        // Only replace blank rows below it, and only while history remains.
+        for y in (self.terminal.cursor_y()? + 1..self.terminal.rows()?)
+            .rev()
+            .take(history)
+        {
+            for x in 0..cols {
+                let point = Point::Active(Coordinate { x, y: y.into() });
+                let ch = self.terminal.grid_ref(point)?.cell()?.codepoint()?;
+                if ch != '\0' && !ch.is_whitespace() {
+                    return Ok(top);
+                }
+            }
+            top -= 1;
+        }
+        Ok(top)
+    }
     pub fn scroll(&mut self, lines: isize) -> Result<()> {
         self.terminal
             .scroll_viewport(ScrollViewport::Delta(lines))?;
+        if self.viewport != Viewport::Native {
+            self.viewport = if self.terminal.scrollbar()?.offset >= self.shell_bottom()? as u64 {
+                Viewport::FollowShell
+            } else {
+                Viewport::ReadingShell
+            };
+        }
         self.dirty = true;
         Ok(())
     }
@@ -230,7 +274,10 @@ impl Screen {
             self.terminal.set_selection(None)?;
             self.dirty = true;
         }
-        if !self.terminal.viewport_active()? {
+        if self.viewport == Viewport::ReadingShell {
+            self.viewport = Viewport::FollowShell;
+            self.dirty = true;
+        } else if self.viewport == Viewport::Native && !self.terminal.viewport_active()? {
             self.terminal.scroll_viewport(ScrollViewport::Bottom)?;
             self.dirty = true;
         }
@@ -257,6 +304,12 @@ impl Screen {
         }
         if !self.dirty {
             return Ok(None);
+        }
+        if self.viewport == Viewport::FollowShell {
+            // Keep PTY coordinates intact: show history in place of unused rows
+            // below the prompt, even when the new shell homes its cursor.
+            self.terminal
+                .scroll_viewport(ScrollViewport::Row(self.shell_bottom()?))?;
         }
         self.dirty = false;
         renderer.capture(&self.terminal).map(Some)

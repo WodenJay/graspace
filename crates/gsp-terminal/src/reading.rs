@@ -1,4 +1,4 @@
-use super::{CellWide, MouseAction, MouseButton, MouseMods, Result, Screen};
+use super::{CellWide, MouseAction, MouseButton, MouseMods, Result, Screen, Viewport};
 use libghostty_vt::{
     fmt::{Format, Formatter},
     mouse,
@@ -102,6 +102,9 @@ impl Screen {
         };
         let Some(found) = found else { return Ok(None) };
         self.terminal.set_selection(Some(found.selection()?))?;
+        if self.viewport == Viewport::FollowShell {
+            self.viewport = Viewport::ReadingShell;
+        }
         Ok(Some((found.index()? + 1, search.total_matches()?)))
     }
 
