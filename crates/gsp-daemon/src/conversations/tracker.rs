@@ -401,7 +401,11 @@ mod tests {
         assert_eq!(f.ids(), [1]);
         let sidebar = f.records.sidebar(Vec::new());
         assert_eq!(sidebar.selected, Some(1), "selection follows the terminal");
-        assert_eq!(f.records.next_id(), 2);
+        assert_eq!(
+            f.records.next_id(),
+            3,
+            "a stale command must not target a new session"
+        );
         assert_eq!(f.records.label(2), Default::default());
         assert_eq!(f.records.updated(2), 0);
         assert!(!f.records.unread(2));

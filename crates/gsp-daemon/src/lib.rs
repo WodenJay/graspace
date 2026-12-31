@@ -158,11 +158,37 @@ impl Client {
     }
     /// False asks the caller to confirm stopping ongoing work.
     pub fn archive(&self, id: u64, confirmed: bool) -> io::Result<bool> {
-        match self.request(Request::Archive { id, confirmed })? {
+        self.archive_request(Request::Archive { id, confirmed })
+    }
+    pub fn archive_workspace(&self, id: u64, confirmed: bool) -> io::Result<bool> {
+        self.archive_request(Request::ArchiveWorkspace { id, confirmed })
+    }
+    fn archive_request(&self, request: Request) -> io::Result<bool> {
+        match self.request(request)? {
             Reply::Updated => Ok(true),
             Reply::ConfirmArchive => Ok(false),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
+    }
+    pub fn remove(
+        &self,
+        target: gsp_core::ListTarget,
+        confirmed: bool,
+    ) -> io::Result<gsp_core::Removal> {
+        match self.request(Request::Remove { target, confirmed })? {
+            Reply::Removal(result) => Ok(result),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn removed_conversations(&self) -> io::Result<std::collections::BTreeSet<String>> {
+        match self.request(Request::RemovedConversations)? {
+            Reply::RemovedConversations(ids) => Ok(ids),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn undo_remove(&self, id: u64) -> io::Result<()> {
+        self.request(Request::UndoRemove(id))?;
+        Ok(())
     }
     pub fn activate(&self, target: gsp_core::Activation) -> io::Result<()> {
         self.request(Request::Activate(target))?;
@@ -315,11 +341,28 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                 Ok(Reply::Updated)
             }
             Request::Sidebar => Ok(Reply::Sidebar(sessions.sidebar()?)),
+            Request::ArchiveWorkspace { id, confirmed } => {
+                Ok(if sessions.archive_workspace(id, confirmed)? {
+                    Reply::Updated
+                } else {
+                    Reply::ConfirmArchive
+                })
+            }
             Request::Archive { id, confirmed } => Ok(if sessions.archive(id, confirmed)? {
                 Reply::Updated
             } else {
                 Reply::ConfirmArchive
             }),
+            Request::RemovedConversations => Ok(Reply::RemovedConversations(
+                sessions.removed_conversations(),
+            )),
+            Request::UndoRemove(id) => {
+                sessions.undo_remove(id)?;
+                Ok(Reply::Updated)
+            }
+            Request::Remove { target, confirmed } => {
+                Ok(Reply::Removal(sessions.remove(target, confirmed)?))
+            }
             Request::Reopen { id, confirmed } => {
                 let session = sessions.reopen(id, confirmed, settings.shell.as_deref())?;
                 Ok(session.map_or(Reply::ConfirmDefaults, Reply::Created))

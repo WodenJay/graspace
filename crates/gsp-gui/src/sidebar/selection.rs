@@ -97,14 +97,6 @@ impl Selection {
             .or_else(|| {
                 let old = old?;
                 rows.iter().position(|r| r.session.id == old.session.id)
-            })
-            .or_else(|| {
-                old.filter(|_| !browsing)?;
-                rows.iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.live)
-                    .max_by_key(|(_, r)| r.updated)
-                    .map(|(i, _)| i)
             });
         let next = index.map(|i| &rows[i]);
         let both = old.zip(next);
@@ -158,6 +150,8 @@ mod tests {
             selected: None,
             rows: rows.collect(),
             archived: Vec::new(),
+            archived_workspaces: Vec::new(),
+            undo_remove: None,
             workspaces: Vec::new(),
             selected_workspace: None,
         }
@@ -204,11 +198,11 @@ mod tests {
     }
 
     #[test]
-    fn replaces_a_removed_session_with_the_latest_running_one() {
+    fn never_switches_to_another_terminal_after_removal() {
         let next = || list(&[(4, "D"), (2, "b"), (3, "c"), (5, "")]);
         let mut selection = Selection::new(list(&[(1, "a")]), None);
-        assert_eq!(selection.refresh(next(), None, false), Some(Change::Open));
-        assert_eq!(current(&selection), Some(3));
+        assert_eq!(selection.refresh(next(), None, false), Some(CLOSE));
+        assert_eq!(current(&selection), None);
 
         let mut browsing = Selection::new(list(&[(1, "a")]), None);
         assert_eq!(browsing.refresh(next(), None, true), Some(CLOSE));
