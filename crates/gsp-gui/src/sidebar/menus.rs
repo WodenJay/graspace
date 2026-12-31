@@ -38,7 +38,7 @@ pub(super) struct Menu {
     target: Target,
     position: Point<Pixels>,
     popup: Entity<PopupMenu>,
-    restore: FocusHandle,
+    restore: Option<FocusHandle>,
 }
 impl Menu {
     pub(super) fn layer(&self, opacity: f32, open: bool) -> impl IntoElement + use<> {
@@ -99,10 +99,17 @@ impl Desktop {
             .clone()
     }
 
-    pub(super) fn return_focus(&self, w: &Window, cx: &App) -> FocusHandle {
+    // A refresh may replace the pane while a menu or search owns focus.
+    pub(super) fn return_focus(&self, w: &Window, cx: &App) -> Option<FocusHandle> {
         w.focused(cx)
-            .filter(|_| w.last_input_was_keyboard())
+            .filter(|focus| w.last_input_was_keyboard() && *focus != self.pane_focus(cx))
+    }
+
+    pub(super) fn restore_focus(&self, target: &Option<FocusHandle>, w: &mut Window, cx: &mut App) {
+        target
+            .clone()
             .unwrap_or_else(|| self.pane_focus(cx))
+            .focus(w, cx);
     }
 
     pub(super) fn rename(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
@@ -155,9 +162,9 @@ impl Desktop {
         let view = cx.weak_entity();
         // The menu still owns focus until its item callback returns.
         if let Some(menu) = &self.sidebar.menu {
-            menu.restore.focus(w, cx);
+            self.restore_focus(&menu.restore, w, cx);
         } else {
-            self.return_focus(w, cx).focus(w, cx);
+            self.restore_focus(&self.return_focus(w, cx), w, cx);
         }
         w.open_alert_dialog(cx, move |dialog, w, cx| {
             if first.replace(false) {
@@ -241,7 +248,7 @@ impl Desktop {
             }
         }
         let restore = self.return_focus(w, cx);
-        let focus = restore.clone();
+        let focus = restore.clone().unwrap_or_else(|| self.pane_focus(cx));
         let actions = target.list_target().map(|subject| {
             (
                 command("Archive", "archive", "A").on_click(
@@ -303,7 +310,7 @@ impl Desktop {
                 | (Target::Session(_) | Target::Workspace(_), "r" | "a" | "d") => (),
                 _ => return,
             }
-            menu.restore.focus(w, cx);
+            self.restore_focus(&menu.restore, w, cx);
             self.leaving_menu = self.sidebar.menu.take();
             match target {
                 Target::Session(id) if key.key == "p" => {

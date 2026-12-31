@@ -187,9 +187,7 @@ impl Desktop {
 
     pub(super) fn open_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.quick = Some(Quick {
-            restore: w
-                .focused(cx)
-                .filter(|focus| w.last_input_was_keyboard() && *focus != self.pane_focus(cx)),
+            restore: self.return_focus(w, cx),
             input: self.search_input("Search sessions and workspaces", w, cx),
             index: 0,
             scroll: Default::default(),
@@ -199,12 +197,7 @@ impl Desktop {
 
     fn close_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(quick) = self.sidebar.quick.take() {
-            // The pane that opened search may have been replaced during a refresh.
-            quick
-                .restore
-                .clone()
-                .unwrap_or_else(|| self.pane_focus(cx))
-                .focus(w, cx);
+            self.restore_focus(&quick.restore, w, cx);
             self.leaving_quick = Some(quick);
         }
         cx.notify();
