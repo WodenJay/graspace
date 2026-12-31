@@ -252,6 +252,19 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         }
         Ok(())
     })?;
+    #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+    if std::env::var_os("GSP_SMOKE").is_some()
+        && sessions.is_empty()
+        && home.join("session-list").is_file()
+    {
+        // Missing terminal IDs model ended sessions; empty IDs would launch shells on selection.
+        sessions.extend((1..=500).map(|id| Session {
+            id,
+            workspace: home.join(format!("Session {id}")),
+            terminal: format!("ended-{id}"),
+            agent: None,
+        }));
+    }
     save(
         &home.join("daemon.addr"),
         postcard::to_stdvec(&(&address, &backend.socket)).map_err(io::Error::other)?,
