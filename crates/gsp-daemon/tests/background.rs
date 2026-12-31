@@ -95,9 +95,22 @@ fn main() -> io::Result<()> {
     let mut daemon = start(home.path(), &binary)?;
     let client = connect(home.path())?;
     assert!(client.sessions()?.is_empty());
+    let mut settings = client.settings()?;
+    assert_eq!(settings.scheme, gsp_core::Scheme::FollowTheme);
+    settings.theme = gsp_core::Theme::Light;
+    settings.font_size = 18;
+    settings.font = "Consolas".into();
+    settings.scheme = gsp_core::Scheme::Dark;
+    client.set_settings(&settings)?;
+    assert_eq!(connect(home.path())?.settings()?, settings);
     let session = client.create(home.path())?;
     assert_eq!(session.workspace, home.path());
     assert_eq!(session.terminal, "t7");
+    assert!(!client.shells()?.is_empty());
+    settings.shell = Some(home.path().join("missing"));
+    assert!(client.set_settings(&settings).is_err());
+    settings.shell = Some(binary.clone());
+    client.set_settings(&settings)?;
     let second = client.create(home.path())?;
     assert_eq!(client.sessions()?, [second.clone(), session.clone()]);
     client.activity(session.id)?;
@@ -123,6 +136,7 @@ fn main() -> io::Result<()> {
         connect(home.path())?.sessions()?,
         [resumed.clone(), second.clone()]
     );
+    assert_eq!(connect(home.path())?.settings()?, settings);
     let old = home.path().join("old-core");
     std::fs::write(&old, [])?;
     let mut upgrade = Command::new(env!("CARGO_BIN_EXE_gsp-daemon"));
@@ -237,6 +251,9 @@ fn stub() -> io::Result<()> {
                     assert!(params.get("keep").is_none());
                     assert!(Path::new(params["argv"][0].as_str().unwrap()).is_absolute());
                     assert_eq!(params["cwd"], env::var("GSP_DATA_DIR").unwrap());
+                    if number >= 7 {
+                        assert_eq!(params["argv"][0], env::current_exe()?.to_str().unwrap());
+                    }
                     number += 1;
                     json!({"address":format!("t{number}")})
                 }

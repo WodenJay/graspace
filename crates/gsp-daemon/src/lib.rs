@@ -1,4 +1,5 @@
 mod backend;
+mod settings;
 pub mod upgrade;
 use backend::Backend;
 use gsp_core::{Reply, Request, Response, Session, SessionRow};
@@ -29,6 +30,7 @@ fn send(stream: &mut Stream, bytes: Vec<u8>) -> io::Result<()> {
     stream.write_all(&bytes)
 }
 
+#[derive(Clone)]
 pub struct Client {
     address: PathBuf,
     pub socket: PathBuf,
@@ -131,6 +133,7 @@ pub fn run(home: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e),
     };
+    let mut settings = settings::load(home)?;
     let mut backend = Backend::start(home)?;
     save(
         &home.join("daemon.addr"),
@@ -152,6 +155,13 @@ pub fn run(home: &Path) -> io::Result<()> {
     for (mut stream, request) in rx {
         let result: io::Result<Reply> = (|| match request {
             Request::Sessions => Ok(Reply::Sessions(sessions.iter().rev().cloned().collect())),
+            Request::Shells => Ok(Reply::Shells(settings::shells())),
+            Request::Settings => Ok(Reply::Settings(settings.clone())),
+            Request::SetSettings(next) => {
+                settings::store(home, &next)?;
+                settings = next;
+                Ok(Reply::Updated)
+            }
             Request::Sidebar => {
                 let mut live = Connection::connect(&backend.socket)?.live_terminals()?;
                 let rows = sessions
@@ -180,7 +190,7 @@ pub fn run(home: &Path) -> io::Result<()> {
                 {
                     return Err(io::ErrorKind::AlreadyExists.into());
                 }
-                session.terminal = backend.create(&session.workspace)?;
+                session.terminal = backend.create(&session.workspace, settings.shell.as_deref())?;
                 let reply = Reply::Created(session.clone());
                 save(
                     &records,
@@ -206,7 +216,7 @@ pub fn run(home: &Path) -> io::Result<()> {
                 Ok(Reply::Updated)
             }
             Request::Create(workspace) => {
-                let terminal = backend.create(&workspace)?;
+                let terminal = backend.create(&workspace, settings.shell.as_deref())?;
                 let session = Session {
                     id: sessions.len() as u64 + 1,
                     workspace,

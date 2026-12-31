@@ -25,6 +25,7 @@ pub fn fonts(cx: &mut App) -> anyhow::Result<()> {
 pub fn terminal(
     frame: Arc<Frame>,
     blink_on: bool,
+    family: SharedString,
     metrics: Metrics,
     origin: std::rc::Rc<std::cell::Cell<Point<Pixels>>>,
     textures: Vec<Arc<RenderImage>>,
@@ -116,7 +117,7 @@ pub fn terminal(
                     }
                     let key = (cell.text.as_str(), fg, cell.bold, cell.italic, cell.faint);
                     let glyph = glyphs.entry(key).or_insert_with(|| {
-                        let mut font = font("JetBrainsMono Nerd Font Mono");
+                        let mut font = font(family.clone());
                         if cell.bold {
                             font.weight = FontWeight::BOLD;
                         }
