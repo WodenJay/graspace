@@ -1,5 +1,5 @@
 use crate::sidebar::Desktop;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use gpui_kit::{test::TestWindowExt, *};
 use std::{
     io::{self, BufRead},
@@ -219,6 +219,26 @@ pub async fn drive(
                     _ => w.click(id, cx),
                 }
             })?,
+            "drag-sidebar" | "reset-sidebar" | "sidebar-width" => {
+                handle.update(cx, |_, w, cx| {
+                    w.render_frame(cx);
+                    let edge = w
+                        .try_find("sidebar-edge")
+                        .context("missing sidebar edge")?
+                        .bounds()
+                        .center();
+                    match op {
+                        "reset-sidebar" => w.double_click("sidebar-edge", cx),
+                        "drag-sidebar" => w.drag(edge, point(px(value.parse()?), edge.y), cx),
+                        _ => ensure!(
+                            f32::from(edge.x).round() == value.parse::<f32>()?,
+                            "sidebar edge at {:?}, expected {value}",
+                            edge.x
+                        ),
+                    }
+                    Ok(())
+                })??
+            }
             "focused" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 let element = w.try_find(SharedString::from(value.to_owned()));

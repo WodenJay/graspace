@@ -68,7 +68,9 @@ pub fn run() -> anyhow::Result<()> {
             cx.quit();
             return;
         }
+        let sidebar_path = home.join("sidebar-width");
         let options = WindowOptions {
+            window_min_size: Some(size(px(600.), px(400.))),
             #[cfg(target_os = "linux")]
             app_id: Some("dev.graspace".into()),
             #[cfg(target_os = "linux")]
@@ -91,7 +93,9 @@ pub fn run() -> anyhow::Result<()> {
             if hidden {
                 smoke::initialize_size(window, cx);
             }
-            cx.new(|cx| sidebar::Desktop::new(client, rows, settings, shells, window, cx))
+            cx.new(|cx| {
+                sidebar::Desktop::new(client, rows, settings, shells, sidebar_path, window, cx)
+            })
         });
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

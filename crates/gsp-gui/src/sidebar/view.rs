@@ -1,4 +1,4 @@
-use super::{Command, Desktop, Kind, WIDTH};
+use super::{Command, Desktop, Kind};
 use gpui_kit::{
     component::{
         Icon,
@@ -389,7 +389,7 @@ impl Desktop {
         .flex_1()
         .min_h_0();
         div()
-            .w(px(WIDTH))
+            .w(px(self.split.width(window)))
             .h_full()
             .flex_none()
             .flex()
@@ -503,7 +503,22 @@ impl Render for Desktop {
         if let Some(page) = &self.settings_page {
             return self.render_settings(root, page, window, cx);
         }
-        let width = base::transition("sidebar-width", self.width(), glide(), window, cx);
+        let reveal = base::transition(
+            "sidebar-reveal",
+            if self.hidden { 0. } else { 1. },
+            glide(),
+            window,
+            cx,
+        );
+        let width = self.split.width(window) * reveal;
+        if let Some(pane) = &self.pane
+            && pane.read(cx).sidebar_width != width
+        {
+            pane.update(cx, |pane, cx| {
+                pane.sidebar_width = width;
+                cx.notify();
+            });
+        }
         let fade = base::Transition::new(Duration::from_millis(130));
         let menu = base::Presence::new("menu", self.menu.is_some())
             .transition(fade.clone())
@@ -561,7 +576,7 @@ impl Render for Desktop {
                         .w(px(width))
                         .flex_none()
                         .overflow_hidden()
-                        .opacity(width / WIDTH)
+                        .opacity(reveal)
                         .child(self.sidebar(window, cx)),
                 )
             })
@@ -648,6 +663,7 @@ impl Render for Desktop {
                         ),
                 )
             })
+            .when(!self.hidden, |root| self.resizable(root, width, cx))
             .when_some(
                 self.quick.as_ref().or(self.leaving_quick.as_ref()),
                 |el, q| el.child(self.quick_layer(q, quick.progress, cx)),

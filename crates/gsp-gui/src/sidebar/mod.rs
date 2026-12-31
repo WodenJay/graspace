@@ -2,6 +2,7 @@ mod browse;
 mod dropdown;
 mod menus;
 mod projects;
+mod resize;
 mod selection;
 mod settings;
 mod updates;
@@ -127,6 +128,7 @@ pub struct Desktop {
     leaving_menu: Option<menus::Menu>,
     leaving_quick: Option<browse::Quick>,
     hidden: bool,
+    split: resize::Split,
     scroll: UniformListScrollHandle,
 }
 
@@ -136,6 +138,7 @@ impl Desktop {
         sidebar: Sidebar,
         settings: gsp_core::Settings,
         shells: Vec<PathBuf>,
+        sidebar_path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -175,6 +178,7 @@ impl Desktop {
             leaving_menu: None,
             leaving_quick: None,
             hidden: false,
+            split: resize::Split::load(sidebar_path),
             scroll: Default::default(),
         };
         desktop.show_updates(client.updates().ok(), cx);
@@ -336,7 +340,8 @@ impl Desktop {
                 session: row.session.clone(),
                 socket: self.socket.clone(),
             };
-            let pane = cx.new(|cx| Pane::new(shell, self.width(), &self.settings, window, cx));
+            let pane =
+                cx.new(|cx| Pane::new(shell, self.width(window), &self.settings, window, cx));
             cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
                 if let Some(row) = this.sidebar.current()
                     && row.status != gsp_core::Status::Blocked
@@ -374,8 +379,12 @@ impl Desktop {
         let _ = self.commands.send(Command::Viewing(id));
     }
 
-    fn width(&self) -> f32 {
-        if self.hidden { 0. } else { WIDTH }
+    fn width(&self, window: &Window) -> f32 {
+        if self.hidden {
+            0.
+        } else {
+            self.split.width(window)
+        }
     }
 
     fn toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -385,7 +394,7 @@ impl Desktop {
         }
         if let Some(pane) = &self.pane {
             pane.update(cx, |pane, cx| {
-                pane.sidebar_width = self.width();
+                pane.sidebar_width = self.width(w);
                 cx.notify();
             });
         }
