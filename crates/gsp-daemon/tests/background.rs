@@ -96,9 +96,22 @@ fn main() -> io::Result<()> {
     let mut daemon = start(home.path(), &binary)?;
     let client = connect(home.path())?;
     assert!(client.sessions()?.is_empty());
+    let mut settings = client.settings()?;
+    assert_eq!(settings.scheme, gsp_core::Scheme::FollowTheme);
+    settings.theme = gsp_core::Theme::Light;
+    settings.font_size = 18;
+    settings.font = "Consolas".into();
+    settings.scheme = gsp_core::Scheme::Dark;
+    client.set_settings(&settings)?;
+    assert_eq!(connect(home.path())?.settings()?, settings);
     let session = client.create(home.path())?;
     assert_eq!(session.workspace, home.path());
     assert_eq!(session.terminal, "t7");
+    assert!(!client.shells()?.is_empty());
+    settings.shell = Some(home.path().join("missing"));
+    assert!(client.set_settings(&settings).is_err());
+    settings.shell = Some(binary.clone());
+    client.set_settings(&settings)?;
     let other = home.path().join("other");
     std::fs::create_dir(&other)?;
     let second = client.create(&other)?;
@@ -176,6 +189,7 @@ fn main() -> io::Result<()> {
     assert!(removed.rows.iter().all(|r| r.group() == Group::Unsorted));
     assert_eq!(removed.rows[1].session, second);
     assert!(removed.rows[1].live);
+    assert_eq!(restored.settings()?, settings);
     let old = home.path().join("old-core");
     std::fs::write(&old, [])?;
     let mut upgrade = Command::new(env!("CARGO_BIN_EXE_gsp-daemon"));
@@ -289,10 +303,14 @@ fn stub() -> io::Result<()> {
                     let params = &request["params"];
                     assert!(params.get("keep").is_none());
                     assert!(Path::new(params["argv"][0].as_str().unwrap()).is_absolute());
-                    assert!(
-                        Path::new(params["cwd"].as_str().unwrap())
-                            .starts_with(env::var("GSP_DATA_DIR").unwrap())
-                    );
+                    let mut cwd = std::path::PathBuf::from(env::var("GSP_DATA_DIR").unwrap());
+                    if number == 7 {
+                        cwd.push("other");
+                    }
+                    assert_eq!(params["cwd"], cwd.to_str().unwrap());
+                    if number >= 7 {
+                        assert_eq!(params["argv"][0], env::current_exe()?.to_str().unwrap());
+                    }
                     number += 1;
                     json!({"address":format!("t{number}")})
                 }

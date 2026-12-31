@@ -10,9 +10,43 @@ use gpui_kit::{
 };
 use std::collections::HashSet;
 
-pub(super) const INK: u32 = 0xededef;
-pub(super) const SECONDARY: u32 = 0xb3b5bb;
-pub(super) const MUTED: u32 = 0x8a8d95;
+#[derive(Clone, Copy)]
+pub(super) struct Colors {
+    pub(super) ink: u32,
+    pub(super) secondary: u32,
+    pub(super) muted: u32,
+    side: u32,
+    pane: u32,
+    hover: u32,
+    pub(super) selected: u32,
+    edge: u32,
+}
+impl Desktop {
+    pub(super) fn colors(&self) -> Colors {
+        match self.settings.theme {
+            gsp_core::Theme::Dark => Colors {
+                ink: 0xededef,
+                secondary: 0xb3b5bb,
+                muted: 0x8a8d95,
+                side: 0x1a1b1e,
+                pane: 0x111214,
+                hover: 0xffffff0a,
+                selected: 0x2b2c2e,
+                edge: 0x202123,
+            },
+            gsp_core::Theme::Light => Colors {
+                ink: 0x1b1c1f,
+                secondary: 0x50535b,
+                muted: 0x6b6e77,
+                side: 0xf5f5f7,
+                pane: 0xffffff,
+                hover: 0x1018280a,
+                selected: 0xe5e5e8,
+                edge: 0xececef,
+            },
+        }
+    }
+}
 
 pub(super) fn icon(name: &'static str, color: u32) -> impl IntoElement {
     svg()
@@ -33,7 +67,7 @@ pub(super) fn line(name: &'static str, label: impl Into<SharedString>, color: u3
         .child(icon(name, color))
         .child(div().min_w_0().truncate().child(label.into()))
 }
-pub(super) fn section(label: &'static str) -> Div {
+pub(super) fn section(label: &'static str, colors: Colors) -> Div {
     div()
         .flex()
         .items_center()
@@ -42,12 +76,12 @@ pub(super) fn section(label: &'static str) -> Div {
         .pl(px(12.))
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(MUTED))
+        .text_color(rgb(colors.muted))
         .child(label)
 }
 
 impl Desktop {
-    fn toggle_button(cx: &Context<Self>) -> impl IntoElement {
+    fn toggle_button(colors: Colors, cx: &Context<Self>) -> impl IntoElement {
         div()
             .id("toggle-sidebar")
             .size(px(28.))
@@ -56,8 +90,8 @@ impl Desktop {
             .justify_center()
             .rounded(px(7.))
             .cursor_pointer()
-            .hover(|el| el.bg(rgba(0xffffff0a)))
-            .child(icon("panel-left", MUTED))
+            .hover(move |el| el.bg(rgba(colors.hover)))
+            .child(icon("panel-left", colors.muted))
             .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
     }
 
@@ -139,6 +173,7 @@ impl Desktop {
     }
 
     fn sidebar(&self, cx: &Context<Self>) -> Div {
+        let colors = self.colors();
         let rows = uniform_list(
             "sessions",
             self.items.len(),
@@ -155,9 +190,9 @@ impl Desktop {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(rgb(0x1a1b1e))
+            .bg(rgb(colors.side))
             .border_r_1()
-            .border_color(rgb(0x202123))
+            .border_color(rgb(colors.edge))
             .px(px(8.))
             .child(
                 div()
@@ -181,9 +216,9 @@ impl Desktop {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon("search", MUTED)),
+                            .child(icon("search", colors.muted)),
                     )
-                    .child(Self::toggle_button(cx)),
+                    .child(Self::toggle_button(colors, cx)),
             )
             .child(
                 div()
@@ -193,9 +228,9 @@ impl Desktop {
                     .rounded(px(9.))
                     .group("new")
                     .pr(px(3.))
-                    .hover(|el| el.bg(rgba(0xffffff0a)))
+                    .hover(move |el| el.bg(rgba(colors.hover)))
                     .child(
-                        line("terminal", "New terminal", SECONDARY)
+                        line("terminal", "New terminal", colors.secondary)
                             .id("new-terminal")
                             .cursor_pointer()
                             .flex_1()
@@ -209,11 +244,16 @@ impl Desktop {
                             .child(Self::workspace_menu(cx)),
                     ),
             )
-            .child(line("layout-list", "Sessions", SECONDARY).mt(px(2.)))
+            .child(line("layout-list", "Sessions", colors.secondary).mt(px(2.)))
             .child(rows.mt(px(10.)))
             .child(
-                line("settings", "Settings", MUTED)
-                    .text_color(rgb(SECONDARY))
+                line("settings", "Settings", colors.muted)
+                    .id("settings")
+                    .test_support()
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(rgba(colors.hover)))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
+                    .text_color(rgb(colors.secondary))
                     .h(px(38.))
                     .mb(px(8.)),
             )
@@ -222,6 +262,7 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = self.colors();
         let row = &self.sidebar.rows[self.selected];
         let header = div()
             .flex()
@@ -232,7 +273,7 @@ impl Render for Desktop {
             .px(px(24.))
             .overflow_hidden()
             .when(self.hidden, |el| {
-                el.pl(px(14.)).child(Self::toggle_button(cx))
+                el.pl(px(14.)).child(Self::toggle_button(colors, cx))
             })
             .child(
                 div()
@@ -242,7 +283,7 @@ impl Render for Desktop {
             )
             .child(
                 div()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors.muted))
                     .text_size(px(12.5))
                     .truncate()
                     .child(row.session.workspace.display().to_string()),
@@ -250,9 +291,9 @@ impl Render for Desktop {
         div()
             .size_full()
             .flex()
-            .bg(rgb(0x111214))
+            .bg(rgb(colors.pane))
             .font_family("Geist")
-            .text_color(rgb(INK))
+            .text_color(rgb(colors.ink))
             .text_size(px(13.5))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
@@ -276,7 +317,7 @@ impl Render for Desktop {
                             div()
                                 .px(px(24.))
                                 .pt(px(8.))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors.muted))
                                 .child(ENDED),
                         )
                     }),

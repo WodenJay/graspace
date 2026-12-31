@@ -1,6 +1,8 @@
 mod menus;
 mod projects;
+mod settings;
 mod view;
+pub use settings::set_theme;
 
 use crate::{pane::Pane, shell::Shell};
 use gpui_kit::*;
@@ -40,6 +42,10 @@ pub struct Desktop {
     items: Vec<projects::Item>,
     menu: Option<menus::Menu>,
     rename: Option<(u64, Entity<component::input::InputState>)>,
+    settings: gsp_core::Settings,
+    shells: Vec<PathBuf>,
+    preferences: Client,
+    save_error: bool,
     selected: usize,
     socket: PathBuf,
     commands: mpsc::Sender<Command>,
@@ -55,11 +61,17 @@ impl Desktop {
     pub fn new(
         client: Client,
         sidebar: Sidebar,
+        settings: gsp_core::Settings,
+        shells: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let (commands, rx) = mpsc::channel();
         let mut desktop = Self {
+            settings,
+            shells,
+            preferences: client.clone(),
+            save_error: false,
             socket: client.socket.clone(),
             commands,
             items: projects::items(&sidebar),
@@ -156,7 +168,7 @@ impl Desktop {
                 session: row.session.clone(),
                 socket: self.socket.clone(),
             };
-            let pane = cx.new(|cx| Pane::new(shell, self.width(), window, cx));
+            let pane = cx.new(|cx| Pane::new(shell, self.width(), &self.settings, window, cx));
             let id = row.session.id;
             cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
                 let _ = this.commands.send(Command::Activity(id));

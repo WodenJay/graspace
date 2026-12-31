@@ -64,6 +64,7 @@ impl Desktop {
     }
 
     pub(super) fn item(&self, i: usize, cx: &Context<Self>) -> AnyElement {
+        let colors = self.colors();
         match &self.items[i] {
             Item::Session(index) => self.session_row(*index, cx),
             Item::Empty(text) => div()
@@ -72,7 +73,7 @@ impl Desktop {
                 .flex()
                 .items_center()
                 .text_size(px(12.5))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(colors.muted))
                 .child(*text)
                 .into_any_element(),
             Item::Heading(group) => {
@@ -82,24 +83,27 @@ impl Desktop {
                     Group::Project(name) => line(
                         if closed { "folder" } else { "folder-open" },
                         name.clone(),
-                        SECONDARY,
+                        colors.secondary,
                     )
                     .font_weight(FontWeight::MEDIUM),
-                    _ => section(match group {
-                        Group::Pinned => "Pinned",
-                        Group::Projects => "Projects",
-                        _ => "Unsorted",
-                    })
+                    _ => section(
+                        match group {
+                            Group::Pinned => "Pinned",
+                            Group::Projects => "Projects",
+                            _ => "Unsorted",
+                        },
+                        colors,
+                    )
                     .h(px(34.))
                     .pt(px(6.))
                     .gap(px(4.))
-                    .when(closed, |el| el.child(icon("chevron-right", MUTED))),
+                    .when(closed, |el| el.child(icon("chevron-right", colors.muted))),
                 };
                 row.w_full()
                     .id(SharedString::from(format!("group-{i}")))
                     .test_support()
                     .cursor_pointer()
-                    .hover(|el| el.text_color(rgb(INK)))
+                    .hover(move |el| el.text_color(rgb(colors.ink)))
                     .on_click(cx.listener(move |this, _, _, _| {
                         this.organize(Organize::Toggle(toggle.clone()))
                     }))
@@ -134,6 +138,7 @@ impl Desktop {
     }
 
     fn session_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+        let colors = self.colors();
         let row = &self.sidebar.rows[index];
         let id = row.session.id;
         let pinned = row.label.pinned;
@@ -152,7 +157,14 @@ impl Desktop {
             .pr(px(8.))
             .gap(px(10.))
             .rounded(px(9.))
-            .child(icon("terminal", if selected { SECONDARY } else { MUTED }));
+            .child(icon(
+                "terminal",
+                if selected {
+                    colors.secondary
+                } else {
+                    colors.muted
+                },
+            ));
         if let Some((editing, input)) = &self.rename
             && *editing == id
         {
@@ -160,13 +172,19 @@ impl Desktop {
                 .child(div().flex_1().min_w_0().child(Input::new(input)))
                 .into_any_element();
         }
-        let bg = if selected { 0x2b2c2e } else { 0x232427 };
+        let bg = if selected {
+            colors.selected
+        } else if self.settings.theme == gsp_core::Theme::Dark {
+            0x232427
+        } else {
+            0xececef
+        };
         base.id(("session", id))
             .group("session")
             .cursor_pointer()
-            .text_color(rgb(SECONDARY))
-            .when(selected, |el| el.bg(rgb(bg)).text_color(rgb(INK)))
-            .hover(move |el| el.bg(rgb(bg)).text_color(rgb(INK)))
+            .text_color(rgb(colors.secondary))
+            .when(selected, |el| el.bg(rgb(bg)).text_color(rgb(colors.ink)))
+            .hover(move |el| el.bg(rgb(bg)).text_color(rgb(colors.ink)))
             .child(div().min_w_0().truncate().child(row.title().into_owned()))
             .child(
                 div()

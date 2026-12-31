@@ -19,6 +19,7 @@ pub struct Pane {
     pub(crate) tx: Sender<Input>,
     pub(super) reading: Reading,
     pub(super) metrics: Metrics,
+    pub(super) family: SharedString,
     images: render::Textures,
     last_font: f32,
     pub(crate) composition: input::Composition,
@@ -36,9 +37,25 @@ fn grid(window: &Window, sidebar_width: f32, metrics: Metrics) -> Grid {
     )
 }
 impl Pane {
+    pub fn apply_settings(
+        &mut self,
+        old: &gsp_core::Settings,
+        next: &gsp_core::Settings,
+        cx: &mut Context<Self>,
+    ) {
+        self.family = next.font.clone().into();
+        if next.font_size != old.font_size {
+            self.metrics = Metrics::new(next.font_size.into());
+        }
+        if old.light_terminal() != next.light_terminal() {
+            let _ = self.tx.send(Input::Light(next.light_terminal()));
+        }
+        cx.notify();
+    }
     pub fn new(
         shell: Shell,
         sidebar_width: f32,
+        settings: &gsp_core::Settings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -51,9 +68,12 @@ impl Pane {
             }
         })
         .detach();
-        let metrics = Metrics::new(13.);
+        let metrics = Metrics::new(settings.font_size.into());
         let grid = grid(window, sidebar_width, metrics);
         let (tx, latest, responses) = shell.start(grid, metrics);
+        if settings.light_terminal() {
+            let _ = tx.send(Input::Light(true));
+        }
         let hidden = std::env::var_os("GSP_SMOKE").is_some();
         cx.spawn(async move |pane, cx| {
             let mut blink = Instant::now();
@@ -104,6 +124,7 @@ impl Pane {
         Self {
             sidebar_width,
             metrics,
+            family: settings.font.clone().into(),
             last_font: metrics.font,
             images: Default::default(),
             reading: Reading::default(),
@@ -179,6 +200,7 @@ impl Render for Pane {
                     .child(render::terminal(
                         self.frame.clone(),
                         self.blink_on,
+                        self.family.clone(),
                         self.metrics,
                         self.reading.origin.clone(),
                         self.images.update(&self.frame, window),
