@@ -79,7 +79,7 @@ pub fn check(binary: &Path) -> io::Result<()> {
     let mut daemon = Daemon(command.spawn()?);
     let client = connect(root)?;
     let launch = |client: &Client| -> io::Result<_> {
-        let session = client.create_agent(root)?;
+        let session = client.create_agent(client.add_workspace(root)?.id)?;
         let mut rpc = Connection::connect(&client.socket)?;
         for _ in 0..200 {
             if rpc.read(&session.terminal)?.contains("READY") {

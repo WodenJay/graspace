@@ -5,7 +5,6 @@ use std::{fmt, io, path::PathBuf};
 /// their own, so a window can explain them without parsing text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Failure {
-    ProjectExists,
     InvalidName,
     AgentNotFound,
     WorkspaceNotFound(PathBuf),
@@ -16,7 +15,6 @@ pub enum Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Self::ProjectExists => f.write_str("Project already exists"),
             Self::InvalidName => f.write_str("Invalid name"),
             Self::AgentNotFound => f.write_str("Agent not found"),
             Self::WorkspaceNotFound(path) => write!(

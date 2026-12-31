@@ -17,7 +17,7 @@ pub(super) struct Page {
     scroll: ScrollHandle,
     archived: bool,
     sort: Sort,
-    project: Option<String>,
+    workspace: Option<u64>,
 }
 
 pub(super) struct Quick {
@@ -137,7 +137,7 @@ impl Desktop {
             scroll: ScrollHandle::new(),
             archived: false,
             sort: Sort::Updated,
-            project: None,
+            workspace: None,
         });
         self.update_viewing(w);
         cx.notify();
@@ -153,7 +153,7 @@ impl Desktop {
     pub(super) fn open_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.quick = Some(Quick {
             restore: self.return_focus(w, cx),
-            input: self.search_input("Search sessions, projects and workspaces", w, cx),
+            input: self.search_input("Search sessions and workspaces", w, cx),
             index: 0,
             scroll: Default::default(),
         });
@@ -220,18 +220,15 @@ impl Desktop {
         }
         for (i, row) in hits.into_iter().enumerate() {
             let id = row.session.id;
-            let project = row.label.project.clone().unwrap_or_else(|| {
-                row.session
-                    .workspace
-                    .file_name()
-                    .unwrap_or(row.session.workspace.as_os_str())
-                    .to_string_lossy()
-                    .into_owned()
-            });
+            let workspace = self
+                .sidebar
+                .workspace(row.session.workspace_id)
+                .name
+                .clone();
             let hint = if self.sidebar.archived.iter().any(|r| r.session.id == id) {
-                format!("Archived, {project}")
+                format!("Archived, {workspace}")
             } else {
-                project
+                workspace
             };
             results = results.child(
                 line(symbol(row), row.title().into_owned(), colors.secondary)
@@ -351,33 +348,31 @@ impl Desktop {
                 menu
             },
         );
-        let label = |p: Option<&str>| match p {
-            None => "All projects".to_owned(),
-            Some("") => "No project".to_owned(),
-            Some(s) => s.to_owned(),
-        };
-        let current = page.project.clone();
-        let projects = self.sidebar.projects.clone();
+        let current = page.workspace;
+        let workspaces = self.sidebar.workspaces.clone();
+        let label = current.map_or_else(
+            || "All workspaces".to_owned(),
+            |id| self.sidebar.workspace(id).name.clone(),
+        );
         let view = cx.weak_entity();
         let filter = super::dropdown::dropdown(
             "filter-menu",
             Button::new("filter")
                 .max_w(px(180.))
-                .label(label(current.as_deref()))
+                .label(label)
                 .icon(Icon::default().path("icons/folder.svg")),
             move |mut menu, _, _| {
-                for project in [None, Some(String::new())]
-                    .into_iter()
-                    .chain(projects.iter().cloned().map(Some))
+                for (workspace, name) in std::iter::once((None, "All workspaces".to_owned()))
+                    .chain(workspaces.iter().map(|w| (Some(w.id), w.name.clone())))
                 {
                     let view = view.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(label(project.as_deref()))
-                            .checked(current == project)
+                        PopupMenuItem::new(name)
+                            .checked(current == workspace)
                             .on_click(move |_, _, cx| {
                                 let _ = view.update(cx, |this, cx| {
                                     if let Some(page) = &mut this.page {
-                                        page.project = project.clone();
+                                        page.workspace = workspace;
                                         cx.notify();
                                     }
                                 });
@@ -413,7 +408,7 @@ impl Desktop {
             archived,
             &page.input.read(cx).value(),
             page.sort,
-            page.project.as_deref(),
+            page.workspace,
         );
         let mut list = div()
             .id("page-rows")
@@ -437,8 +432,8 @@ impl Desktop {
                     .child(msg),
             );
         }
-        for group in rows.chunk_by(|a, b| a.label.project == b.label.project) {
-            let name = group[0].label.project.as_deref().unwrap_or("No project");
+        for group in rows.chunk_by(|a, b| a.session.workspace_id == b.session.workspace_id) {
+            let name = &self.sidebar.workspace(group[0].session.workspace_id).name;
             let count = group.len();
             list = list.child(
                 line("folder", name.to_owned(), colors.muted)
@@ -488,7 +483,7 @@ impl Desktop {
                                         .child(subtitle(row)),
                                 ),
                         )
-                        .children(super::projects::marker(row.status, colors))
+                        .children(super::workspaces::marker(row.status, colors))
                         .child(
                             Button::new(SharedString::from(format!("archive-{id}")))
                                 .label(if archived { "Unarchive" } else { "Archive" })

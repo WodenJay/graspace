@@ -8,7 +8,7 @@ Invoke-Window @(
     'key down', 'key down', 'key enter', 'click theme-dark', 'key escape',
     'type 4100+54', 'key enter', 'wait 4154', 'capture dark-applied',
     'click settings', 'click shell', 'capture shells', 'key escape', 'key escape',
-    'click new-terminal', 'wait PS >', 'type exit', 'key enter', 'wait Session ended',
-    'click settings', 'click prefer-agent', 'key escape', 'click new-session', 'wait PS >',
+    'click start-1', 'wait PS >', 'type exit', 'key enter', 'wait Session ended',
+    'click settings', 'click prefer-agent', 'key escape', 'click start-1', 'wait PS >',
     'type exit', 'key enter', 'wait Session ended', 'capture changed'
 )
