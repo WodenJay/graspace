@@ -216,8 +216,36 @@ impl Backend {
         Ok(true)
     }
 
-    pub fn stop(&mut self) -> io::Result<()> {
-        Connection::connect(&self.socket)?.stop(self.pid)?;
+    pub fn stop(&mut self, sessions: &[gsp_core::Session]) -> io::Result<()> {
+        let mut rpc = Connection::connect(&self.socket)?;
+        if rpc.pid()? != self.pid {
+            return Err(io::Error::other("foreign herdr-core"));
+        }
+        // Give all agents the same grace period, even with hundreds of rows.
+        let live = rpc.live_terminals()?;
+        let agents: Vec<_> = sessions
+            .iter()
+            .filter(|s| {
+                s.agent
+                    .as_ref()
+                    .is_some_and(|a| a.launch != gsp_core::Launch::Returned)
+                    && live.contains_key(&s.terminal)
+            })
+            .map(|s| &s.terminal)
+            .collect();
+        for terminal in &agents {
+            let _ = rpc.send(terminal, "\x03\x03");
+        }
+        if !agents.is_empty() {
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(25));
+                let live = rpc.live_terminals()?;
+                if agents.iter().all(|t| !live.contains_key(*t)) {
+                    break;
+                }
+            }
+        }
+        rpc.stop(self.pid)?;
         if let Some(child) = &mut self.child {
             child.wait()?;
         }

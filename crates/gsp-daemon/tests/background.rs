@@ -106,6 +106,7 @@ fn main() -> io::Result<()> {
     if let Some(file) = env::var_os("GSP_TEST_HERDR") {
         real(Path::new(&file))?;
     }
+    failed_observation()?;
     archive()?;
     recovery()?;
     conversations()?;
@@ -299,6 +300,17 @@ fn saved(home: &Path, id: &str, message: &str) -> io::Result<()> {
         format!("{header}\n{first}\n"),
     )
 }
+fn failed_observation() -> io::Result<()> {
+    let home = Home::new()?;
+    let _daemon = start(home.path(), &env::current_exe()?)?;
+    let client = connect(home.path())?;
+    std::fs::write(home.path().join("reject"), [])?;
+    assert!(client.create(home.path()).is_err());
+    assert!(client.sessions()?.is_empty());
+    assert!(home.path().join("killed").exists());
+    client.quit_all()
+}
+
 fn archive() -> io::Result<()> {
     let home = Home::new()?;
     let _daemon = start(home.path(), &env::current_exe()?)?;
@@ -645,6 +657,7 @@ fn conversations() -> io::Result<()> {
     };
     let before = titles(&client)?;
     client.quit_all()?;
+    assert!(home.join("agent-exit").exists());
     assert!(daemon.0.wait()?.success());
     std::fs::remove_file(home.join("argv"))?;
     std::fs::remove_file(home.join("exit"))?;
@@ -751,6 +764,9 @@ fn output(mut stream: interprocess::local_socket::Stream) -> io::Result<()> {
     assert_eq!(params["observe"], true);
     let file =
         Path::new(&env::var_os("GSP_DATA_DIR").unwrap()).join(params["terminal"].as_str().unwrap());
+    if file.with_file_name("reject").exists() {
+        return Ok(());
+    }
     let mut credits = interprocess::TryClone::try_clone(&stream)?;
     std::thread::spawn(move || {
         let _ = io::copy(&mut credits, &mut io::sink());
@@ -830,7 +846,12 @@ fn stub() -> io::Result<()> {
                     json!({"address":format!("t{number}")})
                 }
                 "terminal.send" => {
-                    if request["params"]["terminal"] == "t8" {
+                    if request["params"]["text"] == "\x03\x03" {
+                        if request["params"]["terminal"] == "t8" {
+                            std::fs::write(old.with_file_name("agent-exit"), [])?;
+                        }
+                        std::fs::write(old.with_file_name("shell-exit"), [])?;
+                    } else if request["params"]["terminal"] == "t8" {
                         assert_eq!(request["params"]["text"], "\x03\x04");
                         std::fs::write(old.with_file_name("shell-exit"), [])?;
                     } else {

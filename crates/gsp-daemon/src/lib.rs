@@ -275,6 +275,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
             }
         }
     }
+
     loop {
         observers.drain(&backend.socket, &mut sessions, &mut organization, &persist)?;
         if !settings.notifications {
@@ -286,6 +287,20 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
         let mut viewing = None;
+        let record_launch = |backend: &Backend,
+                             observers: &mut conversations::Observers,
+                             session: &Session,
+                             next: &[Session],
+                             labels: &gsp_core::Organization| {
+            if let Err(error) = observers
+                .attach(&backend.socket, &session.terminal)
+                .and_then(|()| persist(next, labels))
+            {
+                backend.stop_session(session, true)?;
+                return Err(error);
+            }
+            Ok(Reply::Created(session.clone()))
+        };
         let result: io::Result<Reply> = (|| match request {
             Request::Sessions => Ok(Reply::Sessions(sessions.iter().rev().cloned().collect())),
             Request::Organize(change) => {
@@ -378,11 +393,10 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                     agent.reporter = None;
                     agent.duplicate = None;
                 }
-                observers.attach(&backend.socket, &session.terminal)?;
-                let reply = Reply::Created(session.clone());
+                let session = session.clone();
                 let mut labels = organization.clone();
                 labels.completed.remove(&id);
-                persist(&next, &labels)?;
+                let reply = record_launch(&backend, &mut observers, &session, &next, &labels)?;
                 organization = labels;
                 sessions = next;
                 Ok(reply)
@@ -421,20 +435,20 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                 let agent = matches!(request, Request::CreateAgent(_)).then(Default::default);
                 let terminal =
                     backend.create(workspace, agent.as_ref(), settings.shell.as_deref())?;
-                observers.attach(&backend.socket, &terminal)?;
                 let session = Session {
                     id: conversations::next_id(&sessions),
                     workspace: workspace.clone(),
                     terminal,
                     agent,
                 };
-                organization.touch(session.id);
-                sessions.push(session.clone());
-                if let Err(e) = persist(&sessions, &organization) {
-                    sessions.pop();
-                    return Err(e);
-                }
-                Ok(Reply::Created(session))
+                let mut labels = organization.clone();
+                labels.touch(session.id);
+                let mut next = sessions.clone();
+                next.push(session.clone());
+                let reply = record_launch(&backend, &mut observers, &session, &next, &labels)?;
+                sessions = next;
+                organization = labels;
+                Ok(reply)
             }
             // Unlike Quit All, release only the daemon and its observers.
             Request::PrepareUpgrade => Ok(Reply::Stopped),
@@ -445,7 +459,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                         return Ok(Reply::ConfirmQuit(n));
                     }
                 }
-                backend.stop()?;
+                backend.stop(&sessions)?;
                 Ok(Reply::Stopped)
             }
         })();
