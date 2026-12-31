@@ -1,4 +1,4 @@
-use crate::{pane::Pane, shell::Input};
+use crate::{input::command, pane::Pane, shell::Input};
 use gpui_kit::{
     Context, Div, InteractiveElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, Styled, div, point,
@@ -47,6 +47,7 @@ impl Request {
                 Some(text) => {
                     let _ = tx.send(Response::Copy(text));
                 }
+                None if cfg!(target_os = "macos") => {}
                 None => {
                     screen.follow_input()?;
                     return Ok(Some(screen.key(gsp_terminal::KeyPress {
@@ -84,13 +85,6 @@ pub struct Reading {
     local: bool,
     captured: Option<MouseButton>,
     drag: Option<(u16, u16)>,
-}
-fn command(m: Modifiers) -> bool {
-    if cfg!(target_os = "macos") {
-        m.platform
-    } else {
-        m.control
-    }
 }
 impl Pane {
     fn request(&self, request: Request) {
@@ -288,10 +282,29 @@ fn copy_takes_precedence_over_interrupt() {
     );
     assert!(matches!(rx.try_recv(), Ok(Response::Copy(s)) if s == "selected"));
     screen.press(1, 0, 1).unwrap();
-    assert_eq!(
-        Request::CopyOrInterrupt.handle(&mut screen, &tx).unwrap(),
-        Some(vec![3])
-    );
+    let ctrl = Modifiers {
+        control: true,
+        ..Default::default()
+    };
+    let cmd = Modifiers {
+        platform: true,
+        ..Default::default()
+    };
+    assert_eq!(command(ctrl), !cfg!(target_os = "macos"));
+    assert_eq!(command(cmd), cfg!(target_os = "macos"));
+    assert!(!command(Modifiers {
+        platform: true,
+        ..ctrl
+    }));
+    let bytes = Request::CopyOrInterrupt.handle(&mut screen, &tx).unwrap();
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            bytes, None,
+            "Cmd+C without a selection must not send SIGINT"
+        );
+    } else {
+        assert_eq!(bytes, Some(vec![3]));
+    }
 }
 
 fn button(button: MouseButton) -> Option<Button> {

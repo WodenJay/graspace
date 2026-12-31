@@ -3,6 +3,14 @@ use gpui_kit::*;
 use gsp_terminal::KeyPress;
 use std::ops::Range;
 
+pub(crate) fn command(mods: Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        mods.platform && !mods.control
+    } else {
+        mods.control && !mods.platform
+    }
+}
+
 pub fn init(cx: &mut App) {
     cx.bind_keys(
         ["tab", "shift-tab", "ctrl-c", "ctrl-v", "cmd-c", "cmd-v"]
@@ -71,12 +79,7 @@ impl Pane {
         let key = &event.keystroke;
         let name = key.key.as_str();
         let mods = key.modifiers;
-        let shortcut = if cfg!(target_os = "macos") {
-            mods.platform && !mods.control
-        } else {
-            mods.control && !mods.platform
-        };
-        if shortcut && !mods.alt {
+        if command(mods) && !mods.alt {
             match name {
                 "v" if !mods.shift => {
                     if let Some(item) = clipboard(cx) {

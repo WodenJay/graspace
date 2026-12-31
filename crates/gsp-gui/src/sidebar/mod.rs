@@ -481,12 +481,7 @@ impl Desktop {
             return;
         }
         let mods = key.modifiers;
-        let primary = if cfg!(target_os = "macos") {
-            mods.platform && !mods.control
-        } else {
-            mods.control && !mods.platform
-        };
-        if primary && !mods.alt {
+        if crate::input::command(mods) && !mods.alt {
             match key.key.to_ascii_lowercase().as_str() {
                 "f6" if mods.shift => {
                     if self.hidden {
