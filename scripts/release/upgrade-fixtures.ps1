@@ -1,0 +1,29 @@
+#Requires -Version 7
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$null = New-Item -ItemType Directory target/upgrade, target/fixture
+$suffix = $IsWindows ? '.exe' : ''
+# Send the existing background harness to the fresh runner, not a Rust toolchain.
+$probe = cargo test --locked -p gsp-daemon --test background --no-run --message-format=json |
+    ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object { $_.target.name -eq 'background' -and $_.executable }
+Copy-Item $probe.executable "target/upgrade/background$suffix"
+
+# There is no previous published release. Build a prerelease below even the
+# main-branch package (v0.0.0), without editing the release sources or lockfile.
+Copy-Item Cargo.toml, Cargo.lock, crates target/fixture -Recurse
+$manifest = 'target/fixture/Cargo.toml'
+(Get-Content $manifest) -replace '^version = ".*"$', 'version = "0.0.0-0"' | Set-Content $manifest
+foreach ($case in 'same', 'changed') {
+    if ($case -eq 'changed') {
+        Remove-Item -Recurse -Force target/fixture/herdr
+        & "$PSScriptRoot/../bundle-herdr.ps1" fixture -Previous
+        '0.1.22' | Set-Content target/fixture/crates/gsp-herdr-client/version.txt
+    } else {
+        Copy-Item target/debug/herdr target/fixture -Recurse
+    }
+    # Reuse the dependency build; only workspace crates change version.
+    cargo build --manifest-path $manifest --target-dir target --workspace --offline
+    Copy-Item "target/debug/gsp-daemon$suffix", "target/debug/gsp-gui$suffix" target/fixture -Force
+    & "$PSScriptRoot/stage.ps1" v0.0.0-0 -Profile fixture -Build target/debug/build -OutputDir "target/upgrade/$case"
+}

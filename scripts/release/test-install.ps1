@@ -6,6 +6,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:INSTALL_RUNNER -ne 'github-hosted') 
     throw 'Installation tests require a disposable GitHub-hosted runner'
 }
 $tag = $env:GITHUB_REF_TYPE -eq 'tag' ? $env:GITHUB_REF_NAME : 'v0.0.0'
+$oldTag = 'v0.0.0-0'
 $expected = (Get-Content "$PSScriptRoot/../../crates/gsp-herdr-client/version.txt" -Raw).Trim()
 $root = [IO.Directory]::CreateTempSubdirectory('graspace-').FullName
 $env:GSP_DATA_DIR = "$root/data"
@@ -15,12 +16,30 @@ function Invoke-Setup($file, $options = '') {
     if ($p.ExitCode) { throw "$file exited with $($p.ExitCode)" }
 }
 
-function Test-Core($file) {
+function Test-Core($file, $pin = $expected) {
     $version = & $file --version
-    if ($version -ne "hc $expected") { throw "Unexpected bundled core: $version" }
+    if ($version -ne "hc $pin") { throw "Unexpected bundled core: $version (expected $pin)" }
 }
 
-function Test-WindowsInstall($app, $options, [string[]]$shortcuts) {
+function Test-Upgrade($case, $oldBin, $newBin, $installer) {
+    $suffix = $IsWindows ? '.exe' : ''
+    $pin = $case -eq 'changed' ? '0.1.22' : $expected
+    if ($case -eq 'changed' -and $pin -eq $expected) { throw 'Expected two different core versions' }
+    Write-Host "Upgrading $oldTag -> $tag (herdr-core $pin -> $expected)"
+    Test-Core "$oldBin/herdr/herdr-core$suffix" $pin
+    $env:GSP_TEST_OLD_DAEMON = "$oldBin/gsp-daemon$suffix"
+    $env:GSP_TEST_NEW_DAEMON = "$newBin/gsp-daemon$suffix"
+    $env:GSP_TEST_INSTALLER = (Resolve-Path $installer).Path
+    if ($IsWindows) {
+        $p = Start-Process ./upgrade/background.exe -NoNewWindow -Wait -PassThru
+        if ($p.ExitCode) { throw "Live upgrade failed: $($p.ExitCode)" }
+    } else {
+        chmod +x ./upgrade/background
+        & ./upgrade/background
+    }
+}
+
+function Test-WindowsInstall($app, $options, [string[]]$shortcuts, $case) {
     $setup = "dist/Graspace-$tag-windows-x64.exe"
     $bin = "$app\$($tag.Substring(1))"
     $locations = @($app)
@@ -35,13 +54,22 @@ function Test-WindowsInstall($app, $options, [string[]]$shortcuts) {
     }
     try {
         foreach ($pass in 1, 2) {
-            if ($pass -eq 2) {
-                # Stale files must not make a reinstall in the wrong directory look successful.
-                Remove-Item -LiteralPath "$bin\gsp-gui.exe"
-                foreach ($folder in $shortcuts) { Remove-Item -LiteralPath $links[$folder] }
-                $options = ''
+            if ($case -and $pass -eq 1) {
+                $bin = "$app\$($oldTag.Substring(1))"
+                Invoke-Setup "upgrade/$case/Graspace-$oldTag-windows-x64.exe" $options
+            } elseif ($case) {
+                $oldBin = $bin
+                $bin = "$app\$($tag.Substring(1))"
+                Test-Upgrade $case $oldBin $bin $setup
+            } else {
+                if ($pass -eq 2) {
+                    # Stale files must not make a reinstall in the wrong directory look successful.
+                    Remove-Item -LiteralPath "$bin\gsp-gui.exe"
+                    foreach ($folder in $shortcuts) { Remove-Item -LiteralPath $links[$folder] }
+                    $options = ''
+                }
+                Invoke-Setup $setup $options
             }
-            Invoke-Setup $setup $options
             & "$PSScriptRoot/check.ps1" $bin
             foreach ($folder in $links.Keys) {
                 $path = $links[$folder]
@@ -74,21 +102,34 @@ try {
         Test-WindowsInstall $custom "$dir /TASKS=desktopicon" 'Desktop'
         Test-WindowsInstall $custom "$dir /TASKS=startmenuicon,desktopicon" @('Programs', 'Desktop')
         Test-WindowsInstall $custom "$dir /MERGETASKS=!startmenuicon,!desktopicon" @()
+        Test-WindowsInstall $custom "$dir /TASKS=desktopicon" 'Desktop' same
+        Test-WindowsInstall $custom "$dir /MERGETASKS=!startmenuicon,!desktopicon" @() changed
     } else {
-        $env:HOME = $root
-        $env:XDG_DATA_HOME = "$root/.local/share"
         $platform = $IsMacOS ? 'macos-arm64' : 'linux-x64'
         $name = "Graspace-$tag-$platform"
         tar -xzf "dist/$name.tar.gz" -C $root
-        & "$root/$name/install.sh"
-        $link = $IsMacOS ? "$root/Applications/Graspace.app" : "$root/.local/bin/graspace"
-        $target = (Get-Item $link -Force).ResolvedTarget
-        if (!$target -or !(Test-Path $target)) { throw "Broken install link: $link" }
-        $bin = $IsMacOS ? "$target/Contents/MacOS" : (Split-Path $target)
-        $package = $IsMacOS ? (Split-Path $target) : $bin
-        & "$PSScriptRoot/check.ps1" $package
-        if ($IsLinux -and (ldd "$bin/gsp-gui" | Select-String 'not found')) { throw 'Missing GUI library' }
-        Test-Core "$bin/herdr/herdr-core"
+        foreach ($case in 'fresh', 'same', 'changed') {
+            $env:HOME = (New-Item -ItemType Directory "$root/$case").FullName
+            $env:XDG_DATA_HOME = "$env:HOME/.local/share"
+            $link = $IsMacOS ? "$env:HOME/Applications/Graspace.app" : "$env:HOME/.local/bin/graspace"
+            $releases = $IsMacOS ? "$env:HOME/Library/Application Support/Graspace/releases" : "$env:XDG_DATA_HOME/graspace/releases"
+            $subdir = $IsMacOS ? '/Graspace.app/Contents/MacOS' : ''
+            if ($case -eq 'fresh') {
+                & "$root/$name/install.sh"
+            } else {
+                $old = "Graspace-$oldTag-$platform"
+                tar -xzf "upgrade/$case/$old.tar.gz" -C $env:HOME
+                & "$env:HOME/$old/install.sh"
+                Test-Upgrade $case "$releases/$oldTag$subdir" "$releases/$tag$subdir" "$root/$name/install.sh"
+            }
+            $target = (Get-Item $link -Force).ResolvedTarget
+            $expectedTarget = $IsMacOS ? "$releases/$tag/Graspace.app" : "$releases/$tag/gsp-gui"
+            if ($target -ne $expectedTarget -or !(Test-Path $target)) { throw "Broken install link: $link -> $target" }
+            $bin = "$releases/$tag$subdir"
+            & "$PSScriptRoot/check.ps1" "$releases/$tag"
+            if ($IsLinux -and (ldd "$bin/gsp-gui" | Select-String 'not found')) { throw 'Missing GUI library' }
+            Test-Core "$bin/herdr/herdr-core"
+        }
     }
 } finally {
     Remove-Item -Recurse -Force $root

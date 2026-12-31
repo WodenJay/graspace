@@ -1,6 +1,6 @@
 #Requires -Version 7
 param([Parameter(Mandatory)][ValidatePattern('^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$')][string]$Tag,
-      [string]$Profile = 'release', [string]$Build = "target/$Profile/build")
+      [string]$Profile = 'release', [string]$Build = "target/$Profile/build", [string]$OutputDir)
 $ErrorActionPreference = 'Stop'
 $package = 'target/package'
 if (Test-Path $package) { Remove-Item -Recurse -Force $package }
@@ -27,3 +27,16 @@ if ($IsWindows) {
     if ($LASTEXITCODE) { throw 'Cannot set package permissions' }
 }
 & "$PSScriptRoot/check.ps1" $package
+
+if (!$OutputDir) { return }
+$PSNativeCommandUseErrorActionPreference = $true
+$destination = New-Item -ItemType Directory $OutputDir -Force
+if ($IsWindows) {
+    & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" "/DVersion=$($Tag.Substring(1))" "/O$($destination.FullName)" "$PSScriptRoot/Graspace.iss"
+} else {
+    $platform = $IsMacOS ? 'macos-arm64' : 'linux-x64'
+    $name = "Graspace-$Tag-$platform"
+    Move-Item $package "$OutputDir/$name"
+    tar -czf "$OutputDir/$name.tar.gz" -C $OutputDir $name
+    Remove-Item -Recurse -Force "$OutputDir/$name"
+}

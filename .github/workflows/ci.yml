@@ -53,16 +53,15 @@ jobs:
           }
           $target = (rustc -vV | Select-String '^host: (.+)$').Matches.Groups[1].Value
           cargo metadata --locked --filter-platform $target --format-version 1 > target/deps.json
-          ./scripts/release/stage.ps1 $tag -Profile $buildProfile
-          if ($IsWindows) {
-            & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" "/DVersion=$($tag.Substring(1))" scripts/release/Graspace.iss
-          } else {
-            $platform = $IsMacOS ? 'macos-arm64' : 'linux-x64'
-            $name = "Graspace-$tag-$platform"
-            New-Item -ItemType Directory target/dist
-            Rename-Item target/package $name
-            tar -czf "target/dist/$name.tar.gz" -C target $name
-          }
+          ./scripts/release/stage.ps1 $tag -Profile $buildProfile -OutputDir target/dist
+          ./scripts/release/upgrade-fixtures.ps1
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        with:
+          name: upgrade-${{ matrix.os }}
+          path: target/upgrade/
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         with:
@@ -85,6 +84,10 @@ jobs:
         with:
           name: package-${{ matrix.os }}
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: upgrade-${{ matrix.os }}
+          path: upgrade
       - name: Test installation without build dependencies
         env:
           INSTALL_RUNNER: ${{ runner.environment }}

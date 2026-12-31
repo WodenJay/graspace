@@ -12,6 +12,7 @@ use std::{
 use gsp_herdr_client::Connection;
 
 mod common;
+mod upgrade;
 
 struct Home(tempfile::TempDir);
 impl Home {
@@ -103,6 +104,9 @@ fn main() -> io::Result<()> {
     }
     #[cfg(windows)]
     common::contain()?;
+    if let Some(installer) = env::var_os("GSP_TEST_INSTALLER") {
+        return upgrade::run(Path::new(&installer));
+    }
     if let Some(file) = env::var_os("GSP_TEST_HERDR") {
         real(Path::new(&file))?;
     }
