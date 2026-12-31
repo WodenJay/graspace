@@ -3381,6 +3381,7 @@ name = "gsp-daemon"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "futures-lite",
  "gsp-agents",
  "gsp-core",
  "gsp-herdr-client",
@@ -3389,13 +3390,15 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "postcard",
+ "reqwest",
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sysinfo",
  "tempfile",
+ "tokio",
  "tray-icon",
- "ureq",
  "windows-sys 0.61.2",
 ]
 
@@ -3674,6 +3677,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -6415,6 +6419,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
+ "webpki-roots",
 ]
 
 [[package]]

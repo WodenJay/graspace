@@ -85,6 +85,7 @@ pub(super) struct Colors {
     pub(super) edge: u32,
     pub(super) blocked: u32,
     pub(super) done: u32,
+    ready: u32,
 }
 impl Desktop {
     pub(super) fn colors(&self) -> Colors {
@@ -106,6 +107,7 @@ impl Colors {
                 edge: 0x202123,
                 blocked: 0xf2b155,
                 done: 0x74a8ff,
+                ready: 0x50ce89,
             },
             gsp_core::Theme::Light => Colors {
                 ink: 0x1b1c1f,
@@ -119,6 +121,7 @@ impl Colors {
                 edge: 0xececef,
                 blocked: 0xb26a00,
                 done: 0x1f66d6,
+                ready: 0x087a45,
             },
         }
     }
@@ -157,6 +160,18 @@ pub(super) fn section(label: &'static str, colors: Colors) -> Div {
 }
 
 impl Desktop {
+    pub(super) fn ready_version(&self) -> Option<&str> {
+        self.updates.as_ref()?.ready.as_deref()
+    }
+
+    pub(super) fn update_dot(&self) -> Div {
+        div()
+            .size(px(8.))
+            .flex_none()
+            .rounded_full()
+            .bg(rgb(self.colors().ready))
+    }
+
     pub(super) fn toggle_button(
         &self,
         colors: Colors,
@@ -173,7 +188,17 @@ impl Desktop {
             .rounded(px(7.))
             .cursor_pointer()
             .hover(move |el| el.bg(rgba(colors.hover)))
+            .role(Role::Button)
+            .aria_label(if self.hidden {
+                "Show sidebar"
+            } else {
+                "Hide sidebar"
+            })
             .child(icon("panel-left", colors.muted))
+            .when(self.hidden && self.ready_version().is_some(), |el| {
+                el.aria_label("Show sidebar, update ready")
+                    .child(self.update_dot().absolute().right(px(1.)).top(px(1.)))
+            })
             .on_click(cx.listener(|this, _, w, cx| this.toggle(w, cx)))
     }
 
@@ -443,6 +468,12 @@ impl Desktop {
             .child(
                 line("settings", "Settings", colors.muted)
                     .id("settings")
+                    .role(Role::Button)
+                    .aria_label("Settings")
+                    .when(self.ready_version().is_some(), |el| {
+                        el.aria_label("Settings, update ready")
+                            .child(self.update_dot().absolute().left(px(23.)).top(px(7.)))
+                    })
                     .track_focus(&self.settings_focus)
                     .keyboard(colors)
                     .test_support()

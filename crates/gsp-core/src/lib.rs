@@ -91,6 +91,8 @@ pub enum Activation {
 pub struct Updates {
     pub automatic: bool,
     pub status: UpdateStatus,
+    // A verified package remains usable while a newer one downloads.
+    pub ready: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,8 +100,10 @@ pub enum UpdateStatus {
     Unchecked,
     Checking,
     Current,
-    Available(String),
+    Ready,
     Failed(String),
+    Downloading { version: String, percent: u8 },
+    DownloadFailed { version: String, reason: String },
 }
 
 #[derive(Serialize, Deserialize)]

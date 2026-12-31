@@ -47,8 +47,6 @@ pub(super) struct Page {
     section: Section,
     back: FocusHandle,
     return_to_sidebar: bool,
-    updates: Option<Updates>,
-    poll: Option<Task<()>>,
 }
 
 fn picker(id: &'static str, label: String) -> Button {
@@ -150,11 +148,13 @@ impl Desktop {
         let back = cx.focus_handle().tab_index(0).tab_stop(true);
         back.focus(window, cx);
         self.settings_page = Some(Page {
-            section: Section::General,
+            section: if self.ready_version().is_some() {
+                Section::Updates
+            } else {
+                Section::General
+            },
             back,
             return_to_sidebar: window.last_input_was_keyboard(),
-            updates: None,
-            poll: None,
         });
         self.update_viewing(window);
         cx.notify();
@@ -219,6 +219,15 @@ impl Desktop {
                     .id(id)
                     .keyboard(colors)
                     .test_support()
+                    .role(Role::Button)
+                    .aria_label(title)
+                    .when(
+                        section == Section::Updates && self.ready_version().is_some(),
+                        |el| {
+                            el.aria_label("Updates, update ready")
+                                .child(self.update_dot())
+                        },
+                    )
                     .text_color(rgb(color))
                     .cursor_pointer()
                     .when(selected, |el| {
@@ -230,10 +239,6 @@ impl Desktop {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(page) = &mut this.settings_page {
                             page.section = section;
-                            page.poll = None;
-                            if section == Section::Updates {
-                                this.show_updates(this.preferences.updates().ok(), cx);
-                            }
                             cx.notify();
                         }
                     })),
@@ -242,7 +247,7 @@ impl Desktop {
         let (title, rows) = match page.section {
             Section::General => ("General", self.general(cx)),
             Section::Appearance => ("Appearance", self.appearance(cx)),
-            Section::Updates => ("Updates", self.updates(page, cx)),
+            Section::Updates => ("Updates", self.updates(cx)),
         };
         let content = div()
             .id("settings-content")
@@ -469,14 +474,11 @@ impl Desktop {
             .child(row(colors, "Font size", size))
     }
 
-    fn show_updates(&mut self, state: Option<Updates>, cx: &mut Context<Self>) {
-        let Some(page) = &mut self.settings_page else {
-            return;
-        };
-        page.updates = state;
+    pub(super) fn show_updates(&mut self, state: Option<Updates>, cx: &mut Context<Self>) {
+        self.updates = state;
         let client = self.preferences.clone();
         // Replacing the task after an action also discards any older snapshot in flight.
-        page.poll = Some(cx.spawn(async move |desktop, cx| {
+        self.update_poll = Some(cx.spawn(async move |desktop, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
@@ -488,10 +490,8 @@ impl Desktop {
                     .await;
                 if desktop
                     .update(cx, |this, cx| {
-                        if let Some(page) = &mut this.settings_page
-                            && page.updates != next
-                        {
-                            page.updates = next;
+                        if this.updates != next {
+                            this.updates = next;
                             cx.notify();
                         }
                     })
@@ -504,7 +504,7 @@ impl Desktop {
         cx.notify();
     }
 
-    fn updates(&self, page: &Page, cx: &Context<Self>) -> Div {
+    fn updates(&self, cx: &Context<Self>) -> Div {
         let colors = self.colors();
         let release = |id: &'static str, label: &'static str, version: String| {
             Button::new(id).label(label).on_click(move |_, _, cx| {
@@ -515,13 +515,20 @@ impl Desktop {
                 }
             })
         };
-        let status = page.updates.as_ref().map(|state| &state.status);
+        let status = self.updates.as_ref().map(|state| &state.status);
+        let ready = self
+            .ready_version()
+            .map(|version| format!("Version {version} is ready"));
         let (title, reason) = match status {
             Some(UpdateStatus::Unchecked) => ("Not checked yet".into(), None),
             Some(UpdateStatus::Current) => ("Graspace is up to date".into(), None),
             Some(UpdateStatus::Checking) => ("Checking for updates".into(), None),
-            Some(UpdateStatus::Available(version)) => {
-                (format!("Version {version} is available"), None)
+            Some(UpdateStatus::Ready) => (ready.clone().unwrap_or_default(), None),
+            Some(UpdateStatus::Downloading { version, percent }) => {
+                (format!("Downloading {version} · {percent}%"), None)
+            }
+            Some(UpdateStatus::DownloadFailed { version, reason }) => {
+                (format!("Couldn't download {version}"), Some(reason.clone()))
             }
             Some(UpdateStatus::Failed(reason)) => {
                 ("Couldn't check for updates".into(), Some(reason.clone()))
@@ -546,27 +553,29 @@ impl Desktop {
                 "Check for updates"
             })
             .loading(matches!(status, Some(UpdateStatus::Checking)))
+            .disabled(matches!(
+                status,
+                Some(UpdateStatus::Checking | UpdateStatus::Downloading { .. })
+            ))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.show_updates(this.preferences.check_for_updates().ok(), cx);
             }));
-        let actions =
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .child(check)
-                .when_some(status, |el, status| {
-                    if let UpdateStatus::Available(version) = status {
-                        el.child(release("download", "Download", version.clone()))
-                    } else {
-                        el
-                    }
-                });
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(check)
+            .when_some(self.ready_version(), |el, version| {
+                el.child(release("download", "Download", version.to_owned()))
+            });
+        let message = message.when(!matches!(status, Some(UpdateStatus::Ready)), |el| {
+            el.children(ready.map(|label| div().mt_1().child(label)))
+        });
         let automatic = component::switch::Switch::new("automatic-updates")
             .accessibility_label("Automatic updates")
             .color(rgb(colors.done))
-            .checked(page.updates.as_ref().is_some_and(|state| state.automatic))
-            .disabled(page.updates.is_none())
+            .checked(self.updates.as_ref().is_some_and(|state| state.automatic))
+            .disabled(self.updates.is_none())
             .on_click(cx.listener(|this, enabled: &bool, _, cx| {
                 let result = this.preferences.set_automatic_updates(*enabled);
                 this.save_error = result.is_err();

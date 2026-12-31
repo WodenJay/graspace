@@ -106,6 +106,8 @@ pub struct Desktop {
     rename: Option<(u64, Entity<component::input::InputState>)>,
     settings: gsp_core::Settings,
     settings_page: Option<settings::Page>,
+    updates: Option<gsp_core::Updates>,
+    update_poll: Option<Task<()>>,
     settings_focus: FocusHandle,
     has_agent: bool,
     shells: Vec<PathBuf>,
@@ -140,6 +142,8 @@ impl Desktop {
         let mut desktop = Self {
             settings,
             settings_page: None,
+            updates: None,
+            update_poll: None,
             settings_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             has_agent: std::env::var_os("GSP_SMOKE").is_some()
                 || gsp_agents::DEFAULT.launcher().is_ok(),
@@ -167,6 +171,7 @@ impl Desktop {
             hidden: false,
             scroll: Default::default(),
         };
+        desktop.show_updates(client.updates().ok(), cx);
         let target = client.take_activation().ok().flatten();
         if let Some(index) = desktop
             .sidebar
