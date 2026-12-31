@@ -15,15 +15,77 @@ fn new_shell_starts_below_output_even_if_the_saved_cursor_was_homed() {
     let bytes = snapshot(b"first\r\nlast\x1b[H");
     let mut screen = Screen::from_snapshot(&bytes).unwrap();
     screen.begin_shell().unwrap();
-    screen.write(b"\x1b[2J\x1b[Hprompt");
-    screen.scroll(-2).unwrap();
+    screen.write(b"\x1b[2J\x1b[4;1H    \x1b[Hprompt");
     let frame = screen.frame().unwrap().unwrap();
+    assert_eq!(frame.input_position, Some((6, 2)));
     assert_eq!(frame.rows[0][0].text, "f");
     assert_eq!(frame.rows[1][0].text, "l");
     assert_eq!(frame.rows[2][0].text, "p");
     screen.write(b"\x1b[3J\x1b[2J\x1b[Hnew");
     screen.scroll(-10).unwrap();
     assert_eq!(screen.frame().unwrap().unwrap().rows[0][0].text, "n");
+}
+
+fn rows(screen: &mut Screen) -> Vec<String> {
+    screen
+        .frame()
+        .unwrap()
+        .unwrap()
+        .rows
+        .iter()
+        .map(|row| row.iter().map(|cell| cell.text.as_str()).collect())
+        .collect()
+}
+
+#[test]
+fn scrolling_back_and_typing_follow_the_continued_prompt() {
+    let mut screen = Screen::from_snapshot(&snapshot(b"a\r\nb\r\nc\r\nd\r\ne")).unwrap();
+    screen.begin_shell().unwrap();
+    screen.write(b">");
+    assert_eq!(rows(&mut screen), ["c", "d", "e", ">"]);
+    screen.scroll(-1).unwrap();
+    assert_eq!(rows(&mut screen), ["b", "c", "d", "e"]);
+    screen.scroll(100).unwrap();
+    assert_eq!(rows(&mut screen), ["c", "d", "e", ">"]);
+    screen.scroll(-100).unwrap();
+    assert_eq!(rows(&mut screen), ["a", "b", "c", "d"]);
+    screen.follow_input().unwrap();
+    screen.write(b"\x1b[1;2H1+1\r\n2\r\n>");
+    assert_eq!(rows(&mut screen), ["e", ">1+1", "2", ">"]);
+}
+
+#[test]
+fn continued_output_reflows_without_losing_rows_below_the_cursor() {
+    let mut screen = Screen::from_snapshot(&snapshot(b"old\r\nfirst\r\nlast\x1b[H")).unwrap();
+    screen.begin_shell().unwrap();
+    screen.resize(8, 6, 8, 16).unwrap();
+    screen.write(b"\x1b[2J\x1b[H>ls\r\nfile\r\n>");
+    assert_eq!(
+        rows(&mut screen),
+        ["old", "first", "last", ">ls", "file", ">"]
+    );
+    screen.resize(20, 3, 8, 16).unwrap();
+    assert_eq!(rows(&mut screen), [">ls", "file", ">"]);
+    screen.resize(20, 5, 8, 16).unwrap();
+    screen.write(b"\x1b[3;2Habc\x1b[1;1H");
+    assert_eq!(rows(&mut screen), ["first", "last", ">ls", "file", ">abc"]);
+}
+
+#[test]
+fn narrow_and_wide_continuations_keep_wrapped_lines_in_order() {
+    let mut screen = Screen::from_snapshot(&snapshot(b"0123456789\r\nlast")).unwrap();
+    screen.begin_shell().unwrap();
+    screen.write(b">echo\r\nabcde\r\n>");
+    screen.resize(5, 6, 8, 16).unwrap();
+    assert_eq!(
+        rows(&mut screen),
+        ["01234", "56789", "last", ">echo", "abcde", ">"]
+    );
+    screen.resize(30, 5, 8, 16).unwrap();
+    assert_eq!(
+        rows(&mut screen),
+        ["0123456789", "last", ">echo", "abcde", ">"]
+    );
 }
 
 #[test]
@@ -36,6 +98,21 @@ fn successive_shells_keep_colors_and_order_after_both_exit() {
     assert_eq!(frame.rows[0][0].text, "o");
     assert_eq!(frame.rows[1][0].text, "n");
     assert_eq!(frame.rows[1][0].foreground, 0x0a141e);
+}
+
+#[test]
+fn find_reaches_the_first_shell_while_the_third_is_running() {
+    let mut screen = Screen::from_snapshot(&snapshot(b"one\r\ntwo\r\nthree\x1b[H")).unwrap();
+    screen
+        .append_snapshot(&snapshot(b"four\r\nfive\r\nsix\r\nseven\r\neight"))
+        .unwrap();
+    screen.begin_shell().unwrap();
+    screen.write(b"\x1b[2J\x1b[H>");
+    assert_eq!(rows(&mut screen), ["six", "seven", "eight", ">"]);
+    assert!(screen.find("one", false).unwrap().is_some());
+    assert_eq!(rows(&mut screen), ["one", "two", "three", "four"]);
+    screen.scroll(4).unwrap();
+    assert_eq!(rows(&mut screen), ["five", "six", "seven", "eight"]);
 }
 
 #[test]
