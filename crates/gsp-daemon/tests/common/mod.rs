@@ -1,0 +1,92 @@
+use std::{
+    env, io,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+fn hidden() -> io::Result<Command> {
+    let mut command = Command::new(env::current_exe()?);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    Ok(command)
+}
+
+// The supervisor owns the files outside the test process tree. Its stdin reaches
+// EOF even when the runner is forcibly terminated and no destructors run.
+pub fn run() -> io::Result<()> {
+    let mut supervisor = hidden()?.arg("supervise").stdin(Stdio::piped()).spawn()?;
+    let _lease = supervisor.stdin.take();
+    check(supervisor.wait()?)
+}
+
+fn check(status: std::process::ExitStatus) -> io::Result<()> {
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(status.to_string()))
+    }
+}
+
+pub fn supervise() -> io::Result<()> {
+    #[cfg(unix)]
+    let root = tempfile::tempdir_in("/tmp")?;
+    #[cfg(windows)]
+    let root = tempfile::tempdir()?;
+    let mut tests = hidden()?
+        .arg("tests")
+        .env("GSP_TEST_ROOT", root.path())
+        .stdin(Stdio::null())
+        .spawn()?;
+    let interrupted = std::thread::spawn(|| io::copy(&mut io::stdin(), &mut io::sink()));
+    while tests.try_wait()?.is_none() && !interrupted.is_finished() {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        // The worker leads a private process group, including restarted daemons.
+        unsafe { kill(-(tests.id() as i32), 9) };
+    }
+    #[cfg(windows)]
+    let _ = tests.kill();
+    let status = tests.wait()?;
+    // Job termination can finish asynchronously while files are still open.
+    for _ in 0..100 {
+        if std::fs::remove_dir_all(root.path()).is_ok() {
+            return check(status);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    root.close()?;
+    check(status)
+}
+
+#[cfg(windows)]
+pub fn contain() -> io::Result<()> {
+    use std::mem::size_of_val;
+    use windows_sys::Win32::System::{JobObjects::*, Threading::GetCurrentProcess};
+
+    // Keep the only job handle until process exit. All descendants inherit
+    // membership, including herdr and the replacement launched by --upgrade.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if job.is_null()
+            || SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            ) == 0
+            || AssignProcessToJobObject(job, GetCurrentProcess()) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}

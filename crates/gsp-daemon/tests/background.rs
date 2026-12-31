@@ -11,14 +11,14 @@ use std::{
 
 use gsp_herdr_client::Connection;
 
+mod common;
+
 struct Home(tempfile::TempDir);
 impl Home {
     fn new() -> io::Result<Self> {
-        #[cfg(unix)]
-        let dir = tempfile::tempdir_in("/tmp")?;
-        #[cfg(windows)]
-        let dir = tempfile::tempdir()?;
-        Ok(Self(dir))
+        Ok(Self(tempfile::tempdir_in(
+            env::var_os("GSP_TEST_ROOT").unwrap(),
+        )?))
     }
     fn path(&self) -> &Path {
         self.0.path()
@@ -95,9 +95,14 @@ fn connect(home: &Path) -> io::Result<Client> {
 }
 
 fn main() -> io::Result<()> {
-    if env::args().nth(1).as_deref() == Some("serve") {
-        return stub();
+    match env::args().nth(1).as_deref() {
+        Some("serve") => return stub(),
+        Some("supervise") => return common::supervise(),
+        Some("tests") => {}
+        _ => return common::run(),
     }
+    #[cfg(windows)]
+    common::contain()?;
     if let Some(file) = env::var_os("GSP_TEST_HERDR") {
         real(Path::new(&file))?;
     }
@@ -132,10 +137,11 @@ fn main() -> io::Result<()> {
     let other = home.path().join("other");
     std::fs::create_dir(&other)?;
     let second = client.create(&other)?;
-    assert_eq!(
-        std::fs::read(home.path().join("argv"))?,
-        serde_json::to_vec(&[&binary])?
-    );
+    #[cfg(unix)]
+    let shell_argv = serde_json::to_vec(&(&binary, "-l"))?;
+    #[cfg(windows)]
+    let shell_argv = serde_json::to_vec(&[&binary])?;
+    assert_eq!(std::fs::read(home.path().join("argv"))?, shell_argv);
     assert_eq!(client.sessions()?, [second.clone(), session.clone()]);
     client.activity(session.id)?;
     assert!(client.activity(999).is_err());
@@ -170,10 +176,7 @@ fn main() -> io::Result<()> {
     std::fs::write(home.path().join("exit"), [])?;
     assert!(!client.sidebar()?.rows[0].live);
     let resumed = client.reopen(session.id)?;
-    assert_eq!(
-        std::fs::read(home.path().join("argv"))?,
-        serde_json::to_vec(&[&binary])?
-    );
+    assert_eq!(std::fs::read(home.path().join("argv"))?, shell_argv);
     assert_eq!(resumed.id, session.id);
     assert_eq!(resumed.workspace, session.workspace);
     assert_ne!(resumed.terminal, session.terminal);
