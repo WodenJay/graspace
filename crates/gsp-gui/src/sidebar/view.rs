@@ -322,6 +322,7 @@ impl Render for Desktop {
             self.leaving_quick = None;
         }
         self.update_picker(window, cx);
+        self.update_past(window, cx);
         let row = self.sidebar.current();
         let layer = layer
             .capture_key_down(cx.listener(Self::key))

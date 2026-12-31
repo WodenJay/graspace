@@ -287,6 +287,15 @@ pub async fn drive(
                     _ => w.click(id, cx),
                 }
             })?,
+            "scroll" => {
+                let (target, delta) = value
+                    .split_once(' ')
+                    .context("expected target and pixels")?;
+                let delta = ScrollDelta::Pixels(point(px(0.), px(delta.parse()?)));
+                handle.update(cx, |_, w, cx| {
+                    w.scroll(SharedString::from(target.to_owned()), delta, cx);
+                })?;
+            }
             "drag-sidebar" | "reset-sidebar" | "sidebar-width" => {
                 handle.update(cx, |_, w, cx| {
                     w.render_frame(cx);

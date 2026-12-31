@@ -176,6 +176,8 @@ pub enum Request {
     UndoRemove(u64),
     RemovedConversations,
     HistoryFolders,
+    Conversations(u64),
+    OpenConversation(u64, String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -197,6 +199,7 @@ pub enum Reply {
     Removal(Removal),
     RemovedConversations(std::collections::BTreeSet<String>),
     HistoryFolders(Option<Vec<HistoryFolder>>),
+    Conversations(Option<Vec<PastConversation>>),
 }
 
 pub type Response = Result<Reply, Failure>;

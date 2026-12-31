@@ -31,6 +31,13 @@ pub struct Workspace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PastConversation {
+    pub id: String,
+    pub title: String,
+    pub last_used: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryFolder {
     pub directory: std::path::PathBuf,
     pub last_used: i64,

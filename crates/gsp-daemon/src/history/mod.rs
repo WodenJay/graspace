@@ -1,4 +1,5 @@
 mod index;
+mod past;
 mod record;
 
 use gsp_core::HistoryFolder;
@@ -16,14 +17,14 @@ use std::{
 // scan, and don't keep walking the disk when no window is using history.
 pub(super) struct History {
     refresh: mpsc::SyncSender<()>,
-    folders: Arc<Mutex<Option<Vec<HistoryFolder>>>>,
+    snapshot: Arc<Mutex<Option<Snapshot>>>,
 }
 
 impl History {
     pub fn start(home: &Path) -> Self {
         let (refresh, requests) = mpsc::sync_channel(1);
-        let folders = Arc::new(Mutex::new(None));
-        let snapshot = folders.clone();
+        let snapshot = Arc::new(Mutex::new(None));
+        let worker = snapshot.clone();
         let cache = home.join("history-v1");
         thread::spawn(move || {
             let mut index = None;
@@ -31,20 +32,30 @@ impl History {
                 let index = index.get_or_insert_with(|| Index::load(cache.clone()));
                 index.refresh();
                 let result = summarize(index);
-                *snapshot.lock().unwrap() = Some(result);
+                *worker.lock().unwrap() = Some(result);
                 thread::sleep(Duration::from_secs(2));
             }
         });
-        Self { refresh, folders }
+        Self { refresh, snapshot }
     }
 
     pub fn folders(&self) -> Option<Vec<HistoryFolder>> {
         let _ = self.refresh.try_send(());
-        self.folders.lock().unwrap().clone()
+        self.snapshot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|s| s.folders.clone())
     }
 }
 
-fn summarize(index: &Index) -> Vec<HistoryFolder> {
+struct Snapshot {
+    folders: Vec<HistoryFolder>,
+    past: past::Past,
+}
+
+fn summarize(index: &Index) -> Snapshot {
+    let mut past = past::Past::default();
     let today = Zoned::now();
     let mut folders = HashMap::new();
     let mut directories = HashMap::new();
@@ -53,6 +64,7 @@ fn summarize(index: &Index) -> Vec<HistoryFolder> {
             .entry(&record.directory)
             .or_insert_with(|| crate::records::directory_key(&record.directory).ok());
         let Some(key) = key else { continue };
+        past.add(key, record);
         let folder = folders.entry(key.clone()).or_insert_with(|| HistoryFolder {
             directory: record.directory.clone(),
             last_used: record.last_used,
@@ -79,5 +91,6 @@ fn summarize(index: &Index) -> Vec<HistoryFolder> {
             .cmp(&a.last_used)
             .then(a.directory.cmp(&b.directory))
     });
-    folders
+    past.sort();
+    Snapshot { folders, past }
 }

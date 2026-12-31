@@ -122,6 +122,21 @@ impl Client {
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
+    pub fn open_conversation(&self, workspace: u64, id: &str) -> io::Result<Session> {
+        match self.request(Request::OpenConversation(workspace, id.to_owned()))? {
+            Reply::Created(session) => Ok(session),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn conversations(
+        &self,
+        workspace: u64,
+    ) -> io::Result<Option<Vec<gsp_core::PastConversation>>> {
+        match self.request(Request::Conversations(workspace))? {
+            Reply::Conversations(rows) => Ok(rows),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
     pub fn history_folders(&self) -> io::Result<Option<Vec<gsp_core::HistoryFolder>>> {
         match self.request(Request::HistoryFolders)? {
             Reply::HistoryFolders(folders) => Ok(folders),
@@ -317,6 +332,12 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         };
         let mut viewing = None;
         let result: io::Result<Reply> = (|| match request {
+            Request::OpenConversation(workspace, id) => Ok(Reply::Created(
+                sessions.open_conversation(&history, workspace, id)?,
+            )),
+            Request::Conversations(id) => {
+                Ok(Reply::Conversations(sessions.conversations(&history, id)?))
+            }
             Request::HistoryFolders => Ok(Reply::HistoryFolders(history.folders())),
             Request::Sessions => Ok(Reply::Sessions(sessions.list())),
             Request::Organize(change) => {

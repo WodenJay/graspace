@@ -258,6 +258,69 @@ impl Sessions {
         Ok(Removal::Done)
     }
 
+    pub fn open_conversation(
+        &mut self,
+        history: &crate::history::History,
+        workspace_id: u64,
+        id: String,
+    ) -> io::Result<Session> {
+        use crate::records::directory_key;
+        use gsp_core::Failure::ConversationNotFound;
+        if workspace_id == gsp_core::PLAYGROUND
+            || self.records.removed_conversations().contains(&id)
+        {
+            return Err(ConversationNotFound.into());
+        }
+        let directory = self.records.workspace(workspace_id)?.directory;
+        if let Some(row) = self
+            .records
+            .rows()
+            .iter()
+            .rev()
+            .find(|row| {
+                row.workspace_id == workspace_id
+                    && row.agent.as_ref().is_some_and(|a| {
+                        a.duplicate.is_none() && a.conversation.as_ref() == Some(&id)
+                    })
+            })
+            .cloned()
+        {
+            self.records.change(|r| r.unarchive(row.id))?;
+            return Ok(row);
+        }
+
+        // Use pi's original spelling for its directory bucket. The backend
+        // checks the current header and passes only a validated id to pi.
+        let key = directory_key(&directory)?;
+        let (workspace, row) = history.find(&key, &id).ok_or(ConversationNotFound)?;
+        if directory_key(&workspace)? != key {
+            return Err(ConversationNotFound.into());
+        }
+        self.launch(
+            Session {
+                id: self.records.next_id(),
+                workspace_id,
+                workspace,
+                terminal: String::new(),
+                agent: Some(gsp_core::Agent {
+                    conversation: Some(id),
+                    title: Some(row.title),
+                    ..Default::default()
+                }),
+            },
+            None,
+        )
+    }
+
+    pub fn conversations(
+        &self,
+        history: &crate::history::History,
+        id: u64,
+    ) -> io::Result<Option<Vec<gsp_core::PastConversation>>> {
+        let directory = self.records.workspace(id)?.directory;
+        Ok(history.conversations(&directory, self.records.removed_conversations()))
+    }
+
     pub fn removed_conversations(&self) -> std::collections::BTreeSet<String> {
         self.records.removed_conversations().clone()
     }

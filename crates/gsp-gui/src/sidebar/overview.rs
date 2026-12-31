@@ -34,12 +34,13 @@ fn age(row: &SessionRow, now: u64) -> String {
 }
 
 impl Desktop {
-    pub(super) fn overview(&self, id: u64, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn overview_header(&self, id: u64, cx: &mut Context<Self>) -> Div {
         let colors = self.colors();
         let workspace = self.sidebar.workspace(id);
         let path = workspace_label(&workspace.directory);
         let groups = self.sidebar.overview(id);
-        let empty = groups.is_empty() || id == PLAYGROUND;
+        let history = self.past.as_ref().filter(|past| !past.rows.is_empty());
+        let empty = (groups.is_empty() && history.is_none()) || id == PLAYGROUND;
         let mut content = div().w_full().max_w(px(780.)).flex_none();
         if id != PLAYGROUND {
             let header = div()
@@ -119,7 +120,7 @@ impl Desktop {
                     })
                     .child(div().mt(px(space::LG)).child(self.start_button(id, cx))),
             );
-        } else {
+        } else if !groups.is_empty() {
             if groups[0].0 == Status::None {
                 content = content.child(
                     div()
@@ -164,17 +165,9 @@ impl Desktop {
                     .children(rows.into_iter().map(|row| self.overview_row(row, now, cx)));
             }
         }
-        div()
-            .id(("overview", id))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .items_center()
-            .px(px(space::XL))
-            .py(px(space::INDENT))
-            .child(content)
+        content
+            .pt(px(space::INDENT))
+            .when_some(history, |el, past| el.child(self.past_filter(past)))
     }
 
     fn start_button(&self, id: u64, cx: &mut Context<Self>) -> ButtonGroup {

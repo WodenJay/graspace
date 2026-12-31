@@ -4,6 +4,7 @@ mod dropdown;
 mod first_open;
 mod menus;
 mod overview;
+mod past;
 mod resize;
 mod selection;
 mod settings;
@@ -63,6 +64,7 @@ enum Action {
 enum Command {
     AddWorkspace(PathBuf),
     Create(u64, Kind),
+    Conversation(u64, String),
     Manage(Action, bool),
     Restore(u64),
     Activity(u64),
@@ -94,6 +96,9 @@ impl Command {
                 client.organize(change)?;
                 Ok(Outcome::Workspace)
             }
+            Self::Conversation(workspace, id) => Ok(Outcome::Select(
+                client.open_conversation(workspace, &id)?.id,
+            )),
             Self::Create(id, Kind::Agent) => Ok(Outcome::Select(client.create_agent(id)?.id)),
             Self::Create(id, Kind::Terminal) => Ok(Outcome::Select(client.create(id)?.id)),
             Self::Manage(Action::Resume(id), confirmed) => {
@@ -147,6 +152,7 @@ impl Command {
 pub struct Desktop {
     sidebar: Selection,
     first_open: Option<first_open::Picker>,
+    past: Option<past::Past>,
     page: Option<browse::Page>,
     quick: Option<browse::Quick>,
     items: Vec<workspaces::Item>,
@@ -222,6 +228,7 @@ impl Desktop {
             items: workspaces::items(&sidebar),
             sidebar,
             first_open: None,
+            past: None,
             page: None,
             quick: None,
             menu: None,
@@ -268,6 +275,7 @@ impl Desktop {
                             command,
                             Some(
                                 Command::Create(..)
+                                    | Command::Conversation(..)
                                     | Command::Manage(Action::Resume(_), _)
                                     | Command::Restore(_)
                             )
