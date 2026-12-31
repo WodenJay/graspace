@@ -29,7 +29,7 @@ fn name(text: &str) -> Result<String, Failure> {
     Ok(text.to_owned())
 }
 
-fn directory_key(path: &std::path::Path) -> Result<std::path::PathBuf, Failure> {
+pub(crate) fn directory_key(path: &std::path::Path) -> Result<std::path::PathBuf, Failure> {
     if !path.is_absolute() || !path.is_dir() {
         return Err(Failure::WorkspaceNotFound(path.to_owned()));
     }

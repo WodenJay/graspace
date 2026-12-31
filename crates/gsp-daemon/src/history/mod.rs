@@ -26,10 +26,11 @@ impl History {
         let snapshot = folders.clone();
         let cache = home.join("history-v1");
         thread::spawn(move || {
-            let mut index = Index::load(cache);
+            let mut index = None;
             while requests.recv().is_ok() {
+                let index = index.get_or_insert_with(|| Index::load(cache.clone()));
                 index.refresh();
-                let result = summarize(&index);
+                let result = summarize(index);
                 *snapshot.lock().unwrap() = Some(result);
                 thread::sleep(Duration::from_secs(2));
             }
@@ -48,15 +49,9 @@ fn summarize(index: &Index) -> Vec<HistoryFolder> {
     let mut folders = HashMap::new();
     let mut directories = HashMap::new();
     for record in index.conversations().filter(|c| !c.subagent) {
-        let key = directories.entry(&record.directory).or_insert_with(|| {
-            let path = record.directory.canonicalize().ok()?;
-            if !path.is_dir() {
-                return None;
-            }
-            #[cfg(windows)]
-            let path = std::path::PathBuf::from(path.to_string_lossy().to_lowercase());
-            Some(path)
-        });
+        let key = directories
+            .entry(&record.directory)
+            .or_insert_with(|| crate::records::directory_key(&record.directory).ok());
         let Some(key) = key else { continue };
         let folder = folders.entry(key.clone()).or_insert_with(|| HistoryFolder {
             directory: record.directory.clone(),

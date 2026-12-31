@@ -1,6 +1,7 @@
 //! What Graspace remembers about sessions between runs.
 mod format;
 mod organization;
+pub(crate) use organization::directory_key;
 
 use gsp_core::{Agent, Label, Launch, Organize, Session, SessionRow, Sidebar};
 use organization::{Completion, Organization};

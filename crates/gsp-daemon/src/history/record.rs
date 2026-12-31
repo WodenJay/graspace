@@ -67,8 +67,13 @@ struct Entry<'a> {
 }
 
 fn title(text: &str) -> Option<String> {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!text.is_empty()).then(|| text.chars().take(160).collect())
+    let text: String = text
+        .trim()
+        .chars()
+        .take(160)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    (!text.is_empty()).then_some(text)
 }
 
 fn first_user(line: &[u8]) -> Option<String> {
@@ -108,6 +113,16 @@ impl Conversation {
             return Ok(None);
         };
         if header.r#type != "session" || header.id.is_empty() || !header.cwd.is_absolute() {
+            return Ok(None);
+        }
+        // A damaged header must not make the background scan contact a UNC share.
+        #[cfg(windows)]
+        if let Some(std::path::Component::Prefix(prefix)) = header.cwd.components().next()
+            && !matches!(
+                prefix.kind(),
+                std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+            )
+        {
             return Ok(None);
         }
         let Ok(start) = header.timestamp.parse::<Timestamp>() else {

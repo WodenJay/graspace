@@ -179,7 +179,9 @@ impl Desktop {
             let ink = if primary { c.pane } else { c.ink };
             div()
                 .id(id)
+                .role(Role::Button)
                 .keyboard(c)
+                .test_support()
                 .cursor_pointer()
                 .flex()
                 .items_center()
@@ -215,7 +217,13 @@ impl Desktop {
             } else {
                 "Playground"
             },
-            "Temporary folder",
+            if self.sidebar.workspace(gsp_core::PLAYGROUND).directory
+                == std::env::temp_dir().join("graspace-playground")
+            {
+                "Temporary folder"
+            } else {
+                ""
+            },
             false,
         )
         .on_click(cx.listener(|this, _, _, cx| this.new_session(cx)));
@@ -285,9 +293,12 @@ impl Desktop {
                             .into_owned();
                         let label = workspace_label(&path);
                         let age = last_used(row.last_used);
+                        let full_path = label.clone();
                         Some(
                             div()
                                 .id(SharedString::from(format!("history-{index}")))
+                                .role(Role::Button)
+                                .test_support()
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
@@ -296,7 +307,7 @@ impl Desktop {
                                 .px(px(space::MD))
                                 .rounded(px(radius::ROW))
                                 .when(index == picker.selected, |el| el.bg(rgb(c.selected)))
-                                .hover(move |el| el.bg(rgb(c.selected)))
+                                .hover(move |el| el.bg(rgba(c.hover)))
                                 .child(
                                     div()
                                         .flex_1()
@@ -317,6 +328,9 @@ impl Desktop {
                                 )
                                 .when(chart >= 24, |el| el.child(activity(row, chart, c)))
                                 .child(totals(row.count.to_string(), age, c))
+                                .tooltip(move |w, cx| {
+                                    component::tooltip::Tooltip::new(full_path.clone()).build(w, cx)
+                                })
                                 .on_click(cx.listener(move |this, _, _, _| {
                                     let _ = this.commands.send(Command::AddWorkspace(path.clone()));
                                 })),
