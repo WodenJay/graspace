@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use gsp_core::Session;
 use gsp_daemon::Client;
 use gsp_herdr_client::{Connection, Output};
-use gsp_terminal::{Frame, Screen};
+use gsp_terminal::{Frame, KeyPress, Screen};
 use std::{
     env,
     path::PathBuf,
@@ -118,6 +118,15 @@ impl Shell {
             };
             match rx.recv_timeout(timeout) {
                 Ok(Input::Bytes(bytes)) => viewer.input(&bytes)?,
+                Ok(Input::Key(key)) => {
+                    let bytes = screen.key(key).map_err(anyhow::Error::from_boxed)?;
+                    if !bytes.is_empty() {
+                        viewer.input(&bytes)?;
+                    }
+                }
+                Ok(Input::Paste(text)) => {
+                    viewer.input(&screen.paste(text).map_err(anyhow::Error::from_boxed)?)?
+                }
                 Ok(Input::Resize((cols, rows))) => {
                     viewer.resize(cols, rows)?;
                     screen
@@ -134,5 +143,7 @@ pub type Grid = (u16, u16);
 pub type Latest = Arc<Mutex<Option<Result<Arc<Frame>>>>>;
 pub enum Input {
     Bytes(Vec<u8>),
+    Key(KeyPress),
+    Paste(String),
     Resize(Grid),
 }

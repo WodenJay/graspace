@@ -1,0 +1,17 @@
+Invoke-Window @(
+    'wait PS >'
+    'type ("'
+    'wait ("'
+    'mark nihao'
+    'capture composition'
+    'commit 你好'
+    'paste ".Length + 4100)'
+    'key enter'
+    'wait 4102'
+    'type Write-Hos'
+    'key tab'
+    'wait Write-Host'
+    'key ctrl-c'
+    'wait-count 3 PS >'
+    'capture input'
+)

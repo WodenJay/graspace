@@ -15,7 +15,9 @@ pub struct Pane {
     pub error: Option<String>,
     title: String,
     workspace: String,
-    tx: Sender<Input>,
+    pub(crate) tx: Sender<Input>,
+    pub(crate) composition: input::Composition,
+    pub(crate) selected_text: fn(&Pane) -> Option<String>,
     grid: Grid,
     blink_on: bool,
 }
@@ -30,6 +32,13 @@ impl Pane {
     pub fn new(shell: Shell, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        cx.on_blur(&focus, window, Self::blur_input).detach();
+        cx.observe_window_activation(window, |pane, window, cx| {
+            if !window.is_window_active() {
+                pane.unmark_text(window, cx);
+            }
+        })
+        .detach();
         let path = &shell.session.workspace;
         let title = path
             .file_name()
@@ -81,6 +90,8 @@ impl Pane {
                 background: 0x111214,
                 ..Default::default()
             }),
+            composition: Default::default(),
+            selected_text: |_| None,
             blink_on: true,
             error: None,
         }
@@ -105,12 +116,8 @@ impl Render for Pane {
             .px(px(24.))
             .pb(px(24.))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|pane, event, _, cx| {
-                if let Some(bytes) = input::encode(event) {
-                    let _ = pane.tx.send(Input::Bytes(bytes));
-                    cx.stop_propagation();
-                }
-            }))
+            .key_context("Terminal")
+            .on_key_down(cx.listener(Self::key_down))
             .child(
                 div()
                     .flex()
@@ -134,7 +141,15 @@ impl Render for Pane {
                             .child(self.workspace.clone()),
                     ),
             )
-            .child(render::terminal(self.frame.clone(), self.blink_on))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(render::terminal(self.frame.clone(), self.blink_on))
+                    .child(self.input_layer(cx)),
+            )
             .when(self.error.is_some(), |el| {
                 el.child("Shell disconnected. Reopen Graspace to reconnect.")
             })

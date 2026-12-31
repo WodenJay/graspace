@@ -57,7 +57,20 @@ pub async fn drive(
         match op {
             "type" => handle.update(cx, |_, w, cx| w.input(value, cx))?,
             "key" => handle.update(cx, |_, w, cx| w.press(value, cx))?,
-            "wait" => {
+            "mark" | "commit" | "paste" => handle.update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx| match op {
+                    "mark" => pane.replace_and_mark_text_in_range(None, value, None, window, cx),
+                    "commit" => pane.replace_text_in_range(None, value, window, cx),
+                    _ => pane.paste(ClipboardItem::new_string(value.into()), window, cx),
+                });
+            })?,
+            "wait" | "wait-count" => {
+                let (count, value) = if op == "wait-count" {
+                    let (n, text) = value.split_once(' ').unwrap();
+                    (n.parse::<usize>()?, text)
+                } else {
+                    (1, value)
+                };
                 let deadline = Instant::now() + Duration::from_secs(15);
                 loop {
                     let (error, screen) = cx.update(|cx| {
@@ -85,7 +98,7 @@ pub async fn drive(
                     if let Some(error) = error {
                         bail!("{error}");
                     }
-                    if screen.contains(value) {
+                    if screen.matches(value).count() >= count {
                         break;
                     }
                     ensure!(
