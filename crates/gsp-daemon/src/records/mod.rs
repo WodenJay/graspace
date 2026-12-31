@@ -57,6 +57,21 @@ pub struct Records {
     organization: Organization,
 }
 
+/// Moves a session to a terminal that was just launched for it.
+pub fn relaunch(session: &mut Session, terminal: String) {
+    session.terminal = terminal;
+    if let Some(agent) = &mut session.agent {
+        agent.launch = Launch::Direct;
+        detach(agent);
+    }
+}
+
+/// Forgets what only a running agent process could tell.
+fn detach(agent: &mut Agent) {
+    agent.reporter = None;
+    agent.duplicate = None;
+}
+
 impl Records {
     pub fn rows(&self) -> &[Session] {
         &self.rows
@@ -134,8 +149,7 @@ impl Records {
         for row in &mut self.rows {
             row.terminal.clear();
             if let Some(agent) = &mut row.agent {
-                agent.reporter = None;
-                agent.duplicate = None;
+                detach(agent);
             }
         }
     }
@@ -161,9 +175,9 @@ impl Records {
         true
     }
 
-    /// The agent now reporting from a terminal. One that starts after an
+    /// Records that an agent reports from a terminal. One that starts after an
     /// earlier agent exited to its shell gets a row of its own.
-    pub fn reporting_agent(&mut self, terminal: &str) -> Option<&mut Agent> {
+    pub fn start_reporting(&mut self, terminal: &str) -> Option<&mut Agent> {
         let row = self.at(terminal)?;
         if row.agent.is_some() && row.running_agent().is_none() {
             self.new_conversation(terminal, Agent::default());
@@ -180,8 +194,7 @@ impl Records {
         let row = self.rows.iter_mut().find(|row| row.terminal == terminal);
         if let Some(agent) = row.and_then(|row| row.agent.as_mut()) {
             agent.launch = Launch::Returned;
-            agent.duplicate = None;
-            agent.reporter = None;
+            detach(agent);
         }
     }
 

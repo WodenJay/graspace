@@ -16,6 +16,8 @@ pub struct Tracker {
     clear: Option<Instant>,
     child_seen: bool,
     status: Status,
+    // The turn this terminal has shown as done since it was last seen working.
+    done: Option<u64>,
     viewed: Weak<()>,
 }
 
@@ -87,18 +89,26 @@ impl Tracker {
         row: &Session,
         state: Option<&LiveTerminal>,
     ) -> bool {
+        let status = state
+            .and_then(|state| state.status.as_deref())
+            .map_or(Status::None, |status| gsp_agents::DEFAULT.status(status));
+        let turn = state
+            .filter(|_| status == Status::Done)
+            .map(|state| state.turn);
+        let repeated = turn.is_some() && self.done == turn;
+        self.done = turn;
         self.status = Status::None;
-        let Some(state) = state.filter(|_| row.running_agent().is_some()) else {
+        if row.running_agent().is_none() {
+            return false;
+        }
+        self.status = status;
+        let Some(turn) = turn else {
             return false;
         };
-        if let Some(status) = &state.status {
-            self.status = gsp_agents::DEFAULT.status(status);
-        }
-        if self.status != Status::Done {
-            return false;
-        }
         // A reattached viewer sees the current turn, not necessarily a new one.
-        let finished = records.finish_turn(row.id, state.turn, !self.is_viewed());
+        // Neither does switching conversations finish it again.
+        let unread = !self.is_viewed() && !repeated;
+        let finished = records.finish_turn(row.id, turn, unread) && !repeated;
         if !records.unread(row.id) {
             self.status = Status::None;
         }
@@ -126,7 +136,7 @@ impl Tracker {
             }
             return;
         }
-        let Some(agent) = records.reporting_agent(terminal) else {
+        let Some(agent) = records.start_reporting(terminal) else {
             return;
         };
         match report {
@@ -289,6 +299,22 @@ mod tests {
         assert_eq!((alert.session, alert.status), (1, Status::Done));
         assert_eq!(alert.title, "About x");
         assert_eq!(f.ids(), [1]);
+    }
+
+    #[test]
+    fn switching_conversations_does_not_finish_the_same_turn_again() {
+        let mut f = Fixture::new();
+        f.set("a", Some(false), "done", 1);
+        assert!(f.check("a", conversation("x")).is_some());
+        for id in ["y", "x"] {
+            assert!(f.check("a", conversation(id)).is_none());
+            let row = f.records.at("a").unwrap().id;
+            assert!(!f.records.unread(row));
+        }
+        f.set("a", Some(false), "working", 1);
+        f.check("a", vec![]);
+        f.set("a", Some(false), "done", 2);
+        assert_eq!(f.check("a", vec![]).unwrap().session, 1);
     }
 
     #[test]

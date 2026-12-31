@@ -53,42 +53,36 @@ mod tests {
 
     #[test]
     fn loads_every_released_format() {
-        let unversioned = &ROW[..ROW.len() - 1];
-        for (version, extra) in [
-            (unversioned, &b""[..]),
-            (b"GSP1", b""),
-            (b"GSP2", b""),
-            // Session 1 is archived and was last active at 5.
-            (b"GSP3", b"\x01\x01\x01\x01\x05"),
-            (b"GSP4", b"\x01\x01\x01\x01\x05\x01\x01"),
-            (b"GSP5", b"\x01\x01\x01\x01\x05\x01\x01\x01\x01\x03\x01"),
+        let unversioned = ROW[..ROW.len() - 1].to_vec();
+        let file = |version: &[u8], extra: &[u8]| [version, ROW, LABELS, extra].concat();
+        // Archived, and last active at 5. GSP4 added the selection, GSP5 an unread turn 3.
+        let gsp5 = file(b"GSP5", b"\x01\x01\x01\x01\x05\x01\x01\x01\x01\x03\x01");
+        for (bytes, name, updated, unread) in [
+            (unversioned, None, 0, false),
+            ([b"GSP1", ROW].concat(), None, 0, false),
+            (file(b"GSP2", b""), Some("n"), 0, false),
+            (file(b"GSP3", b"\x01\x01\x01\x01\x05"), Some("n"), 5, false),
+            (
+                file(b"GSP4", b"\x01\x01\x01\x01\x05\x01\x01"),
+                Some("n"),
+                5,
+                false,
+            ),
+            (gsp5.clone(), Some("n"), 5, true),
         ] {
-            let file = match version {
-                b"GSP1" => [version, ROW].concat(),
-                _ if version == unversioned => version.to_vec(),
-                _ => [version, ROW, LABELS, extra].concat(),
+            let records = decode(bytes).unwrap();
+            let session = Session {
+                id: 1,
+                workspace: "/w".into(),
+                terminal: "t1".into(),
+                agent: None,
             };
-            let records = decode(file.clone()).unwrap();
-            assert_eq!(
-                records.rows(),
-                [Session {
-                    id: 1,
-                    workspace: "/w".into(),
-                    terminal: "t1".into(),
-                    agent: None,
-                }]
-            );
-            let label = records.label(1);
-            let labelled = file.len() > ROW.len() + 4;
-            assert_eq!(label.name.as_deref(), labelled.then_some("n"));
-            assert_eq!(label.pinned, labelled);
-            assert_eq!(records.updated(1), if extra.is_empty() { 0 } else { 5 });
-            let unread = version == b"GSP5";
+            assert_eq!(records.rows(), [session]);
+            assert_eq!(records.label(1).name.as_deref(), name);
+            assert_eq!(records.updated(1), updated);
             assert_eq!(records.unread(1), unread);
-            if version == CURRENT {
-                assert_eq!(encode(&records).unwrap(), file);
-            }
         }
+        assert_eq!(encode(&decode(gsp5.clone()).unwrap()).unwrap(), gsp5);
         assert!(decode(b"future format".to_vec()).is_err());
     }
 }

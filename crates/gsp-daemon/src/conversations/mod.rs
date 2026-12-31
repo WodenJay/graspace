@@ -19,8 +19,7 @@ pub use tracker::View;
 struct Observer {
     viewer: Viewer,
     parser: Parser,
-    pending: Vec<(Instant, Report)>,
-    offset: u64,
+    inbox: Inbox,
     messages: Messages,
     tracker: Tracker,
 }
@@ -50,8 +49,7 @@ impl Observers {
         let observer = Observer {
             viewer: backend.observe(terminal)?,
             parser: Parser::default(),
-            pending: Vec::new(),
-            offset: 0,
+            inbox: Default::default(),
             messages: Default::default(),
             tracker: Default::default(),
         };
@@ -83,10 +81,12 @@ impl Observers {
             if !open {
                 closed.push(terminal.clone());
             }
-            let reports = observer.confirm(row, events, check, now, |row, event| {
-                let registry = accepted.get_or_insert_with(|| backend.accepted());
-                verified_offset(registry, row, event)
-            });
+            let reports = observer
+                .inbox
+                .confirm(row, events, check, now, |row, event| {
+                    let registry = accepted.get_or_insert_with(|| backend.accepted());
+                    verified_offset(registry, row, event)
+                });
             if !reports.is_empty() || (check && row.agent.is_some()) || observer.tracker.due(now) {
                 due.push((terminal.clone(), reports));
             }
@@ -135,7 +135,16 @@ impl Observer {
         }
         (reports, true)
     }
+}
 
+/// Reports that herdr-core has yet to confirm.
+#[derive(Default)]
+struct Inbox {
+    pending: Vec<(Instant, Report)>,
+    offset: u64,
+}
+
+impl Inbox {
     /// Keeps the reports that herdr-core accepted. Its registry writer runs
     /// asynchronously, so give a matching report a bounded retry without
     /// blocking other terminals or the GUI.
@@ -211,4 +220,32 @@ fn belongs_to(reporter: u32, foreground: u32) -> bool {
         current = parent;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_briefly_for_herdr_core_to_confirm_a_report_once() {
+        let row = Session {
+            id: 1,
+            workspace: "/w".into(),
+            terminal: "a".into(),
+            agent: None,
+        };
+        let clear = || vec![Report::Clear { pid: 1, time: 0 }];
+        let start = Instant::now();
+        let mut inbox = Inbox::default();
+        let mut confirm = |events, after, offset: Option<u64>| {
+            let now = start + Duration::from_millis(after);
+            inbox.confirm(&row, events, true, now, |_, _| offset).len()
+        };
+        assert_eq!(confirm(clear(), 0, None), 0);
+        assert_eq!(confirm(vec![], 500, Some(7)), 1);
+        assert_eq!(confirm(clear(), 600, Some(7)), 0, "replayed");
+        assert_eq!(confirm(clear(), 700, None), 0);
+        assert_eq!(confirm(vec![], 1700, None), 0, "gives up");
+        assert_eq!(confirm(vec![], 1800, Some(9)), 0);
+    }
 }

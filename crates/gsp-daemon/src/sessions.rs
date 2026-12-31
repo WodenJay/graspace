@@ -2,9 +2,9 @@
 use crate::{
     backend::Backend,
     conversations::{Observers, View},
-    records::Store,
+    records::{Store, relaunch},
 };
-use gsp_core::{Launch, Notification, Organize, Session, SessionRow, Sidebar, Status};
+use gsp_core::{Notification, Organize, Session, SessionRow, Sidebar, Status};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -122,14 +122,10 @@ impl Sessions {
     }
 
     fn launch(&mut self, mut session: Session, shell: Option<&Path>) -> io::Result<Session> {
-        session.terminal =
-            self.backend
-                .create(&session.workspace, session.agent.as_ref(), shell)?;
-        if let Some(agent) = &mut session.agent {
-            agent.launch = Launch::Direct;
-            agent.reporter = None;
-            agent.duplicate = None;
-        }
+        let terminal = self
+            .backend
+            .create(&session.workspace, session.agent.as_ref(), shell)?;
+        relaunch(&mut session, terminal);
         let recorded = self
             .observers
             .attach(&self.backend, &session.terminal)

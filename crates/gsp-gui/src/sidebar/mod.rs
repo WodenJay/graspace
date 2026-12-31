@@ -6,7 +6,7 @@ mod selection;
 mod settings;
 mod updates;
 mod view;
-use selection::Selection;
+use selection::{Change, Selection};
 pub use settings::set_theme;
 
 use crate::{pane::Pane, shell::Shell};
@@ -284,18 +284,24 @@ impl Desktop {
             return;
         };
         self.items = projects::items(&self.sidebar);
-        if change.open {
-            self.show(window, cx);
-        }
-        if change.reveal {
-            self.reveal_current();
-        }
-        if change.remember {
-            self.remember_selection();
-        }
-        if change.close {
-            self.pane = None;
-            self.update_viewing(window);
+        match change {
+            Change::Open => self.show(window, cx),
+            Change::Keep {
+                close,
+                reveal,
+                remember,
+            } => {
+                if reveal {
+                    self.reveal_current();
+                }
+                if remember {
+                    self.remember_selection();
+                }
+                if close {
+                    self.pane = None;
+                    self.update_viewing(window);
+                }
+            }
         }
         cx.notify();
     }
@@ -395,11 +401,7 @@ impl Desktop {
     }
 
     fn last_workspace(&self) -> &std::path::Path {
-        let last = self
-            .sidebar
-            .current()
-            .map(|row| row.session.id)
-            .or(self.sidebar.selected);
+        let last = self.sidebar.last_shown();
         &self
             .sidebar
             .rows

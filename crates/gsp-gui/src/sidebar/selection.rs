@@ -8,14 +8,16 @@ pub(super) struct Selection {
 }
 
 /// What a new list means for the window.
-#[derive(Debug, Default, PartialEq)]
-pub(super) struct Change {
+#[derive(Debug, PartialEq)]
+pub(super) enum Change {
     /// Show the current session as if the user had picked it.
-    pub open: bool,
-    /// The pane no longer shows a running terminal.
-    pub close: bool,
-    pub reveal: bool,
-    pub remember: bool,
+    Open,
+    Keep {
+        /// The pane no longer shows a running terminal.
+        close: bool,
+        reveal: bool,
+        remember: bool,
+    },
 }
 
 impl Deref for Selection {
@@ -47,6 +49,12 @@ impl Selection {
 
     pub fn current(&self) -> Option<&SessionRow> {
         self.index.map(|index| &self.sidebar.rows[index])
+    }
+
+    /// The current session, or the one shown when the window last had one.
+    pub fn last_shown(&self) -> Option<u64> {
+        let current = self.current().map(|row| row.session.id);
+        current.or(self.sidebar.selected)
     }
 
     /// False if the session is not in the active list.
@@ -109,21 +117,18 @@ impl Selection {
                 || a.session.id != b.session.id && !a.live
         });
         let change = match next {
-            None => Change {
+            None => Change::Keep {
                 close: true,
-                ..Default::default()
+                reveal: false,
+                remember: false,
             },
             // A dormant session starts work, so only the user opens one.
             Some(row)
                 if requested.is_some() || switched && !browsing && !row.session.is_dormant() =>
             {
-                Change {
-                    open: true,
-                    ..Default::default()
-                }
+                Change::Open
             }
-            Some(row) => Change {
-                open: false,
+            Some(row) => Change::Keep {
                 close: switched,
                 reveal: self.index != index || old.map(|r| r.group()) != Some(row.group()),
                 remember: both.is_some_and(|(a, b)| a.session.id != b.session.id),
@@ -167,14 +172,7 @@ mod tests {
         selection.current().map(|row| row.session.id)
     }
 
-    const OPEN: Change = Change {
-        open: true,
-        close: false,
-        reveal: false,
-        remember: false,
-    };
-    const CLOSE: Change = Change {
-        open: false,
+    const CLOSE: Change = Change::Keep {
         close: true,
         reveal: false,
         remember: false,
@@ -198,9 +196,10 @@ mod tests {
         let mut selection = Selection::new(list(&[(1, "a")]), None);
         let change = selection.refresh(list(&[(2, "a"), (1, "")]), None, false);
         assert_eq!(current(&selection), Some(2));
-        let expected = Change {
+        let expected = Change::Keep {
+            close: false,
+            reveal: false,
             remember: true,
-            ..Default::default()
         };
         assert_eq!(change, Some(expected), "the pane keeps its terminal");
         assert_eq!(
@@ -213,7 +212,7 @@ mod tests {
     fn replaces_a_removed_session_with_the_latest_running_one() {
         let next = || list(&[(4, "D"), (2, "b"), (3, "c"), (5, "")]);
         let mut selection = Selection::new(list(&[(1, "a")]), None);
-        assert_eq!(selection.refresh(next(), None, false), Some(OPEN));
+        assert_eq!(selection.refresh(next(), None, false), Some(Change::Open));
         assert_eq!(current(&selection), Some(3));
 
         let mut browsing = Selection::new(list(&[(1, "a")]), None);
@@ -231,13 +230,13 @@ mod tests {
         assert_eq!(current(&selection), Some(1));
         assert_eq!(
             selection.refresh(list(&[(1, "")]), Some(1), false),
-            Some(OPEN)
+            Some(Change::Open)
         );
     }
 
     #[test]
     fn shows_that_a_terminal_ended_unless_browsing() {
-        for (browsing, expected) in [(false, OPEN), (true, CLOSE)] {
+        for (browsing, expected) in [(false, Change::Open), (true, CLOSE)] {
             let mut selection = Selection::new(list(&[(1, "a")]), None);
             let mut ended = list(&[(1, "a")]);
             ended.rows[0].live = false;
