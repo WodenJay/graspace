@@ -1,6 +1,7 @@
 use super::{Action, Command, Desktop, ListTarget, view::*};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
+    base::A11yDisabledExt,
     component::{
         Icon, WindowExt,
         button::Button,
@@ -234,17 +235,28 @@ impl Desktop {
     pub(super) fn quick_layer(
         &self,
         q: &Quick,
+        height: f32,
         opacity: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = self.colors();
+        let top = if height < 600. {
+            space::XL
+        } else {
+            space::SEARCH_TOP
+        };
         let hits = self.sidebar.search(&q.input.read(cx).value());
         let selected = q.index.min(hits.len().saturating_sub(1));
         let mut results = div()
             .id("results")
             .track_scroll(&q.scroll)
             .overflow_y_scroll()
-            .max_h(px(340.));
+            .max_h(px((height
+                - top
+                - space::HEADER
+                - space::PAGE_Y
+                - space::LG)
+                .clamp(34., 340.)));
         if hits.is_empty() {
             results = results.child(
                 div()
@@ -271,9 +283,9 @@ impl Desktop {
                     .cursor_pointer()
                     .when(i == selected, |el| el.bg(rgb(colors.selected)))
                     .hover(move |el| el.bg(rgba(colors.hover)))
-                    .child(div().flex_1())
                     .child(
                         div()
+                            .max_w(relative(0.4))
                             .truncate()
                             .text_color(rgb(colors.muted))
                             .text_size(px(type_size::LABEL))
@@ -291,7 +303,7 @@ impl Desktop {
             .justify_center()
             .items_start()
             .opacity(opacity)
-            .pt(px(space::SEARCH_TOP))
+            .pt(px(top))
             .bg(rgba(crate::tokens::SCRIM))
             .child(
                 div()
@@ -315,7 +327,7 @@ impl Desktop {
             })
     }
 
-    fn filters(&self, page: &Page, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn filters(&self, page: &Page, compact: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let colors = self.colors();
         let mut tabs = div()
             .flex()
@@ -418,27 +430,32 @@ impl Desktop {
                 menu.scrollable(true)
             },
         );
-        div()
-            .flex()
-            .items_center()
-            .gap(px(space::SM))
-            .flex_none()
-            .child(tabs)
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&page.input).prefix(Icon::default().path("icons/search.svg")),
-                ),
-            )
-            .child(sort)
-            .child(filter)
+        let line = || div().flex().items_center().gap(px(space::SM));
+        let search = div()
+            .flex_1()
+            .min_w_0()
+            .child(Input::new(&page.input).prefix(Icon::default().path("icons/search.svg")));
+        let fields = line().child(tabs).child(search);
+        if compact {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::SM))
+                .child(fields)
+                .child(line().justify_between().child(sort).child(filter))
+        } else {
+            fields.child(sort).child(filter)
+        }
     }
 
     pub(super) fn sessions_page(
         &self,
         page: &Page,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = self.colors();
+        let compact = f32::from(window.viewport_size().width) - self.width(window) < 740.;
         let archived = page.archived;
         let rows = self.sidebar.page(
             archived,
@@ -545,7 +562,8 @@ impl Desktop {
                                     })),
                             )
                         })
-                        .on_click(cx.listener(move |this, _, w, cx| this.open_row(id, w, cx))),
+                        .on_click(cx.listener(move |this, _, w, cx| this.open_row(id, w, cx)))
+                        .a11y_disabled(false),
                 );
             }
         }
@@ -554,8 +572,12 @@ impl Desktop {
             .min_w_0()
             .flex()
             .flex_col()
-            .px(px(space::PAGE_X))
-            .pt(px(space::PAGE_Y - space::HEADER))
+            .px(px(if compact { space::MD } else { space::PAGE_X }))
+            .pt(px(if compact {
+                space::SM
+            } else {
+                space::PAGE_Y - space::HEADER
+            }))
             .items_center()
             .gap(px(space::LG))
             .child(
@@ -569,8 +591,17 @@ impl Desktop {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Sessions"),
             )
-            .child(div().w_full().max_w(px(756.)).child(self.filters(page, cx)))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(756.))
+                    .child(self.filters(page, compact, cx)),
+            )
             .when_some(self.error.clone(), |el, message| el.child(message))
-            .child(list.w_full().max_w(px(756.)))
+            .child(focus_scroll(
+                "browse-scroll",
+                &page.scroll,
+                list.w_full().max_w(px(756.)),
+            ))
     }
 }

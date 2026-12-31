@@ -26,6 +26,11 @@ pub fn initialize_size(window: &mut Window, cx: &mut App) {
     let icon = unsafe { GetClassLongPtrW(handle.hwnd.get() as _, GCLP_HICON) };
     assert_ne!(icon, 0, "missing window/taskbar icon");
     let scale = window.scale_factor();
+    let (width, height) = match std::env::var("GSP_SMOKE_SIZE").as_deref() {
+        Ok("small") => (600., 400.),
+        Ok("large") => (1280., 940.),
+        _ => (1280., 800.),
+    };
     // SAFETY: this window owns the HWND and we are on its GUI thread.
     let ok = unsafe {
         SetWindowPos(
@@ -33,8 +38,8 @@ pub fn initialize_size(window: &mut Window, cx: &mut App) {
             std::ptr::null_mut(),
             0,
             0,
-            (1280. * scale) as i32,
-            (800. * scale) as i32,
+            (width * scale) as i32,
+            (height * scale) as i32,
             SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER,
         )
     };
@@ -355,12 +360,31 @@ pub async fn drive(
                     ensure!(sidebar.workspaces.len() == 2 && sidebar.workspace(id).name == value);
                 }
             }
+            "disabled" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                ensure!(
+                    w.find(SharedString::from(value.to_owned())).disabled() == Some(true),
+                    "expected disabled control: {value}"
+                );
+                Ok(())
+            })??,
             "focused" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 let element = w.try_find(SharedString::from(value.to_owned()));
                 ensure!(
-                    element.is_some_and(|el| el.visible() && el.focused() == Some(true)),
-                    "expected focus on {value}"
+                    element.is_some_and(|el| {
+                        let bounds = el.bounds();
+                        el.visible()
+                            && bounds.left() >= px(0.)
+                            && bounds.right() <= w.viewport_size().width
+                            && bounds.top() >= px(0.)
+                            && bounds.bottom() <= w.viewport_size().height
+                            && el.focused() == Some(true)
+                    }),
+                    "expected focus on {value}, bounds {:?}, viewport {:?}",
+                    w.try_find(SharedString::from(value.to_owned()))
+                        .map(|el| el.bounds()),
+                    w.viewport_size()
                 );
                 Ok(())
             })??,

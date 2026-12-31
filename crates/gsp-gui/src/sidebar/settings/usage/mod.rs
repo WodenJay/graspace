@@ -6,7 +6,7 @@ use crate::{
     sidebar::view::icon,
     tokens::{radius, space, type_size},
 };
-use gpui_kit::{prelude::FluentBuilder, *};
+use gpui_kit::{base::A11yDisabledExt, prelude::FluentBuilder, *};
 use gsp_core::Usage;
 use jiff::{Zoned, civil::Date};
 use report::{Measure, Period, Report};
@@ -22,6 +22,7 @@ pub(super) struct Dashboard {
     day: Date,
     calendar: FocusHandle,
     bars: FocusHandle,
+    chart_offset: std::rc::Rc<std::cell::Cell<Pixels>>,
     pub scroll: ScrollHandle,
     _poll: Task<()>,
 }
@@ -70,6 +71,7 @@ impl Dashboard {
                     .await;
             }
         });
+        let scroll = ScrollHandle::new();
         Self {
             today,
             date: today,
@@ -80,7 +82,8 @@ impl Dashboard {
             day: today,
             calendar: cx.focus_handle().tab_index(0).tab_stop(true),
             bars: cx.focus_handle().tab_index(0).tab_stop(true),
-            scroll: ScrollHandle::new(),
+            chart_offset: Default::default(),
+            scroll,
             _poll: poll,
         }
     }
@@ -178,7 +181,8 @@ impl Dashboard {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(short(total)),
                     )
-                    .on_click(change(cx, move |page| page.measure = measure)),
+                    .on_click(change(cx, move |page| page.measure = measure))
+                    .a11y_disabled(false),
             );
         }
         let nav = |step: i64, id, name, enabled| {

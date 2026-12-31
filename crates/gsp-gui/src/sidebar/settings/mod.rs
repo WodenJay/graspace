@@ -8,6 +8,7 @@ use super::{
 };
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
+    base::A11yDisabledExt,
     component::{WindowExt, menu::PopupMenuItem},
     prelude::FluentBuilder,
     *,
@@ -79,6 +80,7 @@ enum Section {
 pub(super) struct Page {
     section: Section,
     usage: Option<usage::Dashboard>,
+    scroll: ScrollHandle,
     back: FocusHandle,
     return_to_sidebar: bool,
 }
@@ -220,6 +222,7 @@ impl Desktop {
             } else {
                 Section::General
             },
+            scroll: ScrollHandle::new(),
             back,
             return_to_sidebar: window.last_input_was_keyboard(),
         });
@@ -310,6 +313,7 @@ impl Desktop {
                                 page.usage = (section == Section::Usage)
                                     .then(|| usage::Dashboard::start(this.preferences.clone(), cx));
                                 page.section = section;
+                                page.scroll.set_offset(Default::default());
                             }
                             cx.notify();
                         }
@@ -338,15 +342,17 @@ impl Desktop {
                 self.updates(cx),
             ),
         };
+        let scroll = page
+            .usage
+            .as_ref()
+            .map_or(&page.scroll, |usage| &usage.scroll);
         let content = div()
             .id(if page.section == Section::Usage {
                 "usage-content"
             } else {
                 "settings-content"
             })
-            .when_some(page.usage.as_ref(), |el, usage| {
-                el.track_scroll(&usage.scroll)
-            })
+            .track_scroll(scroll)
             .flex_1()
             .min_w_0()
             .overflow_y_scroll()
@@ -412,7 +418,11 @@ impl Desktop {
             }
         }))
         .child(nav)
-        .child(content)
+        .child(super::view::focus_scroll(
+            "settings-scroll",
+            scroll,
+            content,
+        ))
     }
 
     fn choice(
@@ -435,15 +445,12 @@ impl Desktop {
             .items_center()
             .rounded_full()
             .role(Role::Button)
-            .aria_label(match id {
-                "smaller" => "Decrease font size",
-                "larger" => "Increase font size",
-                _ => label,
-            })
+            .aria_label(label)
             .when(active, |el| el.bg(rgb(colors.selected)))
             .hover(move |el| el.bg(rgb(colors.selected)))
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| this.change(&change, cx)))
+            .a11y_disabled(false)
     }
 
     fn general(&self, cx: &Context<Self>) -> Div {
@@ -677,30 +684,37 @@ impl Desktop {
                         .child(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.change(|s| s.color_mode = value, cx)
-                        })),
+                        }))
+                        .a11y_disabled(false),
                 );
         }
+        let step = |id: &'static str, symbol, label: &'static str, delta: i8| {
+            use component::{
+                Disableable,
+                button::{Button, ButtonVariants},
+            };
+            let current = self.settings.font_size;
+            let next = current.saturating_add_signed(delta).clamp(8, 32);
+            Button::new(id)
+                .ghost()
+                .size(px(26.))
+                .rounded_full()
+                .icon(component::Icon::default().path(format!("icons/{symbol}.svg")))
+                .accessibility_label(label)
+                .disabled(next == current)
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.change(|s| s.font_size = next, cx)),
+                )
+        };
         let size = group(colors)
-            .child(self.choice(
-                "smaller",
-                "−",
-                false,
-                |s| s.font_size = (s.font_size - 1).max(8),
-                cx,
-            ))
+            .child(step("smaller", "minus", "Decrease font size", -1))
             .child(
                 div()
                     .w(px(35.))
                     .text_center()
                     .child(self.settings.font_size.to_string()),
             )
-            .child(self.choice(
-                "larger",
-                "+",
-                false,
-                |s| s.font_size = (s.font_size + 1).min(32),
-                cx,
-            ));
+            .child(step("larger", "plus", "Increase font size", 1));
         div()
             .child(heading(colors, "Theme"))
             .child(row(

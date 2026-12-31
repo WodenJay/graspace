@@ -6,6 +6,7 @@ use super::{
 };
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
+    base::A11yDisabledExt,
     component::{
         Disableable,
         button::{Button, ButtonGroup, ButtonVariants},
@@ -34,7 +35,7 @@ fn age(row: &SessionRow, now: u64) -> String {
 }
 
 impl Desktop {
-    pub(super) fn overview_header(&self, id: u64, cx: &mut Context<Self>) -> Div {
+    pub(super) fn overview_header(&self, id: u64, compact: bool, cx: &mut Context<Self>) -> Div {
         let colors = self.colors();
         let workspace = self.sidebar.workspace(id);
         let path = workspace_label(&workspace.directory);
@@ -45,12 +46,14 @@ impl Desktop {
         if id != PLAYGROUND {
             let header = div()
                 .flex()
+                .flex_wrap()
                 .items_start()
                 .gap(px(space::SM))
                 .child(
                     div()
                         .min_w_0()
                         .flex_1()
+                        .when(compact && !empty, |el| el.flex_none().w_full())
                         .child(
                             div()
                                 .truncate()
@@ -86,7 +89,11 @@ impl Desktop {
             let playground = id == PLAYGROUND;
             content = content.child(
                 div()
-                    .mt(px(space::SEARCH_TOP))
+                    .mt(px(if compact {
+                        space::PAGE_Y
+                    } else {
+                        space::SEARCH_TOP
+                    }))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -166,8 +173,8 @@ impl Desktop {
             }
         }
         content
-            .pt(px(space::INDENT))
-            .when_some(history, |el, past| el.child(self.past_filter(past)))
+            .pt(px(if compact { space::LG } else { space::INDENT }))
+            .when_some(history, |el, past| el.child(self.past_filter(past, cx)))
     }
 
     fn start_button(&self, id: u64, cx: &mut Context<Self>) -> ButtonGroup {
@@ -290,5 +297,6 @@ impl Desktop {
                         .child(div().flex_none().w_full().child(detail)),
                 )
             })
+            .a11y_disabled(false)
     }
 }

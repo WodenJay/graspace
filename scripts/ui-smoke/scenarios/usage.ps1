@@ -27,3 +27,10 @@ Invoke-Window @(
     'key end', 'key left', 'key enter', 'focused usage-bars', 'capture day',
     'key pagedown', 'capture breakdown'
 )
+Invoke-Window -Size small -Steps @(
+    'settle', 'click settings', 'key tab', 'key tab', 'key tab', 'key enter', 'settle 40',
+    'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab',
+    'key tab', 'key tab', 'settle', 'capture compact-bars', 'focused usage-bars',
+    'key tab', 'settle', 'capture compact-calendar', 'focused usage-calendar',
+    'key enter', 'settle', 'capture compact-day', 'focused usage-bars'
+)

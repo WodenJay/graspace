@@ -11,8 +11,17 @@ use gpui_kit::{
 
 pub(super) trait Keyboard: StatefulInteractiveElement + Sized {
     fn keyboard(self, colors: Colors) -> Self {
+        // Insets keep focus inside clipped rows without reflowing their text.
+        let ring = |color| BoxShadow {
+            color: rgb(color).into(),
+            offset: Default::default(),
+            blur_radius: px(0.),
+            spread_radius: px(space::TIGHT),
+            inset: true,
+        };
         self.tab_index(0)
-            .focus_visible(move |s| s.border_1().border_color(rgb(colors.done)))
+            .active(move |s| s.shadow(vec![ring(colors.muted)]))
+            .focus_visible(move |s| s.shadow(vec![ring(colors.chart)]))
     }
 }
 impl Keyboard for Stateful<Div> {}
@@ -35,6 +44,18 @@ pub(super) fn actions(
             0.
         })
         .group_hover(group, |el| el.opacity(1.))
+}
+
+// The kit connects Tab navigation to scroll owners through ScrollBounce.
+// Keep native wheel handling; only use its focus-reveal behavior.
+pub(super) fn focus_scroll<H: base::ScrollbarHandle + Clone>(
+    id: &'static str,
+    handle: &H,
+    content: impl IntoElement,
+) -> base::ScrollBounce {
+    base::ScrollBounce::new(id, handle, content)
+        .enabled(false)
+        .scroll_wheel(false)
 }
 
 fn glide() -> base::Transition {
@@ -154,9 +175,10 @@ impl Desktop {
     ) -> impl IntoElement + use<> {
         div()
             .id("toggle-sidebar")
-            .track_focus(&self.toggle_focus)
             .keyboard(colors)
             .test_support()
+            .track_focus(&self.toggle_focus)
+            .on_key_down(cx.listener(Self::resize_key))
             .size(px(28.))
             .flex()
             .items_center()
@@ -168,7 +190,7 @@ impl Desktop {
             .aria_label(if self.hidden {
                 "Show sidebar"
             } else {
-                "Hide sidebar"
+                "Hide sidebar. Left and right resize, Home resets width."
             })
             .child(icon("panel-left", colors.muted))
             .when(self.hidden && self.ready_version().is_some(), |el| {
@@ -256,7 +278,11 @@ impl Desktop {
                     .hover(move |el| el.bg(rgba(colors.hover)))
                     .on_click(cx.listener(|this, _, w, cx| this.open_page(w, cx))),
             )
-            .child(rows.mt(px(space::ICON_GAP)))
+            .child(focus_scroll(
+                "sidebar-scroll",
+                &self.scroll,
+                rows.mt(px(space::ICON_GAP)),
+            ))
             .child(
                 line("settings", "Settings", colors.muted)
                     .id("settings")
@@ -361,7 +387,7 @@ impl Render for Desktop {
                 |el, popup| el.child(popup.layer(menu.progress, self.menu.is_some())),
             )
             .when_some(self.page.as_ref(), |el, page| {
-                el.child(self.sessions_page(page, cx))
+                el.child(self.sessions_page(page, window, cx))
             })
             .when(self.page.is_none(), |el| {
                 el.child(
@@ -510,7 +536,14 @@ impl Render for Desktop {
             })
             .when_some(
                 self.quick.as_ref().or(self.leaving_quick.as_ref()),
-                |el, q| el.child(self.quick_layer(q, quick.progress, cx)),
+                |el, q| {
+                    el.child(self.quick_layer(
+                        q,
+                        f32::from(window.viewport_size().height),
+                        quick.progress,
+                        cx,
+                    ))
+                },
             ),
         )
     }

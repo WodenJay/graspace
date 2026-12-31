@@ -6,4 +6,9 @@ Invoke-Window @(
     'type 5100+56', 'key enter', 'wait 5156', 'settle', 'capture resized'
 )
 Invoke-Window @('wait 5156', 'expect-font 14 Consolas', 'save-font Graspace Uninstalled Mono')
-Invoke-Window @('wait 5156', 'expect-font 14 JetBrainsMono Nerd Font Mono')
+Invoke-Window @(
+    'wait 5156', 'expect-font 14 JetBrainsMono Nerd Font Mono',
+    'click settings', 'click appearance',
+    'click smaller', 'click smaller', 'click smaller', 'click smaller', 'click smaller', 'click smaller',
+    'expect-font 8 JetBrainsMono Nerd Font Mono', 'capture minimum', 'disabled smaller'
+)

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::base::A11yDisabledExt;
 use jiff::ToSpan;
 
 fn count_label(n: u64, measure: Measure) -> String {
@@ -109,7 +110,7 @@ impl Dashboard {
                         )
                     }),
             );
-            if i % stride == 0 && (count - i > 1 || count <= 12) {
+            if i % stride == 0 && (count - i > if narrow { 3 } else { 1 } || count <= 12) {
                 ticks = ticks.child(
                     detail(tick(i), c)
                         .absolute()
@@ -167,8 +168,25 @@ impl Dashboard {
                     )
                     .child(plot),
             )
-            .child(ticks);
-        div().mt(px(space::SECTION)).child(chart)
+            .child(ticks)
+            .a11y_disabled(false);
+        // Activating a calendar cell moves focus without Tab. Reveal the plot
+        // even when the controls above it have wrapped onto multiple lines.
+        let scroll = self.scroll.clone();
+        let offset = self.chart_offset.clone();
+        div()
+            .mt(px(space::SECTION))
+            .child(chart)
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(chart) = bounds.first() {
+                    offset.set(
+                        (scroll.offset().y + scroll.bounds().bottom()
+                            - chart.bottom()
+                            - px(space::SM))
+                        .min(px(0.)),
+                    );
+                }
+            })
     }
 
     fn open_day(&mut self, date: Date, window: &mut Window, cx: &mut Context<Desktop>) {
@@ -176,7 +194,8 @@ impl Dashboard {
         self.day = date;
         self.period = Period::Day;
         self.bar = 0;
-        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.scroll
+            .set_offset(point(px(0.), self.chart_offset.get()));
         self.bars.focus(window, cx);
         cx.notify();
     }
@@ -336,7 +355,8 @@ impl Dashboard {
                     .justify_between()
                     .child(detail(value(self.day), c))
                     .child(detail("Arrow keys to explore · Enter to open day", c)),
-            );
+            )
+            .a11y_disabled(false);
         div().mt(px(space::SECTION)).child(chart)
     }
 }

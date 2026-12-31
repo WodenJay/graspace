@@ -46,6 +46,28 @@ impl Split {
 }
 
 impl Desktop {
+    pub(super) fn resize_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hidden || event.keystroke.modifiers != Modifiers::default() {
+            return;
+        }
+        let width = self.split.width(window);
+        self.split.preferred = match event.keystroke.key.as_str() {
+            "left" => limit(width - space::LG, window),
+            "right" => limit(width + space::LG, window),
+            "home" => WIDTH,
+            _ => return,
+        };
+        self.split.save();
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn finish_resize(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.split.offset.take().is_some() {
             self.split.save();

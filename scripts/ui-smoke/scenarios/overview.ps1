@@ -44,3 +44,7 @@ Invoke-Window @(
     'click overview-session-2'
     'wait Notes'
 )
+Invoke-Window -Size small -Steps @(
+    'wait Notes', 'click workspace-2', 'settle', 'key ctrl-shift-f6', 'key shift-tab',
+    'settle', 'capture compact-focus', 'key enter', 'wait Notes'
+)

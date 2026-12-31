@@ -19,7 +19,8 @@ foreach ($i in 1..1000) {
 Invoke-Window @(
     'settle 40', 'key enter', 'settle 30', 'expect-workspace api-gateway', 'capture past',
     'scroll past-trace-2 -1450', 'settle', 'capture scrolled', 'scroll past-trace-39 2000', 'settle',
-    'click past-filter', 'type RETRY', 'settle', 'capture filtered',
+    'click past-filter', 'key down', 'key end', 'settle', 'capture last', 'focused past-trace-1000',
+    'key home', 'settle', 'focused past-trace-1', 'key up', 'settle', 'type RETRY', 'settle', 'capture filtered',
     'click past-trace-999', 'wait PS >', 'type Split-Path -Leaf $pwd', 'key enter', 'wait api-gateway',
     'click workspace-1', 'settle 20', 'capture quiet', 'click past-filter', 'type retry', 'settle',
     'click past-trace-999', 'wait api-gateway'
