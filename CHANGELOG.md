@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.2.0
+
+Updating from v0.1.0 clears the session list and resets your settings. Finish or quit running sessions first. Your pi conversations stay on disk and can be opened again from their workspace.
+
+### Added
+
+- Organize sessions by workspace. Each workspace is a folder that its sessions start in, and you can add one from your past pi conversations.
+- Use the built-in Playground for throwaway sessions, and choose the folder it uses.
+- See what needs you, what is working and past pi conversations on each workspace's overview. Resume any conversation from there.
+- See your pi tokens and cost by day, model and workspace in Settings.
+- Read the output of ended sessions until you remove them.
+- Archive or remove whole workspaces, and undo removing a session.
+- Choose from the monospace fonts installed on your computer and set the text size.
+- Resize the sidebar. Graspace remembers its width.
+
+### Changed
+
+- Themes now cover the whole app, including the terminal. Pick a light and a dark theme, or follow your system.
+- Workspaces replace session groups.
+- New app icon, and a title bar that matches the rest of the app.
+
+### Fixed
+
+- Resumed sessions could miss a notification when they finished.
+- Switching conversations could repeat a notification you had already seen.
+- An update could be rolled back because the previous version was still shutting down.
+
 ## v0.1.0
 
 First release, for Windows, macOS and Linux.
