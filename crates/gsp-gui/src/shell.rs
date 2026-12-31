@@ -19,14 +19,18 @@ use std::{
 pub struct Shell {
     pub session: Session,
     pub socket: PathBuf,
+    pub live: bool,
 }
 impl Shell {
-    pub fn open() -> Result<(Client, Sidebar, PathBuf)> {
-        let home = env::var_os("GSP_DATA_DIR").map(PathBuf::from).unwrap_or(
+    fn home() -> Result<PathBuf> {
+        Ok(env::var_os("GSP_DATA_DIR").map(PathBuf::from).unwrap_or(
             env::home_dir()
                 .context("missing home directory")?
                 .join(".graspace"),
-        );
+        ))
+    }
+    pub fn open() -> Result<(Client, Sidebar, PathBuf)> {
+        let home = Self::home()?;
         let connect = || {
             let client = Client::connect(&home).ok()?;
             let sessions = client.sidebar().ok()?;
@@ -92,12 +96,28 @@ impl Shell {
         slot: &Latest,
         responses: Sender<Response>,
     ) -> Result<()> {
-        let mut viewer =
-            Connection::connect(&self.socket)?.attach(&self.session.terminal, grid.0, grid.1)?;
-        let mut screen = Screen::new(grid.0, grid.1).map_err(anyhow::Error::from_boxed)?;
+        let saved = || -> Result<Screen> {
+            let bytes = gsp_daemon::saved_output(&Self::home()?, self.session.id)?;
+            Screen::from_snapshot(&bytes).map_err(anyhow::Error::from_boxed)
+        };
+        let mut screen = if !self.live {
+            saved()?
+        } else if self.session.agent.is_none()
+            && let Ok(mut previous) = saved()
+        {
+            previous.begin_shell().map_err(anyhow::Error::from_boxed)?;
+            previous
+        } else {
+            Screen::new(grid.0, grid.1).map_err(anyhow::Error::from_boxed)?
+        };
         screen
             .resize(grid.0, grid.1, metrics.width as u32, metrics.height as u32)
             .map_err(anyhow::Error::from_boxed)?;
+        if !self.live {
+            return read_saved(screen, rx, slot, responses);
+        }
+        let mut viewer =
+            Connection::connect(&self.socket)?.attach(&self.session.terminal, grid.0, grid.1)?;
         let mut next = Instant::now();
         loop {
             // Drain output independently of the UI. Only complete frames can be skipped.
@@ -164,6 +184,37 @@ impl Shell {
         }
     }
 }
+fn read_saved(
+    mut screen: Screen,
+    rx: Receiver<Input>,
+    slot: &Latest,
+    responses: Sender<Response>,
+) -> Result<()> {
+    loop {
+        if let Some(mut frame) = screen.frame().map_err(anyhow::Error::from_boxed)? {
+            frame.cursor = None;
+            frame.input_position = None;
+            frame.mouse_tracking = false;
+            *slot.lock().unwrap() = Some(Ok(Arc::new(frame)));
+        }
+        match rx.recv() {
+            Ok(Input::Light(light)) => {
+                screen.set_light(light).map_err(anyhow::Error::from_boxed)?
+            }
+            Ok(Input::Resize((cols, rows), metrics)) => screen
+                .resize(cols, rows, metrics.width as u32, metrics.height as u32)
+                .map_err(anyhow::Error::from_boxed)?,
+            Ok(Input::Read(request)) => {
+                request
+                    .handle(&mut screen, &responses)
+                    .map_err(anyhow::Error::from_boxed)?;
+            }
+            Ok(_) => (),
+            Err(_) => return Ok(()),
+        }
+    }
+}
+
 pub type Grid = (u16, u16);
 pub type Latest = Arc<Mutex<Option<Result<Arc<Frame>>>>>;
 pub enum Input {

@@ -4,8 +4,8 @@ $job.Dispose()
 $job = [SmokeJob]::new()
 try {
     Invoke-Window @(
-        'wait No session open', 'capture dormant',
-        'key ctrl-tab', 'wait PS >', 'capture agent',
-        'key ctrl-tab', 'wait PS >', 'capture shell'
+        'wait No saved output', 'capture dormant',
+        'key enter', 'wait PS >', 'capture agent',
+        'key ctrl-tab', 'wait No saved output', 'key enter', 'wait PS >', 'capture shell'
     )
 } finally { $job.Dispose() }

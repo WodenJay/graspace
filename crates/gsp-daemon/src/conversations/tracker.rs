@@ -244,6 +244,7 @@ mod tests {
 
         fn set(&mut self, terminal: &str, at_root: Option<bool>, status: &str, turn: u64) {
             let state = LiveTerminal {
+                size: (80, 24),
                 command: None,
                 at_root,
                 foreground_pid: Some(PID),

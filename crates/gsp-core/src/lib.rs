@@ -55,7 +55,7 @@ pub enum Launch {
 }
 
 impl Session {
-    /// It has no terminal, not even an ended one, so opening it starts one.
+    /// The current server has no terminal address for this session.
     pub fn is_dormant(&self) -> bool {
         self.terminal.is_empty()
     }

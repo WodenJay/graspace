@@ -1,7 +1,7 @@
 Invoke-Window @(
     'wait PS >', 'capture terminal',
     'key ctrl-shift-f6', 'settle', 'capture focus', 'key tab', 'key tab', 'settle', 'capture newFocus', 'key enter', 'settle',
-    'wait PS >', 'settle', 'capture created', 'type exit', 'key enter', 'settle', 'wait Session ended.', 'settle', 'capture ended',
+    'wait PS >', 'settle', 'capture created', 'type exit', 'key enter', 'settle', 'wait Session ended', 'settle', 'capture ended',
     'key ctrl-tab', 'wait PS >', 'settle', 'capture main',
     'click choose-workspace', 'settle', 'capture new', 'key escape', 'settle',
     'key ctrl-shift-f6', 'key tab', 'key tab', 'key tab', 'settle', 'capture workspaceFocus',

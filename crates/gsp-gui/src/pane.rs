@@ -12,6 +12,7 @@ use std::{
 };
 
 pub struct Pane {
+    pub live: bool,
     pub frame: Arc<Frame>,
     pub focus: FocusHandle,
     pub error: Option<String>,
@@ -30,11 +31,12 @@ pub struct Pane {
 pub struct Submitted;
 impl EventEmitter<Submitted> for Pane {}
 
-fn grid(window: &Window, sidebar_width: f32, metrics: Metrics) -> Grid {
+fn grid(window: &Window, sidebar_width: f32, metrics: Metrics, live: bool) -> Grid {
     let viewport = window.viewport_size();
     (
         ((f32::from(viewport.width) - sidebar_width - 48.) / metrics.width).max(1.) as u16,
-        ((f32::from(viewport.height) - 84.) / metrics.height).max(1.) as u16,
+        ((f32::from(viewport.height) - if live { 84. } else { 150. }) / metrics.height).max(1.)
+            as u16,
     )
 }
 impl Pane {
@@ -69,7 +71,8 @@ impl Pane {
         })
         .detach();
         let metrics = Metrics::new(settings.font_size.into());
-        let grid = grid(window, sidebar_width, metrics);
+        let live = shell.live;
+        let grid = grid(window, sidebar_width, metrics, live);
         let (tx, latest, responses) = shell.start(grid, metrics);
         if settings.light_terminal() {
             let _ = tx.send(Input::Light(true));
@@ -122,6 +125,7 @@ impl Pane {
         })
         .detach();
         Self {
+            live,
             sidebar_width,
             metrics,
             family: settings.font.clone().into(),
@@ -148,7 +152,7 @@ impl Pane {
 }
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let next = grid(window, self.sidebar_width, self.metrics);
+        let next = grid(window, self.sidebar_width, self.metrics, self.live);
         if self.grid != next || self.last_font != self.metrics.font {
             self.last_font = self.metrics.font;
             self.grid = next;
@@ -212,12 +216,27 @@ impl Render for Pane {
                         self.reading.origin.clone(),
                         self.images.update(&self.frame, window),
                     ))
-                    .child(self.input_layer(cx)),
+                    .when(self.live || self.reading.query.is_some(), |el| {
+                        el.child(self.input_layer(cx))
+                    })
+                    .when(!self.live && self.error.is_some(), |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .justify_center()
+                                .items_center()
+                                .text_color(muted)
+                                .child("No saved output"),
+                        )
+                    }),
             )
-            .when(self.error.is_some(), |el| {
+            .when(self.live && self.error.is_some(), |el| {
                 el.child(
                     div()
                         .bg(surface)
+                        .text_color(muted)
                         .child("Shell disconnected. Reopen Graspace to reconnect."),
                 )
             })

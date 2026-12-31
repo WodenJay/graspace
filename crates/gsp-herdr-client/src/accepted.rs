@@ -45,7 +45,7 @@ struct Owner {
 }
 
 impl Accepted {
-    pub fn read(instance: &str) -> Option<Self> {
+    pub fn directory(instance: &str) -> Option<PathBuf> {
         if !instance.starts_with("graspace-") || Path::new(instance).file_name()? != instance {
             return None;
         }
@@ -53,10 +53,11 @@ impl Accepted {
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
             .or_else(state_home)?;
-        let path = root
-            .join("herdr-core")
-            .join(instance)
-            .join("terminals.json");
+        Some(root.join("herdr-core").join(instance))
+    }
+
+    pub fn read(instance: &str) -> Option<Self> {
+        let path = Self::directory(instance)?.join("terminals.json");
         let file = fs::File::open(path).ok()?;
         serde_json::from_reader(BufReader::new(file.take(32 * 1024 * 1024))).ok()
     }

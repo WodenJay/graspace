@@ -44,6 +44,14 @@ impl Store {
         let value = edit(&mut next)?;
         if next != self.records {
             crate::save(&self.path, format::encode(&next)?)?;
+            let retained: std::collections::HashSet<_> =
+                next.rows().iter().map(|row| row.id).collect();
+            for old in self.records.rows() {
+                if !retained.contains(&old.id) {
+                    let _ =
+                        fs::remove_file(crate::output::path(self.path.parent().unwrap(), old.id));
+                }
+            }
             self.records = next;
         }
         Ok(value)
@@ -284,11 +292,11 @@ impl Records {
 
     #[cfg(all(debug_assertions, feature = "ui-smoke"))]
     pub fn add_ended_sessions(&mut self, home: &Path) {
-        // Missing terminal IDs model ended sessions; empty IDs would launch shells on selection.
+        // Simulate an ended list after a clean restart.
         self.rows.extend((1..=500).map(|id| Session {
             id,
             workspace: home.join(format!("Session {id}")),
-            terminal: format!("ended-{id}"),
+            terminal: String::new(),
             agent: None,
         }));
     }

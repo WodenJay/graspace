@@ -121,9 +121,19 @@ impl Screen {
             return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
         }
         images::init();
-        let mut terminal = Terminal::new(cols, rows)?;
+        Self::with_terminal(Terminal::new(cols, rows)?, 20 << 20)
+    }
+
+    pub fn from_snapshot(bytes: &[u8]) -> Result<Self> {
+        images::init();
+        let terminal = libghostty_vt::snapshot::Decoder::new_buf(bytes)?.decode()?;
+        // Reflow can need far more space than the original terminal's history.
+        Self::with_terminal(terminal, usize::MAX)
+    }
+
+    fn with_terminal(mut terminal: Terminal<'static>, limit: usize) -> Result<Self> {
         terminal.set_kitty_image_storage_limit(Some(64 * 1024 * 1024))?;
-        terminal.set_scrollback_max_bytes(Some(16 * 1024 * 1024))?;
+        terminal.set_scrollback_max_bytes(Some(limit))?;
         terminal.set_default_fg_color(Some(Rgb::parse("#ededef")?))?;
         terminal.set_default_bg_color(Some(Rgb::parse("#111214")?))?;
         terminal.enable_resize_pull_scrollback(!cfg!(windows))?;
@@ -148,6 +158,23 @@ impl Screen {
             dirty: true,
         })
     }
+    /// Leave a whole clean viewport for the new PTY, which may home its cursor.
+    pub fn begin_shell(&mut self) -> Result<()> {
+        self.terminal.scroll_viewport(ScrollViewport::Bottom)?;
+        self.write(b"\x18\x1b[?1049l\x1b[!p\x1b[r\x1b[0m");
+        let frame = self.renderer.borrow_mut().capture(&self.terminal)?;
+        if let Some(last) = frame
+            .rows
+            .iter()
+            .rposition(|row| row.iter().any(|cell| !cell.text.trim().is_empty()))
+        {
+            self.write(format!("\x1b[{};1H", last + 1).as_bytes());
+            self.write(&vec![b'\n'; frame.rows.len()]);
+        }
+        self.write(b"\x1b[H");
+        Ok(())
+    }
+
     pub fn set_light(&mut self, light: bool) -> Result<()> {
         let (fg, bg) = if light {
             ("#1b1c1f", "#ffffff")

@@ -3,7 +3,7 @@ Invoke-Window @(
     'key ctrl-shift-n', 'wait PS >', 'type 5600+78', 'key enter', 'wait 5678',
     'key ctrl-tab', 'wait 1234', 'capture switched',
     'key ctrl-shift-tab', 'wait 5678', 'key ctrl-shift-b', 'capture hidden',
-    'key ctrl-shift-b', 'type exit', 'key enter', 'wait Session ended. Press Enter to resume.', 'capture closed',
+    'key ctrl-shift-b', 'type exit', 'key enter', 'wait Session ended', 'capture closed',
     'key enter', 'wait PS >', 'capture reopened',
     'click choose-workspace', 'capture agents', 'key down', 'key right', 'capture workspace-menu', 'key escape', 'key escape',
     'key ctrl-shift-n', 'wait PS >', 'type 8300+91', 'key enter', 'wait 8391',

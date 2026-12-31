@@ -28,14 +28,10 @@ impl Deref for Selection {
 }
 
 impl Selection {
-    /// Prefers the requested session, then the last one shown. Opening the
-    /// window must not start work, so this never picks a dormant session.
+    /// Prefer the requested session, then the last one shown.
     pub fn new(sidebar: Sidebar, requested: Option<u64>) -> Self {
         let find = |check: &dyn Fn(&Session) -> bool| {
-            sidebar
-                .rows
-                .iter()
-                .position(|row| !row.session.is_dormant() && check(&row.session))
+            sidebar.rows.iter().position(|row| check(&row.session))
         };
         let index = find(&|s| Some(s.id) == requested)
             .or_else(|| find(&|s| Some(s.id) == sidebar.selected))
@@ -122,12 +118,7 @@ impl Selection {
                 reveal: false,
                 remember: false,
             },
-            // A dormant session starts work, so only the user opens one.
-            Some(row)
-                if requested.is_some() || switched && !browsing && !row.session.is_dormant() =>
-            {
-                Change::Open
-            }
+            Some(_) if requested.is_some() || switched && !browsing => Change::Open,
             Some(row) => Change::Keep {
                 close: switched,
                 reveal: self.index != index || old.map(|r| r.group()) != Some(row.group()),
@@ -179,16 +170,16 @@ mod tests {
     };
 
     #[test]
-    fn starting_never_picks_a_dormant_session() {
+    fn starting_restores_the_selected_output_without_requiring_a_terminal() {
         let start = |requested, selected| {
             let mut sidebar = list(&[(1, ""), (2, "b"), (3, "C")]);
             sidebar.selected = selected;
             current(&Selection::new(sidebar, requested))
         };
         assert_eq!(start(Some(3), Some(2)), Some(3));
-        assert_eq!(start(Some(1), Some(3)), Some(3));
-        assert_eq!(start(None, Some(1)), Some(2));
-        assert_eq!(current(&Selection::new(list(&[(1, "")]), Some(1))), None);
+        assert_eq!(start(Some(1), Some(3)), Some(1));
+        assert_eq!(start(None, Some(1)), Some(1));
+        assert_eq!(current(&Selection::new(list(&[(1, "")]), Some(1))), Some(1));
     }
 
     #[test]
@@ -221,11 +212,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_user_opens_a_dormant_session() {
+    fn reloads_when_the_terminal_is_forgotten() {
         let mut selection = Selection::new(list(&[(1, "a")]), None);
         assert_eq!(
             selection.refresh(list(&[(1, "")]), None, false),
-            Some(CLOSE)
+            Some(Change::Open)
         );
         assert_eq!(current(&selection), Some(1));
         assert_eq!(

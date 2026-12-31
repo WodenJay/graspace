@@ -264,6 +264,14 @@ pub async fn drive(
                             return (desktop.error.clone(), desktop.ended().to_owned());
                         };
                         let pane = pane.read(cx);
+                        if !pane.live {
+                            if pane.error.is_some() {
+                                return (desktop.error.clone(), "No saved output".to_owned());
+                            }
+                            if value == "Session ended" && !pane.frame.rows.is_empty() {
+                                return (desktop.error.clone(), desktop.ended().to_owned());
+                            }
+                        }
                         (
                             desktop.error.clone().or_else(|| pane.error.clone()),
                             pane.frame

@@ -1,7 +1,7 @@
 use super::{Command, Desktop, Kind, WIDTH};
 use gpui_kit::{
     component::{
-        Icon,
+        Disableable, Icon,
         button::{Button, ButtonVariants},
         menu::PopupMenuItem,
     },
@@ -631,21 +631,51 @@ impl Render for Desktop {
                                     ),
                             )
                         })
-                        .when(
-                            row.is_some()
-                                && self.pane.is_none()
-                                && !self.pending
-                                && self.error.is_none(),
-                            |el| {
-                                el.child(
-                                    div()
-                                        .px(px(24.))
-                                        .pt(px(8.))
-                                        .text_color(rgb(colors.muted))
-                                        .child(self.ended()),
-                                )
-                            },
-                        ),
+                        .when_some(row.filter(|r| !r.live), |el, row| {
+                            let id = row.session.id;
+                            let label = if row.session.agent.is_some() {
+                                "Resume"
+                            } else {
+                                "New shell"
+                            };
+                            el.child(
+                                div()
+                                    .mx(px(16.))
+                                    .mb(px(16.))
+                                    .h(px(50.))
+                                    .flex_none()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(rgb(colors.edge))
+                                    .bg(rgb(colors.surface))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .relative()
+                                    .when(
+                                        f32::from(window.viewport_size().width) - self.width()
+                                            > 400.,
+                                        |bar| {
+                                            bar.child(
+                                                div()
+                                                    .absolute()
+                                                    .left(px(16.))
+                                                    .child("Session ended"),
+                                            )
+                                        },
+                                    )
+                                    .child(
+                                        Button::new("resume")
+                                            .primary()
+                                            .label(label)
+                                            .child(div().text_size(px(12.)).child("Enter"))
+                                            .disabled(self.pending)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.start(Command::Reopen(id, false), cx)
+                                            })),
+                                    ),
+                            )
+                        }),
                 )
             })
             .when_some(
