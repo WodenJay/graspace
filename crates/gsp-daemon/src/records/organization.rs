@@ -1,4 +1,4 @@
-use gsp_core::{Group, Label, Organize, Session, SessionRow, Sidebar};
+use gsp_core::{Failure, Group, Label, Organize, Session, SessionRow, Sidebar};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -19,10 +19,10 @@ pub struct Organization {
     pub completed: BTreeMap<u64, Completion>,
 }
 
-fn name(text: &str) -> Result<String, &'static str> {
+fn name(text: &str) -> Result<String, Failure> {
     let text = text.trim();
     if text.is_empty() || text.chars().any(char::is_control) {
-        return Err("Invalid name");
+        return Err(Failure::InvalidName);
     }
     Ok(text.to_owned())
 }
@@ -99,7 +99,7 @@ impl Organization {
         }
     }
 
-    fn replace_project(&mut self, old: String, new: Option<String>) -> Result<(), &'static str> {
+    fn replace_project(&mut self, old: String, new: Option<String>) -> Result<(), Failure> {
         let i = self
             .projects
             .iter()
@@ -107,7 +107,7 @@ impl Organization {
             .ok_or("Unknown project")?;
         if let Some(p) = &new {
             if p != &old && self.projects.contains(p) {
-                return Err("Project already exists");
+                return Err(Failure::ProjectExists);
             }
             self.projects[i] = p.clone();
         } else {
@@ -133,12 +133,12 @@ impl Organization {
         Ok(())
     }
 
-    pub fn apply(&mut self, change: Organize, sessions: &[Session]) -> Result<(), &'static str> {
+    pub fn apply(&mut self, change: Organize, sessions: &[Session]) -> Result<(), Failure> {
         let session_id = |id| {
             if sessions.iter().any(|s| s.id == id) {
                 Ok(id)
             } else {
-                Err("Unknown session")
+                Err(Failure::from("Unknown session"))
             }
         };
         match change {
@@ -151,7 +151,7 @@ impl Organization {
             }
             Organize::Pin(id, pinned) => {
                 if self.archived.contains(&id) {
-                    return Err("Session is archived");
+                    return Err("Session is archived".into());
                 }
                 self.labels.entry(session_id(id)?).or_default().pinned = pinned
             }
@@ -161,7 +161,7 @@ impl Organization {
                 if let Group::Project(p) = &group
                     && !self.projects.contains(p)
                 {
-                    return Err("Unknown project");
+                    return Err("Unknown project".into());
                 }
                 if let Some(i) = self.collapsed.iter().position(|g| *g == group) {
                     self.collapsed.remove(i);
@@ -173,7 +173,7 @@ impl Organization {
                 if let Some(p) = &project
                     && !self.projects.contains(p)
                 {
-                    return Err("Unknown project");
+                    return Err("Unknown project".into());
                 }
                 if let Some(p) = &project {
                     self.collapsed

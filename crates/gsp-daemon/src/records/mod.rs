@@ -86,9 +86,7 @@ impl Records {
     }
 
     pub fn organize(&mut self, change: Organize) -> io::Result<()> {
-        self.organization
-            .apply(change, &self.rows)
-            .map_err(io::Error::other)
+        Ok(self.organization.apply(change, &self.rows)?)
     }
 
     pub fn next_id(&self) -> u64 {

@@ -1,5 +1,7 @@
+mod failure;
 mod projects;
 mod settings;
+pub use failure::Failure;
 pub use projects::*;
 use serde::{Deserialize, Serialize};
 pub use settings::{NewButton, Scheme, Settings, Theme};
@@ -175,4 +177,4 @@ pub enum Reply {
     Updates(Updates),
 }
 
-pub type Response = Result<Reply, String>;
+pub type Response = Result<Reply, Failure>;

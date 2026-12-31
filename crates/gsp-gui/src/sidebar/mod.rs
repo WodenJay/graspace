@@ -12,7 +12,7 @@ pub use settings::set_theme;
 use crate::{pane::Pane, shell::Shell};
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
-use gsp_core::{Activation, Organize, Sidebar};
+use gsp_core::{Activation, Failure, Organize, Sidebar};
 use gsp_daemon::Client;
 use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 
@@ -29,19 +29,18 @@ fn workspace_label(path: &std::path::Path) -> String {
 }
 
 fn user_message(error: io::Error) -> String {
-    let detail = error.to_string();
-    eprintln!("Session update failed: {detail}");
-    match detail.as_str() {
-        "Project already exists" => "Choose a different project name.",
-        "Invalid name" => "Enter a name without line breaks.",
-        "Agent not found" => "Install the agent or open a terminal instead.",
-        s if s.starts_with("Cannot open workspace: ") => {
+    eprintln!("Session update failed: {error}");
+    match Failure::from(error) {
+        Failure::ProjectExists => "Choose a different project name.",
+        Failure::InvalidName => "Enter a name without line breaks.",
+        Failure::AgentNotFound => "Install the agent or open a terminal instead.",
+        Failure::WorkspaceNotFound(_) => {
             "Workspace not found. Restore the folder or choose another workspace."
         }
-        s if s.starts_with("Cannot find this conversation.") => {
+        Failure::ConversationNotFound => {
             "Conversation not found. Restore its history or start a new session."
         }
-        _ => "Could not update sessions. Try again or reopen Graspace.",
+        Failure::Other(_) => "Could not update sessions. Try again or reopen Graspace.",
     }
     .into()
 }

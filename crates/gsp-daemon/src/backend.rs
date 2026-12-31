@@ -1,3 +1,4 @@
+use gsp_core::Failure;
 use gsp_herdr_client::{Accepted, Connection, LiveTerminal, Viewer};
 use std::{
     collections::HashMap,
@@ -165,13 +166,7 @@ impl Backend {
         selected: Option<&Path>,
     ) -> io::Result<String> {
         if !workspace.is_absolute() || !workspace.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "Cannot open workspace: {}. Restore the folder and retry, or choose another workspace for a new session.",
-                    workspace.display()
-                ),
-            ));
+            return Err(Failure::WorkspaceNotFound(workspace.to_owned()).into());
         }
         let mut rpc = Connection::connect(&self.socket)?;
         if rpc.pid()? != self.pid {

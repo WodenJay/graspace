@@ -59,7 +59,7 @@ impl Client {
     fn exchange(&self, request: Request) -> io::Result<(Reply, Stream)> {
         let (bytes, stream) = self.exchange_bytes(request)?;
         let response: Response = postcard::from_bytes(&bytes).map_err(io::Error::other)?;
-        Ok((response.map_err(io::Error::other)?, stream))
+        Ok((response?, stream))
     }
     fn exchange_bytes(&self, request: Request) -> io::Result<(Vec<u8>, Stream)> {
         let mut stream = Stream::connect(self.address.as_path().to_fs_name::<GenericFilePath>()?)?;
@@ -325,7 +325,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
             }
         })();
         let stopped = matches!(result, Ok(Reply::Stopped));
-        let response = result.map_err(|e| e.to_string());
+        let response = result.map_err(gsp_core::Failure::from);
         let _ = send(
             &mut stream,
             postcard::to_stdvec(&response).map_err(io::Error::other)?,
