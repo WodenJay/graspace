@@ -40,7 +40,19 @@ pub struct Connection {
 impl Connection {
     pub fn connect(socket: &Path) -> io::Result<Self> {
         #[cfg(windows)]
-        let stream = Transport::options().read(true).write(true).open(socket)?;
+        let stream = {
+            let mut remaining = 20;
+            loop {
+                match Transport::options().read(true).write(true).open(socket) {
+                    // Viewers may still be detaching when the window reopens.
+                    Err(e) if e.raw_os_error() == Some(231) && remaining > 0 => {
+                        remaining -= 1;
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    result => break result?,
+                }
+            }
+        };
         #[cfg(unix)]
         let stream = Transport::connect(socket)?;
         Ok(Self {

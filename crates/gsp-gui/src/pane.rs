@@ -1,3 +1,4 @@
+use crate::tokens::{radius, space, type_size};
 use crate::{
     input,
     reading::{Metrics, Reading, Response},
@@ -50,15 +51,14 @@ impl Pane {
         if next.font_size != old.font_size {
             self.metrics = Metrics::new(next.font_size.into());
         }
-        if old.light_terminal() != next.light_terminal() {
-            let _ = self.tx.send(Input::Light(next.light_terminal()));
-        }
+
         cx.notify();
     }
     pub fn new(
         shell: Shell,
         sidebar_width: f32,
         settings: &gsp_core::Settings,
+        theme: gsp_core::Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -74,9 +74,7 @@ impl Pane {
         let live = shell.live;
         let grid = grid(window, sidebar_width, metrics, live);
         let (tx, latest, responses) = shell.start(grid, metrics);
-        if settings.light_terminal() {
-            let _ = tx.send(Input::Light(true));
-        }
+        let _ = tx.send(Input::Theme(theme));
         let hidden = std::env::var_os("GSP_SMOKE").is_some();
         cx.spawn(async move |pane, cx| {
             let mut blink = Instant::now();
@@ -136,11 +134,7 @@ impl Pane {
             tx,
             grid,
             frame: Arc::new(Frame {
-                background: if settings.light_terminal() {
-                    0xffffff
-                } else {
-                    0x111214
-                },
+                background: theme.palette().pane,
                 ..Default::default()
             }),
             composition: Default::default(),
@@ -167,11 +161,11 @@ impl Render for Pane {
             .relative()
             .bg(rgb(self.frame.background))
             .text_color(ink)
-            .font_family("Geist")
-            .text_size(px(13.5))
-            .px(px(24.))
-            .pt(px(8.))
-            .pb(px(24.))
+            .font_family(crate::tokens::FONT)
+            .text_size(px(type_size::BODY))
+            .px(px(space::XL))
+            .pt(px(space::SM))
+            .pb(px(space::XL))
             .track_focus(&self.focus)
             .key_context("Terminal")
             .on_key_down(cx.listener(Self::key_down))
@@ -196,11 +190,11 @@ impl Render for Pane {
                         .overflow_hidden()
                         .flex()
                         .items_center()
-                        .gap(px(16.))
+                        .gap(px(space::LG))
                         .bg(surface)
-                        .rounded_md()
-                        .px(px(12.))
-                        .py(px(6.))
+                        .rounded(px(radius::CONTROL))
+                        .px(px(space::MD))
+                        .py(px(space::COMPACT))
                         .child(format!("Find  {query}│"))
                         .child(div().text_color(muted).child(count)),
                 )

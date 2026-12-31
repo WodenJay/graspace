@@ -10,11 +10,26 @@ $files = @(
     'licenses/dependencies.txt', 'licenses/ghostty.txt'
 )
 if ($IsWindows) {
+    foreach ($exe in 'gsp-gui.exe', 'gsp-daemon.exe') {
+        & "$PSScriptRoot/check-icon.ps1" "$bin/$exe"
+    }
     $files += @('herdr/THIRD-PARTY-NOTICES/herdr-core.txt', 'vcruntime140.dll','herdr/conpty/conpty.dll','herdr/conpty/x64/OpenConsole.exe',
         'herdr/THIRD-PARTY-NOTICES/Microsoft.Windows.Console.ConPTY-LICENSE.txt',
         'herdr/THIRD-PARTY-NOTICES/Microsoft.Windows.Console.ConPTY-NOTICE.md')
 } else {
     $files += 'herdr/THIRD-PARTY-NOTICES'
+    if ($IsMacOS) {
+        $icon = '../Resources/graspace.icns'
+        [xml]$plist = Get-Content "$bin/../Info.plist" -Raw
+        if ($plist.SelectSingleNode("//key[.='CFBundleIconFile']/following-sibling::*[1]").InnerText -cne 'graspace.icns') {
+            throw 'Missing app icon reference'
+        }
+    } else {
+        $files += 'dev.graspace.desktop'
+        $icon = 'graspace.png'
+    }
+    $expected = "$PSScriptRoot/../../icons/$(Split-Path $icon -Leaf)"
+    if ((Get-FileHash "$bin/$icon").Hash -ne (Get-FileHash $expected).Hash) { throw "Wrong icon: $icon" }
     if (!(Test-Path "$Package/install.sh")) { throw 'Missing installer' }
 }
 foreach ($file in $files) {

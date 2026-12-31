@@ -144,8 +144,8 @@ impl Shell {
                 Duration::ZERO
             };
             match rx.recv_timeout(timeout) {
-                Ok(Input::Light(light)) => {
-                    screen.set_light(light).map_err(anyhow::Error::from_boxed)?
+                Ok(Input::Theme(theme)) => {
+                    screen.set_theme(theme).map_err(anyhow::Error::from_boxed)?
                 }
                 Ok(Input::Bytes(bytes)) => {
                     screen.follow_input().map_err(anyhow::Error::from_boxed)?;
@@ -198,8 +198,8 @@ fn read_saved(
             *slot.lock().unwrap() = Some(Ok(Arc::new(frame)));
         }
         match rx.recv() {
-            Ok(Input::Light(light)) => {
-                screen.set_light(light).map_err(anyhow::Error::from_boxed)?
+            Ok(Input::Theme(theme)) => {
+                screen.set_theme(theme).map_err(anyhow::Error::from_boxed)?
             }
             Ok(Input::Resize((cols, rows), metrics)) => screen
                 .resize(cols, rows, metrics.width as u32, metrics.height as u32)
@@ -218,7 +218,7 @@ fn read_saved(
 pub type Grid = (u16, u16);
 pub type Latest = Arc<Mutex<Option<Result<Arc<Frame>>>>>;
 pub enum Input {
-    Light(bool),
+    Theme(gsp_core::Theme),
     Bytes(Vec<u8>),
     Resize(Grid, Metrics),
     Read(Request),
