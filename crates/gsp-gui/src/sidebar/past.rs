@@ -47,11 +47,7 @@ impl Past {
 
 impl Desktop {
     pub(super) fn update_past(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(workspace) = self
-            .sidebar
-            .selected_workspace
-            .filter(|_| self.sidebar.current().is_none() && self.page.is_none())
-        else {
+        let super::Page::Overview(workspace) = self.sidebar.visible_page() else {
             self.past = None;
             return;
         };

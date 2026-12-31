@@ -52,11 +52,7 @@ impl Desktop {
     }
 
     pub(super) fn update_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar.current().is_some()
-            || self.sidebar.selected_workspace.is_some()
-            || self.sidebar.workspaces.len() > 1
-            || self.page.is_some()
-        {
+        if self.sidebar.visible_page() != super::Page::FirstOpen {
             self.first_open = None;
             return;
         }
@@ -78,6 +74,7 @@ impl Desktop {
             cx,
             gsp_daemon::Client::history_folders,
             |this, result, w, cx| {
+                let focus = this.focus.is_focused(w) && this.can_focus_content(w, cx);
                 let Some(picker) = &mut this.first_open else {
                     return;
                 };
@@ -85,9 +82,6 @@ impl Desktop {
                 if !picker.loading && folders == picker.folders {
                     return;
                 }
-                let focus = this.focus.is_focused(w)
-                    && this.settings_page.is_none()
-                    && this.quick.is_none();
                 if focus && picker.folders.is_empty() && !folders.is_empty() {
                     picker.input.update(cx, |input, cx| input.focus(w, cx));
                 }

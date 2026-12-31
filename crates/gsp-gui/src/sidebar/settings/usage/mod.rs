@@ -28,7 +28,7 @@ pub(super) struct Dashboard {
 }
 
 fn current(desktop: &mut Desktop) -> Option<&mut Dashboard> {
-    desktop.settings_page.as_mut()?.usage.as_mut()
+    desktop.sidebar.settings_page.as_mut()?.usage.as_mut()
 }
 
 impl Dashboard {

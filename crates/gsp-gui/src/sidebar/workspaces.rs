@@ -147,7 +147,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
-        if self.rename.is_some() {
+        if self.sidebar.rename.is_some() {
             return;
         }
         if key.key == "f10" && key.modifiers.shift {
@@ -355,7 +355,8 @@ impl Desktop {
         let row = &self.sidebar.rows[index];
         let id = row.session.id;
         let pinned = row.label.pinned;
-        let selected = self.page.is_none() && Some(index) == self.sidebar.index();
+        let selected = self.sidebar.visible_page() == super::Page::Session
+            && Some(index) == self.sidebar.index();
         let base = div()
             .w_full()
             .flex()
@@ -378,7 +379,7 @@ impl Desktop {
                     colors.muted
                 },
             ));
-        if let Some((editing, input)) = &self.rename
+        if let Some((editing, input)) = &self.sidebar.rename
             && *editing == id
         {
             return base

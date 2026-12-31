@@ -226,7 +226,7 @@ impl Desktop {
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let back = cx.focus_handle().tab_index(0).tab_stop(true);
         back.focus(window, cx);
-        self.settings_page = Some(Page {
+        self.sidebar.settings_page = Some(Page {
             usage: None,
             section: if self.ready_version().is_some() {
                 Section::Updates
@@ -237,18 +237,16 @@ impl Desktop {
             back,
             return_to_sidebar: window.last_input_was_keyboard(),
         });
-        self.update_viewing(window);
         cx.notify();
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = self.settings_page.take() {
+        if let Some(page) = self.sidebar.settings_page.take() {
             if page.return_to_sidebar {
                 self.settings_focus.focus(window, cx);
             } else {
                 self.pane_focus(cx).focus(window, cx);
             }
-            self.update_viewing(window);
             cx.notify();
         }
     }
@@ -320,7 +318,7 @@ impl Desktop {
                         el.hover(move |el| el.bg(rgba(colors.hover)))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(page) = &mut this.settings_page {
+                        if let Some(page) = &mut this.sidebar.settings_page {
                             if page.section != section {
                                 page.usage = (section == Section::Usage)
                                     .then(|| usage::Dashboard::start(this.preferences.clone(), cx));
@@ -406,7 +404,11 @@ impl Desktop {
             if event.keystroke.modifiers != Modifiers::default() {
                 return;
             }
-            if let Some(page) = this.settings_page.as_ref().and_then(|p| p.usage.as_ref())
+            if let Some(page) = this
+                .sidebar
+                .settings_page
+                .as_ref()
+                .and_then(|p| p.usage.as_ref())
                 && matches!(event.keystroke.key.as_str(), "pageup" | "pagedown")
             {
                 let step = window.viewport_size().height * 0.75;

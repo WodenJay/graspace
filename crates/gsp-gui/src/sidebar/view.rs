@@ -204,7 +204,7 @@ impl Desktop {
         let colors = self.colors();
         let selected = self
             .current_item()
-            .filter(|_| self.page.is_none())
+            .filter(|_| self.sidebar.browser.is_none())
             .map(|i| base::transition("selection", i as f32, glide(), window, cx));
         let rows = uniform_list(
             "sessions",
@@ -274,7 +274,9 @@ impl Desktop {
                     .keyboard(colors)
                     .test_support()
                     .cursor_pointer()
-                    .when(self.page.is_some(), |el| el.bg(rgb(colors.selected)))
+                    .when(self.sidebar.browser.is_some(), |el| {
+                        el.bg(rgb(colors.selected))
+                    })
                     .hover(move |el| el.bg(rgba(colors.hover)))
                     .on_click(cx.listener(|this, _, w, cx| this.open_page(w, cx))),
             )
@@ -308,6 +310,7 @@ impl Desktop {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.colors();
+        self.update_viewing(window);
         let mut layer = div().size_full().flex().flex_col().track_focus(&self.focus);
         let mut opacity = 1.;
         if let Some((old, started)) = self.theme_fade {
@@ -330,7 +333,7 @@ impl Render for Desktop {
             .font_family(crate::tokens::FONT)
             .text_color(rgb(colors.ink))
             .text_size(px(type_size::BODY));
-        if let Some(page) = &self.settings_page {
+        if let Some(page) = &self.sidebar.settings_page {
             let width = super::settings::nav_width(window);
             return layer
                 .child(self.title_bar(width, window, cx))
@@ -345,16 +348,16 @@ impl Render for Desktop {
         );
         let width = self.split.width(window) * reveal;
         let fade = base::Transition::new(crate::tokens::FADE);
-        let menu = base::Presence::new("menu", self.menu.is_some())
+        let menu = base::Presence::new("menu", self.sidebar.menu.is_some())
             .transition(fade.clone())
             .sample(window, cx);
-        let quick = base::Presence::new("quick", self.quick.is_some())
+        let quick = base::Presence::new("quick", self.sidebar.quick.is_some())
             .transition(fade)
             .sample(window, cx);
-        if !menu.should_render() || self.menu.is_some() {
+        if !menu.should_render() || self.sidebar.menu.is_some() {
             self.leaving_menu = None;
         }
-        if !quick.should_render() || self.quick.is_some() {
+        if !quick.should_render() || self.sidebar.quick.is_some() {
             self.leaving_quick = None;
         }
         self.update_picker(window, cx);
@@ -383,13 +386,13 @@ impl Render for Desktop {
                 )
             })
             .when_some(
-                self.menu.as_ref().or(self.leaving_menu.as_ref()),
-                |el, popup| el.child(popup.layer(menu.progress, self.menu.is_some())),
+                self.sidebar.menu.as_ref().or(self.leaving_menu.as_ref()),
+                |el, popup| el.child(popup.layer(menu.progress, self.sidebar.menu.is_some())),
             )
-            .when_some(self.page.as_ref(), |el, page| {
+            .when_some(self.sidebar.browser.as_ref(), |el, page| {
                 el.child(self.sessions_page(page, window, cx))
             })
-            .when(self.page.is_none(), |el| {
+            .when(self.sidebar.browser.is_none(), |el| {
                 el.child(
                     div()
                         .flex_1()
@@ -427,7 +430,7 @@ impl Render for Desktop {
                             el.child(self.render_picker(picker, window, cx))
                         })
                         .when(row.is_none() && self.first_open.is_none(), |el| {
-                            if let Some(id) = self.sidebar.selected_workspace {
+                            if let super::Page::Overview(id) = self.sidebar.visible_page() {
                                 return el.child(self.overview(id, cx));
                             }
                             el.child(
@@ -535,7 +538,7 @@ impl Render for Desktop {
                 )
             })
             .when_some(
-                self.quick.as_ref().or(self.leaving_quick.as_ref()),
+                self.sidebar.quick.as_ref().or(self.leaving_quick.as_ref()),
                 |el, q| {
                     el.child(self.quick_layer(
                         q,

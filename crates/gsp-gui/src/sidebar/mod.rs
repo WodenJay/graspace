@@ -13,7 +13,7 @@ mod updates;
 mod view;
 mod workspaces;
 pub(crate) use menus::init;
-use selection::{Change, Selection};
+use selection::{Change, Overlay, Page, Selection};
 
 use crate::{pane::Pane, shell::Shell};
 use gpui_kit::component::WindowExt;
@@ -153,15 +153,10 @@ pub struct Desktop {
     sidebar: Selection,
     first_open: Option<first_open::Picker>,
     past: Option<past::Past>,
-    page: Option<browse::Page>,
-    quick: Option<browse::Quick>,
     items: Vec<workspaces::Item>,
-    menu: Option<menus::Menu>,
-    rename: Option<(u64, Entity<component::input::InputState>)>,
     settings: gsp_core::Settings,
     system_light: bool,
     theme_fade: Option<(u32, std::time::Instant)>,
-    settings_page: Option<settings::Page>,
     updates: Option<gsp_core::Updates>,
     update_poll: Option<Task<()>>,
     settings_focus: FocusHandle,
@@ -245,7 +240,6 @@ impl Desktop {
             settings,
             system_light,
             theme_fade: None,
-            settings_page: None,
             updates: None,
             update_poll: None,
             settings_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -260,10 +254,6 @@ impl Desktop {
             sidebar,
             first_open: None,
             past: None,
-            page: None,
-            quick: None,
-            menu: None,
-            rename: None,
             pane: None,
             pending: false,
             error: None,
@@ -331,11 +321,9 @@ impl Desktop {
                             Ok((rows, outcome)) => {
                                 let select = match outcome {
                                     Outcome::Workspace => {
-                                        this.page = None;
-                                        this.sidebar = Selection::new(rows, None);
+                                        this.sidebar.workspace_selected(rows);
                                         this.items = workspaces::items(&this.sidebar);
                                         this.pane = None;
-                                        this.update_viewing(window);
                                         this.reveal_current();
                                         if this.can_focus_content(window, cx) {
                                             this.focus.focus(window, cx);
@@ -356,9 +344,7 @@ impl Desktop {
                                         match action {
                                             Activation::Session(id) => {
                                                 window.close_all_dialogs(cx);
-                                                this.settings_page = None;
-                                                this.quick = None;
-                                                this.menu = None;
+                                                this.sidebar.activate();
                                                 Some(id)
                                             }
                                             Activation::Quit => {
@@ -395,23 +381,9 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(page) = &mut self.page
-            && let Some(id) = page.workspace
-            && !sidebar
-                .workspaces
-                .iter()
-                .chain(&sidebar.archived_workspaces)
-                .any(|w| w.id == id)
-        {
-            page.workspace = None;
-        }
-        let browsing = self.page.is_some();
-        let Some(change) = self.sidebar.refresh(sidebar, select, browsing) else {
+        let Some(change) = self.sidebar.refresh(sidebar, select) else {
             // Refresh elapsed times even when no activity has changed.
-            if !browsing
-                && self.sidebar.current().is_none()
-                && self.sidebar.selected_workspace.is_some()
-            {
+            if matches!(self.sidebar.visible_page(), Page::Overview(_)) {
                 cx.notify();
             }
             return;
@@ -430,11 +402,8 @@ impl Desktop {
                 if remember {
                     self.remember_selection();
                 }
-                if close {
-                    if self.pane.take().is_some() && self.can_focus_content(window, cx) {
-                        self.focus.focus(window, cx);
-                    }
-                    self.update_viewing(window);
+                if close && self.pane.take().is_some() && self.can_focus_content(window, cx) {
+                    self.focus.focus(window, cx);
                 }
             }
         }
@@ -459,7 +428,6 @@ impl Desktop {
 
     /// Selecting a session is read-only, even after a fresh core or unarchive.
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.page = None;
         self.remember_selection();
         self.reveal_current();
         self.error = None;
@@ -495,32 +463,21 @@ impl Desktop {
         if self.can_focus_content(window, cx) {
             self.pane_focus(cx).focus(window, cx);
         }
-        self.update_viewing(window);
         cx.notify();
     }
 
     fn can_focus_content(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.page.is_none()
-            && self.settings_page.is_none()
-            && self.quick.is_none()
-            && self.menu.is_none()
-            && self.rename.is_none()
-            && (window.focused(cx).is_none() || !window.has_active_dialog(cx))
+        // The GPUI root does not exist yet during initial pane creation.
+        let dialog = window.root::<component::Root>().is_some() && window.has_active_dialog(cx);
+        self.sidebar
+            .visible_page()
+            .can_focus_content(self.sidebar.overlay(), dialog)
     }
 
-    fn update_viewing(&self, window: &Window) {
-        let id = self
-            .sidebar
-            .current()
-            .filter(|row| {
-                row.live
-                    && window.is_window_active()
-                    && self.pane.is_some()
-                    && self.page.is_none()
-                    && self.settings_page.is_none()
-            })
-            .map(|row| row.session.id);
-        let _ = self.commands.send(Command::Viewing(id));
+    fn update_viewing(&mut self, window: &Window) {
+        self.sidebar.sync_viewing(window.is_window_active(), |id| {
+            let _ = self.commands.send(Command::Viewing(id));
+        });
     }
 
     fn width(&self, window: &Window) -> f32 {
@@ -582,13 +539,10 @@ impl Desktop {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if self.menu.is_some() || self.rename.is_some() {
-            self.menu_key(key, window, cx);
-            return;
-        }
-        if self.quick.is_some() {
-            self.quick_key(key, window, cx);
-            return;
+        match self.sidebar.overlay() {
+            Some(Overlay::Menu | Overlay::Rename) => return self.menu_key(key, window, cx),
+            Some(Overlay::Quick) => return self.quick_key(key, window, cx),
+            None => {}
         }
         let mods = key.modifiers;
         if crate::input::command(mods) && !mods.alt {
@@ -603,9 +557,7 @@ impl Desktop {
                 "n" if mods.shift => self.new_session(cx),
                 "b" if mods.shift => self.toggle(window, cx),
                 "tab" => {
-                    // Leaving the page returns even to the only session.
-                    let leave_page = self.page.is_some() && self.sidebar.current().is_some();
-                    if self.sidebar.step(mods.shift) || leave_page {
+                    if self.sidebar.step(mods.shift) {
                         self.show(window, cx);
                     }
                 }
@@ -616,7 +568,7 @@ impl Desktop {
         } else if key.key == "enter"
             && mods == Modifiers::default()
             && self.pane_focus(cx).is_focused(window)
-            && self.page.is_none()
+            && self.sidebar.visible_page() == Page::Session
             && self
                 .pane
                 .as_ref()

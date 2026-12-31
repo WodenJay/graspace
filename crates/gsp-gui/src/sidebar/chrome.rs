@@ -24,7 +24,7 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = self.colors();
-        let settings = self.settings_page.is_some();
+        let settings = self.sidebar.settings_page.is_some();
         let collapsed = self.hidden && !settings;
         let system =
             cfg!(target_os = "linux") && matches!(window.window_decorations(), Decorations::Server);
@@ -90,7 +90,7 @@ impl Desktop {
         let row = self
             .sidebar
             .current()
-            .filter(|_| !settings && self.page.is_none());
+            .filter(|_| self.sidebar.visible_page() == super::Page::Session);
         let caption = div()
             .id("caption")
             .test_support()

@@ -156,7 +156,7 @@ impl Desktop {
         input.update(cx, |input, cx| input.focus(w, cx));
         cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                if let Some(q) = &mut this.quick {
+                if let Some(q) = &mut this.sidebar.quick {
                     q.index = 0;
                     q.scroll.scroll_to_item(0);
                 }
@@ -168,26 +168,25 @@ impl Desktop {
     }
 
     pub(super) fn open_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.page = Some(Page {
+        self.sidebar.browser = Some(Page {
             input: self.search_input("Search active sessions", w, cx),
             scroll: ScrollHandle::new(),
             archived: false,
             sort: Sort::Updated,
             workspace: None,
         });
-        self.update_viewing(w);
         cx.notify();
     }
 
     fn open_row(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
-        self.leaving_quick = self.quick.take();
+        self.leaving_quick = self.sidebar.quick.take();
         if !self.open(id, w, cx) {
             self.start(Command::Restore(id), cx);
         }
     }
 
     pub(super) fn open_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.quick = Some(Quick {
+        self.sidebar.quick = Some(Quick {
             restore: w
                 .focused(cx)
                 .filter(|focus| w.last_input_was_keyboard() && *focus != self.pane_focus(cx)),
@@ -199,7 +198,7 @@ impl Desktop {
     }
 
     fn close_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(quick) = self.quick.take() {
+        if let Some(quick) = self.sidebar.quick.take() {
             // The pane that opened search may have been replaced during a refresh.
             quick
                 .restore
@@ -212,23 +211,24 @@ impl Desktop {
     }
 
     pub(super) fn quick_key(&mut self, key: &Keystroke, w: &mut Window, cx: &mut Context<Self>) {
-        let q = self.quick.as_mut().unwrap();
+        let q = self.sidebar.quick.as_ref().unwrap();
         let hits = self.sidebar.search(&q.input.read(cx).value());
         let last = hits.len().saturating_sub(1);
-        q.index = q.index.min(last);
+        let index = q.index.min(last);
         match key.key.as_str() {
             "escape" => self.close_quick(w, cx),
             "tab" => (),
             "enter" => {
-                if let Some(row) = hits.get(q.index) {
+                if let Some(row) = hits.get(index) {
                     self.open_row(row.session.id, w, cx);
                 }
             }
             "up" | "down" => {
+                let q = self.sidebar.quick.as_mut().unwrap();
                 q.index = if key.key == "up" {
-                    q.index.saturating_sub(1)
+                    index.saturating_sub(1)
                 } else {
-                    (q.index + 1).min(last)
+                    (index + 1).min(last)
                 };
                 q.scroll.scroll_to_item(q.index);
             }
@@ -329,7 +329,7 @@ impl Desktop {
                     .child(Input::new(&q.input).prefix(Icon::default().path("icons/search.svg")))
                     .child(results),
             )
-            .when(self.quick.is_none(), |el| {
+            .when(self.sidebar.quick.is_none(), |el| {
                 el.child(div().absolute().inset_0().occlude())
             })
     }
@@ -355,7 +355,7 @@ impl Desktop {
                     .rounded(px(radius::CONTROL))
                     .when(page.archived == archived, |el| el.bg(rgb(colors.selected)))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        let page = this.page.as_mut().unwrap();
+                        let page = this.sidebar.browser.as_mut().unwrap();
                         page.archived = archived;
                         page.input.update(cx, |input, cx| {
                             input.set_placeholder(
@@ -391,7 +391,7 @@ impl Desktop {
                     menu = menu.item(PopupMenuItem::new(label).checked(current == sort).on_click(
                         move |_, _, cx| {
                             let _ = view.update(cx, |this, cx| {
-                                if let Some(page) = &mut this.page {
+                                if let Some(page) = &mut this.sidebar.browser {
                                     page.sort = sort;
                                     cx.notify();
                                 }
@@ -426,7 +426,7 @@ impl Desktop {
                             .checked(current == workspace)
                             .on_click(move |_, _, cx| {
                                 let _ = view.update(cx, |this, cx| {
-                                    if let Some(page) = &mut this.page {
+                                    if let Some(page) = &mut this.sidebar.browser {
                                         page.workspace = workspace;
                                         cx.notify();
                                     }

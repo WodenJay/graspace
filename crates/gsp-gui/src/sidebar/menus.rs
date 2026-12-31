@@ -87,7 +87,7 @@ fn command(label: &'static str, icon: &'static str, shortcut: &'static str) -> P
 
 impl Desktop {
     pub(super) fn pane_focus(&self, cx: &App) -> FocusHandle {
-        if let Some(page) = &self.page {
+        if let Some(page) = &self.sidebar.browser {
             return page.input.focus_handle(cx);
         }
         if let Some(input) = self.picker_input() {
@@ -117,11 +117,12 @@ impl Desktop {
         cx.subscribe_in(&input, w, move |this, input, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
                 && this
+                    .sidebar
                     .rename
                     .as_ref()
                     .is_some_and(|(_, active)| active == input)
             {
-                this.rename = None;
+                this.sidebar.rename = None;
                 let text = input.read(cx).value();
                 if !text.trim().is_empty()
                     && this
@@ -139,7 +140,7 @@ impl Desktop {
             }
         })
         .detach();
-        self.rename = Some((id, input));
+        self.sidebar.rename = Some((id, input));
         cx.notify();
     }
 
@@ -153,7 +154,7 @@ impl Desktop {
         let first = Cell::new(true);
         let view = cx.weak_entity();
         // The menu still owns focus until its item callback returns.
-        if let Some(menu) = &self.menu {
+        if let Some(menu) = &self.sidebar.menu {
             menu.restore.focus(w, cx);
         } else {
             self.return_focus(w, cx).focus(w, cx);
@@ -267,8 +268,13 @@ impl Desktop {
             }
         });
         cx.subscribe_in(&popup, w, |this, popup, _: &DismissEvent, w, cx| {
-            if this.menu.as_ref().is_some_and(|m| m.popup == *popup) {
-                this.leaving_menu = this.menu.take();
+            if this
+                .sidebar
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.popup == *popup)
+            {
+                this.leaving_menu = this.sidebar.menu.take();
                 if popup.focus_handle(cx).contains_focused(w, cx) {
                     this.pane_focus(cx).focus(w, cx);
                 }
@@ -277,7 +283,7 @@ impl Desktop {
         })
         .detach();
         popup.focus_handle(cx).focus(w, cx);
-        self.menu = Some(Menu {
+        self.sidebar.menu = Some(Menu {
             target,
             position,
             popup,
@@ -290,7 +296,7 @@ impl Desktop {
         if key.modifiers != Modifiers::default() {
             return;
         }
-        if let Some(menu) = &self.menu {
+        if let Some(menu) = &self.sidebar.menu {
             let target = menu.target;
             match (&target, key.key.as_str()) {
                 (Target::Session(_), "p")
@@ -298,7 +304,7 @@ impl Desktop {
                 _ => return,
             }
             menu.restore.focus(w, cx);
-            self.leaving_menu = self.menu.take();
+            self.leaving_menu = self.sidebar.menu.take();
             match target {
                 Target::Session(id) if key.key == "p" => {
                     if let Some(r) = self.sidebar.rows.iter().find(|r| r.session.id == id) {
@@ -316,7 +322,7 @@ impl Desktop {
                 Target::Kinds(_) => return,
             }
         } else if key.key == "escape"
-            && let Some((id, _)) = self.rename.take()
+            && let Some((id, _)) = self.sidebar.rename.take()
         {
             self.focus_session(id, w, cx);
         } else {
