@@ -121,6 +121,24 @@ impl Client {
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
+    pub fn activate(&self, target: gsp_core::Activation) -> io::Result<()> {
+        self.request(Request::Activate(target))?;
+        Ok(())
+    }
+    pub fn take_activation(&self) -> io::Result<Option<gsp_core::Activation>> {
+        match self.request(Request::TakeActivation)? {
+            Reply::Activation(value) => Ok(value),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    /// Zero means the daemon stopped. Otherwise confirm before calling quit_all.
+    pub fn request_quit(&self) -> io::Result<usize> {
+        match self.request(Request::RequestQuit)? {
+            Reply::ConfirmQuit(n) => Ok(n),
+            Reply::Stopped => Ok(0),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
     pub fn quit_all(&self) -> io::Result<()> {
         match self.request(Request::QuitAll)? {
             Reply::Stopped => Ok(()),
@@ -150,7 +168,16 @@ fn socket(home: &Path) -> io::Result<PathBuf> {
     Ok(home.join("daemon.sock"))
 }
 
+mod tray;
+
 pub fn run(home: &Path) -> io::Result<()> {
+    if std::env::var_os("GSP_DATA_DIR").is_some() || std::env::var_os("GSP_SMOKE").is_some() {
+        return serve(home, || {});
+    }
+    tray::run(home)
+}
+
+fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
     let mut dir = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
@@ -230,6 +257,8 @@ pub fn run(home: &Path) -> io::Result<()> {
             });
         }
     });
+    ready();
+    let mut activation = None;
     let mut observers = conversations::Observers::default();
     if sessions.iter().any(|s| !s.terminal.is_empty()) {
         let live = Connection::connect(&backend.socket)?.live_terminals()?;
@@ -241,6 +270,9 @@ pub fn run(home: &Path) -> io::Result<()> {
     }
     loop {
         observers.drain(&backend.socket, &mut sessions, &mut organization, &persist)?;
+        if !settings.notifications {
+            observers.notifications.clear();
+        }
         let (mut stream, request) = match rx.recv_timeout(std::time::Duration::from_millis(20)) {
             Ok(item) => item,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -259,6 +291,11 @@ pub fn run(home: &Path) -> io::Result<()> {
             Request::TakeNotification => {
                 Ok(Reply::Notification(observers.notifications.pop_front()))
             }
+            Request::Activate(target) => {
+                activation = Some(target);
+                Ok(Reply::Updated)
+            }
+            Request::TakeActivation => Ok(Reply::Activation(activation.take())),
             Request::Shells => Ok(Reply::Shells(settings::shells())),
             Request::Settings => Ok(Reply::Settings(settings.clone())),
             Request::SetSettings(next) => {
@@ -383,7 +420,13 @@ pub fn run(home: &Path) -> io::Result<()> {
             }
             // Unlike Quit All, release only the daemon and its observers.
             Request::PrepareUpgrade => Ok(Reply::Stopped),
-            Request::QuitAll => {
+            Request::RequestQuit | Request::QuitAll => {
+                if matches!(request, Request::RequestQuit) {
+                    let n = backend.running(&sessions)?;
+                    if n > 0 {
+                        return Ok(Reply::ConfirmQuit(n));
+                    }
+                }
                 backend.stop()?;
                 Ok(Reply::Stopped)
             }

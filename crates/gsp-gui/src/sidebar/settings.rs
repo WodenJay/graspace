@@ -48,6 +48,42 @@ impl Desktop {
         cx.refresh_windows();
     }
 
+    pub(super) fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.close_all_dialogs(cx);
+        let count = match self.preferences.request_quit() {
+            Ok(0) => return cx.quit(),
+            Ok(n) => n,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let noun = if count == 1 { "task" } else { "tasks" };
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog
+                .confirm()
+                .centered()
+                .width(px(402.))
+                .close_button(false)
+                .title("Quit Graspace?")
+                .child(format!("{count} running {noun} will stop."))
+                .ok_text("Quit All")
+                .on_ok(move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| match this.preferences.quit_all() {
+                        Ok(()) => cx.quit(),
+                        Err(e) => {
+                            this.error = Some(e.to_string());
+                            cx.notify();
+                        }
+                    });
+                    true
+                })
+        });
+    }
+
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let desktop = cx.entity();
         let installed = cx.text_system().all_font_names();
@@ -180,6 +216,8 @@ impl Desktop {
                 }
                 menu.scrollable(true)
             });
+            let notifications = desktop.clone();
+            let quit = desktop.clone();
             let focus = this
                 .pane
                 .as_ref()
@@ -272,6 +310,49 @@ impl Desktop {
                                     s.theme = Theme::Light
                                 }))
                                 .into_any_element(),
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .h(px(64.))
+                                .border_b_1()
+                                .border_color(rgba(line))
+                                .child(
+                                    div().child("Notifications").child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(if light {
+                                                0x636873
+                                            } else {
+                                                0x999da6
+                                            }))
+                                            .child("When a session finishes or needs you"),
+                                    ),
+                                )
+                                .child(
+                                    div().id("notifications").test_support().child(
+                                        component::switch::Switch::new("notify")
+                                            .accessibility_label("Notifications")
+                                            .color(rgb(0x71a5ff))
+                                            .checked(s.notifications)
+                                            .on_click(move |enabled, _, cx| {
+                                                notifications.update(cx, |this, cx| {
+                                                    this.change(|s| s.notifications = *enabled, cx)
+                                                })
+                                            }),
+                                    ),
+                                ),
+                        )
+                        .child(div().flex().justify_end().pt(px(14.)).child(
+                            div().id("quit").test_support().child(
+                                Button::new("quit-all").label("Quit All").on_click(
+                                    move |_, window, cx| {
+                                        quit.update(cx, |this, cx| this.quit(window, cx))
+                                    },
+                                ),
+                            ),
                         ))
                         .when(this.save_error, |el| {
                             el.child("Could not save settings. Try again.")

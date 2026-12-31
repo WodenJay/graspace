@@ -39,10 +39,21 @@ fn available(lock: &File) -> io::Result<bool> {
     }
 }
 
+pub(super) fn show(home: &Path) -> io::Result<()> {
+    if available(&File::create(home.join("window.lock"))?)? {
+        let mut child = launch(
+            &env::current_exe()?.with_file_name(format!("gsp-gui{}", env::consts::EXE_SUFFIX)),
+        )?;
+        thread::spawn(move || child.wait());
+    }
+    Ok(())
+}
+
 /// Locks are released even if the installer or a window crashes.
 pub struct WindowLease {
     _window: File,
     installer: File,
+    daemon: File,
 }
 
 impl WindowLease {
@@ -52,11 +63,16 @@ impl WindowLease {
         window.lock_shared()?;
         Ok(Self {
             _window: window,
+            daemon: File::open(home.join("daemon.lock"))?,
             installer,
         })
     }
 
     pub fn closing(&self) -> bool {
+        if self.daemon.try_lock_shared().is_ok() {
+            let _ = self.daemon.unlock();
+            return true;
+        }
         match self.installer.try_lock_shared() {
             Ok(()) => {
                 let _ = self.installer.unlock();

@@ -79,15 +79,21 @@ pub fn load(home: &Path) -> io::Result<Settings> {
     match fs::read(home.join("settings")) {
         Ok(bytes) => match postcard::from_bytes(&bytes) {
             Err(postcard::Error::DeserializeUnexpectedEnd) => {
-                // Settings saved before the New button was configurable.
-                let (shell, font, font_size, scheme, theme) =
-                    postcard::from_bytes(&bytes).map_err(io::Error::other)?;
+                // Older settings end after theme or the New button preference.
+                let ((shell, font, font_size, scheme, theme), tail) =
+                    postcard::take_from_bytes(&bytes).map_err(io::Error::other)?;
+                let new_button = if tail.is_empty() {
+                    Settings::default().new_button
+                } else {
+                    postcard::from_bytes(tail).map_err(io::Error::other)?
+                };
                 Ok(Settings {
                     shell,
                     font,
                     font_size,
                     scheme,
                     theme,
+                    new_button,
                     ..Settings::default()
                 })
             }

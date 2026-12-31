@@ -78,6 +78,13 @@ pub struct Notification {
     pub status: Status,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Activation {
+    Open,
+    Session(u64),
+    Quit,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     Sessions,
@@ -96,6 +103,9 @@ pub enum Request {
     Viewing(u64),
     Archive { id: u64, confirmed: bool },
     TakeNotification,
+    Activate(Activation),
+    TakeActivation,
+    RequestQuit,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -109,6 +119,8 @@ pub enum Reply {
     Shells(Vec<PathBuf>),
     ConfirmArchive,
     Notification(Option<Notification>),
+    Activation(Option<Activation>),
+    ConfirmQuit(usize),
 }
 
 pub type Response = Result<Reply, String>;

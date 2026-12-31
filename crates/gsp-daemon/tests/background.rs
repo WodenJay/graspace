@@ -112,6 +112,8 @@ fn main() -> io::Result<()> {
     let mut settings = client.settings()?;
     assert_eq!(settings.scheme, gsp_core::Scheme::FollowTheme);
     assert_eq!(settings.new_button, gsp_core::NewButton::Agent);
+    assert!(settings.notifications);
+    settings.notifications = false;
     settings.new_button = gsp_core::NewButton::Terminal;
     settings.theme = gsp_core::Theme::Light;
     settings.font_size = 18;
@@ -139,6 +141,7 @@ fn main() -> io::Result<()> {
     assert!(client.activity(999).is_err());
     let rows = client.sidebar()?.rows;
     assert_eq!(rows[0].title(), "vim");
+    assert_eq!(client.request_quit()?, 1);
     assert_eq!(rows[1].title(), "other");
     client.organize(Rename(session.id, "  My notes  ".into()))?;
     assert_eq!(client.sidebar()?.rows[0].title(), "My notes");
@@ -243,7 +246,7 @@ fn main() -> io::Result<()> {
     std::fs::write(&foreign, [])?;
     assert!(next.quit_all().is_err());
     std::fs::remove_file(foreign)?;
-    next.quit_all()?;
+    assert_eq!(next.request_quit()?, 0);
     assert_eq!(next.socket, client.socket);
     assert_eq!(records, [resumed, second]);
     Ok(())
@@ -444,6 +447,13 @@ fn conversations() -> io::Result<()> {
     assert_eq!(alert.session, shell.id);
     assert_eq!(alert.title, "Review");
     assert_eq!(alert.status, Status::Blocked);
+    assert_eq!(client.request_quit()?, 1);
+    client.activate(gsp_core::Activation::Session(alert.session))?;
+    assert_eq!(
+        connect(home)?.take_activation()?,
+        Some(gsp_core::Activation::Session(shell.id))
+    );
+    assert!(client.take_activation()?.is_none());
     assert!(!client.archive(shell.id, false)?);
     assert!(!home.join("asked").exists());
     let group = gsp_core::Group::Project("Review".into());
@@ -489,6 +499,14 @@ fn conversations() -> io::Result<()> {
     drop(view);
     std::fs::write(&status, "working")?;
     wait_for(&client, |rows| rows[1].status == Status::Working)?;
+    let mut settings = client.settings()?;
+    settings.notifications = false;
+    client.set_settings(&settings)?;
+    std::fs::write(&status, "blocked")?;
+    wait_for(&client, |rows| rows[1].status == Status::Blocked)?;
+    settings.notifications = true;
+    client.set_settings(&settings)?;
+    assert!(client.take_notification()?.is_none());
     client.activity(shell.id)?;
     saved(home, "abc", "Check build")?;
     use base64::{Engine, engine::general_purpose::STANDARD};

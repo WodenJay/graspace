@@ -6,8 +6,9 @@ mod view;
 pub use settings::set_theme;
 
 use crate::{pane::Pane, shell::Shell};
+use gpui_kit::component::WindowExt;
 use gpui_kit::*;
-use gsp_core::{Organize, Sidebar};
+use gsp_core::{Activation, Organize, Sidebar};
 use gsp_daemon::Client;
 use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 
@@ -26,6 +27,7 @@ enum Command {
 enum Outcome {
     Select(u64),
     Confirm(u64),
+    Activate(Activation),
     Updated,
 }
 
@@ -117,15 +119,26 @@ impl Desktop {
             hidden: false,
             scroll: Default::default(),
         };
+        let target = client.take_activation().ok().flatten();
         if let Some(index) = desktop
             .sidebar
             .rows
             .iter()
-            .position(|row| !row.session.terminal.is_empty())
+            .position(|row| target == Some(Activation::Session(row.session.id)))
+            .or_else(|| {
+                desktop
+                    .sidebar
+                    .rows
+                    .iter()
+                    .position(|row| !row.session.terminal.is_empty())
+            })
         {
             desktop.select(index, window, cx);
         } else {
             desktop.focus.focus(window, cx);
+        }
+        if target == Some(Activation::Quit) {
+            cx.defer_in(window, |this, window, cx| this.quit(window, cx));
         }
         cx.observe_window_activation(window, |this, window, _| this.update_viewing(window))
             .detach();
@@ -140,11 +153,13 @@ impl Desktop {
                         let command = rx.recv_timeout(Duration::from_millis(500)).ok();
                         let starting =
                             matches!(command, Some(Command::Create(..) | Command::Reopen(_)));
-                        let result = command
-                            .map_or(Ok(Outcome::Updated), |cmd| {
-                                cmd.execute(&client, &mut viewing)
-                            })
-                            .and_then(|select| Ok((client.sidebar()?, select)));
+                        let result = match command {
+                            Some(cmd) => cmd.execute(&client, &mut viewing),
+                            None => client
+                                .take_activation()
+                                .map(|target| target.map_or(Outcome::Updated, Outcome::Activate)),
+                        }
+                        .and_then(|select| Ok((client.sidebar()?, select)));
                         ((client, rx, viewing), result, starting)
                     })
                     .await;
@@ -161,6 +176,25 @@ impl Desktop {
                                     Outcome::Confirm(id) => {
                                         this.confirm_archive(id, window, cx);
                                         None
+                                    }
+                                    Outcome::Activate(action) => {
+                                        if std::env::var_os("GSP_SMOKE").is_none() {
+                                            cx.activate(true);
+                                            window.activate_window();
+                                        }
+                                        match action {
+                                            Activation::Session(id) => {
+                                                window.close_all_dialogs(cx);
+                                                this.quick = None;
+                                                this.menu = None;
+                                                Some(id)
+                                            }
+                                            Activation::Quit => {
+                                                this.quit(window, cx);
+                                                None
+                                            }
+                                            Activation::Open => None,
+                                        }
                                     }
                                     Outcome::Updated => None,
                                 };

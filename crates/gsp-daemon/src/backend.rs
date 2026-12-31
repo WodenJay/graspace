@@ -12,6 +12,23 @@ pub struct Backend {
     child: Option<Child>,
 }
 
+fn busy(session: &gsp_core::Session, live: &gsp_herdr_client::LiveTerminal) -> bool {
+    if session
+        .agent
+        .as_ref()
+        .is_some_and(|a| a.launch != gsp_core::Launch::Returned)
+    {
+        live.status.as_deref().is_some_and(|state| {
+            matches!(
+                gsp_agents::DEFAULT.status(state),
+                gsp_core::Status::Working | gsp_core::Status::Blocked
+            )
+        })
+    } else {
+        live.at_root == Some(false) || live.command.is_some()
+    }
+}
+
 impl Backend {
     pub fn start(
         home: &Path,
@@ -156,6 +173,14 @@ impl Backend {
         rpc.run(&program, workspace)
     }
 
+    pub fn running(&self, sessions: &[gsp_core::Session]) -> io::Result<usize> {
+        let live = Connection::connect(&self.socket)?.live_terminals()?;
+        Ok(sessions
+            .iter()
+            .filter(|s| live.get(&s.terminal).is_some_and(|t| busy(s, t)))
+            .count())
+    }
+
     pub fn stop_session(&self, session: &gsp_core::Session, confirmed: bool) -> io::Result<bool> {
         let terminal = &session.terminal;
         let mut rpc = Connection::connect(&self.socket)?;
@@ -169,17 +194,7 @@ impl Backend {
             .agent
             .as_ref()
             .is_some_and(|a| a.launch != gsp_core::Launch::Returned);
-        let busy = if agent {
-            live.status.as_deref().is_some_and(|state| {
-                matches!(
-                    gsp_agents::DEFAULT.status(state),
-                    gsp_core::Status::Working | gsp_core::Status::Blocked
-                )
-            })
-        } else {
-            live.at_root == Some(false) || live.command.is_some()
-        };
-        if !confirmed && busy {
+        if !confirmed && busy(session, &live) {
             return Ok(false);
         }
         // Never submit text to an unknown foreground program or a half-typed shell prompt.

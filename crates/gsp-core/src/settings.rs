@@ -27,6 +27,7 @@ pub struct Settings {
     pub scheme: Scheme,
     pub theme: Theme,
     pub new_button: NewButton,
+    pub notifications: bool,
 }
 
 impl Settings {
@@ -48,6 +49,7 @@ impl Default for Settings {
             scheme: Scheme::FollowTheme,
             theme: Theme::Dark,
             new_button: NewButton::Agent,
+            notifications: true,
         }
     }
 }
