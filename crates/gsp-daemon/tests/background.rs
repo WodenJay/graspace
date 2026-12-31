@@ -136,6 +136,7 @@ fn main() -> io::Result<()> {
     upgrade::rollback("fail-start")?;
     upgrade::rollback("fail-core")?;
     failed_observation()?;
+    continued_output()?;
     kept_output()?;
     remove_workspace()?;
     archive_workspace()?;
@@ -501,6 +502,47 @@ fn failed_observation() -> io::Result<()> {
     );
     assert!(client.sessions()?.is_empty());
     assert!(home.path().join("killed").exists());
+    client.quit_all()
+}
+
+fn continued_output() -> io::Result<()> {
+    use std::fs;
+    let home = Home::new()?;
+    let root = home.path();
+    let _daemon = start(root, &env::current_exe()?)?;
+    let client = connect(root)?;
+    let shell = client.create(client.add_workspace(root)?.id)?;
+    let (_, _, instance): (std::path::PathBuf, u32, String) =
+        postcard::from_bytes(&fs::read(root.join("owner"))?).unwrap();
+    let screens = root.join("herdr-core").join(instance).join("screens");
+    fs::create_dir_all(&screens)?;
+    fs::write(screens.join(format!("{}.snap", shell.terminal)), b"before")?;
+    fs::write(root.join("exit"), [])?;
+    wait_for(&client, |rows| !rows[0].live)?;
+    let saved = fs::read_dir(root.join("output"))?.next().unwrap()?.path();
+    let blocked = saved.with_extension("shells");
+    fs::write(&blocked, [])?;
+    assert!(client.reopen(shell.id).is_err());
+    assert_eq!(gsp_daemon::saved_output(root, shell.id)?, b"before");
+    fs::remove_file(blocked)?;
+    let next = client.reopen(shell.id)?;
+    assert_eq!(
+        gsp_daemon::previous_shells(root, shell.id)
+            .next()
+            .unwrap()?,
+        b"before"
+    );
+    // Erase-display alone is a redraw. Erasing saved lines also clears the
+    // prior PTYs, even with no GUI attached and the escape split over frames.
+    emit(root, &next.terminal, "\x1b[2J     \x1b[3J")?;
+    wait_for(&client, |_| {
+        gsp_daemon::previous_shells(root, shell.id).next().is_none()
+    })?;
+    fs::write(screens.join(format!("{}.snap", next.terminal)), b"after")?;
+    fs::write(root.join("shell-exit"), [])?;
+    wait_for(&client, |rows| !rows[0].live)?;
+    assert_eq!(gsp_daemon::saved_output(root, shell.id)?, b"after");
+    assert!(gsp_daemon::previous_shells(root, shell.id).next().is_none());
     client.quit_all()
 }
 
@@ -912,8 +954,19 @@ fn message_activity() -> io::Result<()> {
     detail(Status::Blocked, "Third\nFourth\nShip it?")?;
     std::fs::write(home.join("status"), "done")?;
     detail(Status::Done, "Third\nFourth\nShip it?")?;
+    let viewed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
     let _view = client.viewing(agent.id)?;
     detail(Status::None, "Ship it?")?;
+    let idle = client
+        .sidebar()?
+        .rows
+        .into_iter()
+        .find(|r| r.session.id == agent.id)
+        .unwrap();
+    assert!(idle.activity.since_ms.unwrap() >= viewed);
     append(serde_json::json!({"role":"assistant","content":[
         {"type":"toolCall","id":"1","name":"read","arguments":{"path":"docs/plan.md"}}
     ]}))?;

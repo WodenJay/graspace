@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Completion {
     pub turn: u64,
-    pub unread: bool,
+    pub read_at: Option<u64>,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -44,6 +44,14 @@ pub(crate) fn directory_key(path: &std::path::Path) -> Result<std::path::PathBuf
     #[cfg(windows)]
     let key = std::path::PathBuf::from(key.to_string_lossy().to_lowercase());
     Ok(key)
+}
+
+pub(super) fn now_ms() -> u64 {
+    use std::time::SystemTime;
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 impl Organization {
@@ -138,11 +146,7 @@ impl Organization {
     }
 
     pub fn touch(&mut self, id: u64) {
-        use std::time::SystemTime;
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
+        let now = now_ms();
         let last = self.updated.values().max().copied().unwrap_or_default();
         self.updated.insert(id, now.max(last.saturating_add(1)));
     }

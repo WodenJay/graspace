@@ -62,18 +62,28 @@ impl Output {
 
     // A new shell's PTY cannot see the history we put above its prompt.
     // Preserve it separately before the next exit replaces the latest snapshot.
-    pub fn continue_shell(&self, id: u64) -> io::Result<()> {
+    pub fn continue_shell(&self, id: u64) -> io::Result<Option<PathBuf>> {
         let current = path(&self.home, id);
-        if current.is_file() {
+        if current.try_exists()? {
             let dir = current.with_extension("shells");
             fs::create_dir_all(&dir)?;
             let mut n = 0u64;
             while dir.join(n.to_string()).try_exists()? {
                 n += 1;
             }
-            fs::rename(current, dir.join(n.to_string()))?;
+            let moved = dir.join(n.to_string());
+            fs::rename(current, &moved)?;
+            return Ok(Some(moved));
         }
-        Ok(())
+        Ok(None)
+    }
+
+    pub fn restore_shell(&self, id: u64, moved: PathBuf) -> io::Result<()> {
+        fs::rename(moved, path(&self.home, id))
+    }
+
+    pub fn clear_scrollback(&self, id: u64) {
+        let _ = fs::remove_dir_all(path(&self.home, id).with_extension("shells"));
     }
 
     // A viewer may disconnect before the final snapshot is published. Keep

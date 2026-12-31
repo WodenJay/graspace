@@ -91,7 +91,13 @@ impl Sessions {
                 activity: terminal
                     .as_ref()
                     .map(|t| gsp_core::Activity {
-                        since_ms: t.since_ms,
+                        since_ms: self
+                            .records
+                            .read_at(session.id, t.turn)
+                            .filter(|_| {
+                                status == Status::None && t.status.as_deref() == Some("done")
+                            })
+                            .or(t.since_ms),
                         kind: t.kind.clone(),
                         detail: self
                             .observers
@@ -161,11 +167,18 @@ impl Sessions {
         self.output.keep(&session);
         // Keep the restored row available for retry even if its workspace is missing.
         self.records.change(|r| r.unarchive(id))?;
-        let session = self.launch(session, shell)?;
-        if session.agent.is_none() {
-            let _ = self.output.continue_shell(id);
+        let moved = if session.agent.is_none() {
+            self.output.continue_shell(id)?
+        } else {
+            None
+        };
+        let result = self.launch(session, shell);
+        if result.is_err()
+            && let Some(moved) = moved
+        {
+            self.output.restore_shell(id, moved)?;
         }
-        Ok(Some(session))
+        result.map(Some)
     }
 
     fn launch(&mut self, mut session: Session, shell: Option<&Path>) -> io::Result<Session> {
@@ -360,7 +373,8 @@ impl Sessions {
             self.expire()?;
         }
         self.output.tick(self.records.rows(), &self.backend);
-        self.observers.drain(&self.backend, &mut self.records)
+        self.observers
+            .drain(&self.backend, &mut self.records, &self.output)
     }
 
     pub fn running(&self) -> io::Result<usize> {

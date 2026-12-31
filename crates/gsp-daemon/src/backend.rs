@@ -267,7 +267,7 @@ impl Backend {
             self.interrupt_agents([(terminal, &live)]);
             rpc = self.control()?;
         } else {
-            // Cancel pending input before requesting EOF at a shell prompt.
+            // EOF must not submit a partially typed command.
             let exit = if live.at_root == Some(true) {
                 "\x03\x04"
             } else {

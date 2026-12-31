@@ -251,12 +251,17 @@ impl Records {
 
     pub fn unread(&self, id: u64) -> bool {
         let done = self.organization.completed.get(&id);
-        done.is_some_and(|done| done.unread)
+        done.is_some_and(|done| done.read_at.is_none())
+    }
+
+    pub fn read_at(&self, id: u64, turn: u64) -> Option<u64> {
+        let done = self.organization.completed.get(&id)?;
+        done.read_at.filter(|_| done.turn == turn)
     }
 
     pub fn mark_read(&mut self, id: u64) {
         if let Some(done) = self.organization.completed.get_mut(&id) {
-            done.unread = false;
+            done.read_at.get_or_insert_with(organization::now_ms);
         }
     }
 
@@ -266,7 +271,13 @@ impl Records {
         if completed.get(&id).is_some_and(|done| done.turn == turn) {
             return false;
         }
-        completed.insert(id, Completion { turn, unread });
+        completed.insert(
+            id,
+            Completion {
+                turn,
+                read_at: (!unread).then(organization::now_ms),
+            },
+        );
         true
     }
 
@@ -394,7 +405,6 @@ impl Records {
 
     #[cfg(all(debug_assertions, feature = "ui-smoke"))]
     pub fn add_ended_sessions(&mut self, home: &Path) {
-        // Simulate an ended list after a clean restart.
         self.organization.last_session = 500;
         self.rows.extend((1..=500).map(|id| Session {
             id,
