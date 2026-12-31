@@ -132,10 +132,11 @@ pub enum UpdateStatus {
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    // An installer sends Sessions and PrepareUpgrade to the previous daemon. Keep their wire
+    // indexes and that of Reply::Stopped stable.
     Sessions,
     Create(PathBuf),
     QuitAll,
-    // A new installer talks to the previous daemon. Keep this wire index stable.
     PrepareUpgrade,
     Activity(u64),
     Sidebar,

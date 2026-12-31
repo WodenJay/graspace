@@ -138,9 +138,8 @@ fn stop(child: &mut Child) {
 fn wait_for_daemon(home: &Path, daemon: &mut Child) -> io::Result<()> {
     // A stalled startup can accept a connection without answering it.
     let dir = home.to_owned();
-    let probe = thread::spawn(move || {
-        wait(|| Ok(Client::connect(&dir).and_then(|c| c.sessions()).is_ok()))
-    });
+    let probe =
+        thread::spawn(move || wait(|| Ok(Client::connect(&dir).is_ok_and(|c| c.answers()))));
     wait(|| {
         if daemon.try_wait()?.is_some() {
             return Err(io::Error::other("replacement daemon exited"));

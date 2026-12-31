@@ -57,14 +57,22 @@ impl Client {
         Ok(self.exchange(request)?.0)
     }
     fn exchange(&self, request: Request) -> io::Result<(Reply, Stream)> {
+        let (bytes, stream) = self.exchange_bytes(request)?;
+        let response: Response = postcard::from_bytes(&bytes).map_err(io::Error::other)?;
+        Ok((response.map_err(io::Error::other)?, stream))
+    }
+    fn exchange_bytes(&self, request: Request) -> io::Result<(Vec<u8>, Stream)> {
         let mut stream = Stream::connect(self.address.as_path().to_fs_name::<GenericFilePath>()?)?;
         send(
             &mut stream,
             postcard::to_stdvec(&request).map_err(io::Error::other)?,
         )?;
-        let response: Response =
-            postcard::from_bytes(&receive(&mut stream)?).map_err(io::Error::other)?;
-        Ok((response.map_err(io::Error::other)?, stream))
+        Ok((receive(&mut stream)?, stream))
+    }
+    /// A rollback waits for the previous daemon, which can describe sessions
+    /// differently. Any complete reply shows that it serves requests.
+    fn answers(&self) -> bool {
+        self.exchange_bytes(Request::Sessions).is_ok()
     }
     /// Keep this connection open only while a focused window shows the pane.
     pub fn viewing(&self, id: u64) -> io::Result<Viewing> {
@@ -334,4 +342,44 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // An installer and the daemon it replaces are different builds, so these
+    // bytes can never change.
+    #[test]
+    fn upgrade_requests_match_released_daemons() {
+        let bytes = |request: Request| postcard::to_stdvec(&request).unwrap();
+        assert_eq!(bytes(Request::Sessions), [0]);
+        assert_eq!(bytes(Request::PrepareUpgrade), [3]);
+        let stopped = postcard::from_bytes::<Response>(&[0, 2]).unwrap();
+        assert!(matches!(stopped, Ok(Reply::Stopped)));
+    }
+
+    #[test]
+    fn a_daemon_with_another_session_format_is_ready() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let address = socket(home.path())?;
+        let listener = ListenerOptions::new()
+            .name(address.as_path().to_fs_name::<GenericFilePath>()?)
+            .create_sync()?;
+        let server = thread::spawn(move || -> io::Result<()> {
+            let mut stream = listener.accept()?;
+            receive(&mut stream)?;
+            send(&mut stream, b"unknown sessions".to_vec())?;
+            // Hang up on the second client without an answer.
+            receive(&mut listener.accept()?)?;
+            Ok(())
+        });
+        let client = Client {
+            socket: address.clone(),
+            address,
+        };
+        assert!(client.answers());
+        assert!(!client.answers());
+        server.join().unwrap()
+    }
 }
