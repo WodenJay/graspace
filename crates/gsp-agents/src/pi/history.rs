@@ -55,7 +55,11 @@ fn open(workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
 }
 
 pub fn lookup(workspace: &Path, id: &str) -> Option<Option<String>> {
-    let lines = open(workspace, id)?.take(1024 * 1024).lines();
+    Some(lookup_title(open(workspace, id)?))
+}
+
+fn lookup_title(reader: impl BufRead) -> Option<String> {
+    let lines = reader.take(1024 * 1024).lines();
     let mut name = None;
     let mut first = None;
     for line in lines.map_while(Result::ok) {
@@ -63,22 +67,14 @@ pub fn lookup(workspace: &Path, id: &str) -> Option<Option<String>> {
             continue;
         };
         if entry["type"] == "session_info" {
-            name = entry["name"].as_str().and_then(label);
+            name = entry["name"].as_str().and_then(conversation_name);
         }
         let message = &entry["message"];
         if first.is_none() && entry["type"] == "message" && message["role"] == "user" {
-            let content = &message["content"];
-            let text = content.as_str().or_else(|| {
-                content
-                    .as_array()?
-                    .iter()
-                    .find(|part| part["type"] == "text")?["text"]
-                    .as_str()
-            });
-            first = text.and_then(label);
+            first = prompt_title(&message["content"]);
         }
     }
-    Some(name.or(first))
+    name.or(first)
 }
 
 // Decode content only for assistant messages, never screenshots or tool results.
@@ -210,12 +206,52 @@ impl Messages {
         sent
     }
 }
-fn label(text: &str) -> Option<String> {
+
+pub fn prompt_title(content: &Value) -> Option<String> {
+    let text = content
+        .as_str()
+        .or_else(|| {
+            content
+                .as_array()?
+                .iter()
+                .find(|part| part["type"] == "text")?["text"]
+                .as_str()
+        })?
+        .trim();
+    let text = text
+        .strip_prefix("<skill ")
+        .and_then(|s| s.split_once("</skill>"))
+        .map_or(text, |(_, body)| body);
+    conversation_name(text)
+}
+
+pub fn conversation_name(text: &str) -> Option<String> {
     let text: String = text
         .trim()
         .chars()
-        .filter(|c| !c.is_control())
+        .map(|c| if c.is_control() { ' ' } else { c })
         .take(160)
         .collect();
     (!text.is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_uses_the_first_prompt_without_skill_instructions() {
+        let prompt = format!(
+            "<skill name=\"read\">instructions</skill>\nFind\ntests {}",
+            "界".repeat(160)
+        );
+        let first = serde_json::json!({"type":"message","message":{"role":"user","content":[{"type":"text","text":prompt}]}});
+        let next =
+            serde_json::json!({"type":"message","message":{"role":"user","content":"later"}});
+        let lines = format!("{first}\n{next}\n");
+        assert_eq!(
+            lookup_title(lines.as_bytes()),
+            Some(format!("Find tests {}", "界".repeat(149)))
+        );
+    }
 }

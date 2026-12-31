@@ -39,7 +39,15 @@ impl Index {
             visit(&root, |path, modified, size, nested| {
                 progress(self.files.len());
                 let entry = match old.remove(&path) {
-                    Some(file) if file.modified == modified && file.size == size => file,
+                    Some(mut file) if file.modified == modified && file.size == size => {
+                        if let Some(record) = &mut file.record
+                            && record.subagent != nested
+                        {
+                            record.subagent = nested;
+                            changed = true;
+                        }
+                        file
+                    }
                     _ => {
                         changed = true;
                         // Retry transient open/read failures on the next pass.
@@ -67,6 +75,8 @@ impl Index {
 fn visit(root: &Path, mut add: impl FnMut(PathBuf, SystemTime, u64, bool)) {
     let mut pending = vec![(root.to_owned(), 0)];
     while let Some((dir, depth)) = pending.pop() {
+        // A custom session directory can omit the per-workspace level.
+        let subagent = depth > 1 || (depth == 1 && dir.ends_with("subagents"));
         let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
@@ -79,9 +89,7 @@ fn visit(root: &Path, mut add: impl FnMut(PathBuf, SystemTime, u64, bool)) {
                 && path.extension().is_some_and(|e| e == "jsonl")
                 && let Ok(modified) = meta.modified()
             {
-                // pi stores subagents below the conversation directory, not
-                // alongside ordinary conversations (including forks).
-                add(path, modified, meta.len(), depth > 1);
+                add(path, modified, meta.len(), subagent);
             }
         }
     }

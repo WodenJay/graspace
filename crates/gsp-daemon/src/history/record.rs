@@ -66,36 +66,6 @@ struct Entry<'a> {
     usage: Option<Usage>,
 }
 
-fn title(text: &str) -> Option<String> {
-    let text: String = text
-        .trim()
-        .chars()
-        .take(160)
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    (!text.is_empty()).then_some(text)
-}
-
-fn first_user(line: &[u8]) -> Option<String> {
-    let entry: serde_json::Value = serde_json::from_slice(line).ok()?;
-    let content = &entry["message"]["content"];
-    let text = content
-        .as_str()
-        .or_else(|| {
-            content
-                .as_array()?
-                .iter()
-                .find(|part| part["type"] == "text")?["text"]
-                .as_str()
-        })?
-        .trim();
-    let text = text
-        .strip_prefix("<skill ")
-        .and_then(|s| s.split_once("</skill>"))
-        .map_or(text, |(_, body)| body);
-    title(text)
-}
-
 #[derive(Deserialize)]
 struct Header {
     r#type: String,
@@ -106,7 +76,11 @@ struct Header {
 
 impl Conversation {
     pub fn read(path: &Path, subagent: bool) -> io::Result<Option<Self>> {
-        let mut reader = BufReader::with_capacity(128 * 1024, File::open(path)?);
+        let reader = BufReader::with_capacity(128 * 1024, File::open(path)?);
+        Self::parse(reader, subagent)
+    }
+
+    fn parse(mut reader: impl BufRead, subagent: bool) -> io::Result<Option<Self>> {
         let mut line = Vec::new();
         reader.by_ref().take(65536).read_until(b'\n', &mut line)?;
         let Ok(header) = serde_json::from_slice::<Header>(&line) else {
@@ -156,12 +130,17 @@ impl Conversation {
                 continue;
             };
             if entry.r#type == "session_info" {
-                name = entry.name.as_deref().and_then(title);
+                name = entry
+                    .name
+                    .as_deref()
+                    .and_then(gsp_agents::conversation_name);
             }
             let message = entry.message.unwrap_or_default();
             let turn = entry.r#type == "message" && message.role.as_deref() == Some("user");
             if turn && first.is_none() {
-                first = first_user(&line);
+                first = serde_json::from_slice::<serde_json::Value>(&line)
+                    .ok()
+                    .and_then(|entry| gsp_agents::prompt_title(&entry["message"]["content"]));
             }
             let Ok(time) = entry.timestamp.parse::<Timestamp>() else {
                 continue;
@@ -201,8 +180,8 @@ mod tests {
 
     #[test]
     fn index_keeps_fork_identity_and_spending_even_for_subagents() -> io::Result<()> {
-        let mut file = tempfile::NamedTempFile::new()?;
-        let header = serde_json::json!({"type":"session","id":"child","cwd":file.path().parent(),"timestamp":"2026-01-02T00:00:00Z"});
+        let mut file = Vec::new();
+        let header = serde_json::json!({"type":"session","id":"child","cwd":std::env::temp_dir(),"timestamp":"2026-01-02T00:00:00Z"});
         writeln!(file, "{header}")?;
         writeln!(
             file,
@@ -214,7 +193,7 @@ mod tests {
             "{}",
             serde_json::json!({"type":"message","id":"a","timestamp":"2026-01-02T00:02:00Z","message":{"role":"assistant","model":"test","usage":{"input":1,"output":10,"reasoning":8,"cacheRead":20,"cacheWrite":30,"cost":{"total":0}}}})
         )?;
-        let entry = Conversation::read(file.path(), true)?.unwrap();
+        let entry = Conversation::parse(file.as_slice(), true)?.unwrap();
         assert_eq!(entry.title, "Find tests");
         assert_eq!(entry.events.len(), 2);
         assert_eq!(entry.events[0].id, "q");

@@ -30,10 +30,17 @@ pub(super) fn totals(client: &Client) -> io::Result<Vec<gsp_core::UsageRow>> {
     }
 }
 
-fn usage() -> io::Result<()> {
+fn usage(flat: bool) -> io::Result<()> {
     use serde_json::json;
     let home = Home::new()?;
-    let root = home.path().join("adapter/sessions/test");
+    let mut command = super::daemon_command(home.path(), &env::current_exe()?)?;
+    let root = if flat {
+        let root = home.path().join("custom");
+        command.env("PI_CODING_AGENT_SESSION_DIR", &root);
+        root
+    } else {
+        home.path().join("adapter/sessions/test")
+    };
     fs::create_dir_all(root.join("subagents"))?;
     let cwd = home.path().join("work");
     fs::create_dir(&cwd)?;
@@ -67,7 +74,7 @@ fn usage() -> io::Result<()> {
             answer("child-a", "blue", 1.)
         ),
     )?;
-    let _daemon = start(home.path(), &env::current_exe()?)?;
+    let _daemon = super::Daemon(command.spawn()?);
     let client = connect(home.path())?;
     let workspace = client.add_workspace(&cwd)?;
     let rows = totals(&client)?;
@@ -75,6 +82,11 @@ fn usage() -> io::Result<()> {
     assert_eq!(rows.iter().map(|r| r.cost).sum::<f64>(), 1.75);
     assert_eq!(rows.iter().map(|r| r.sessions).sum::<u64>(), 2);
     assert_eq!(rows.iter().map(|r| r.turns).sum::<u64>(), 2);
+    let folders = client.history_folders()?.unwrap();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].directory, cwd);
+    let child_only = client.add_workspace(home.path())?;
+    assert!(client.conversations(child_only.id)?.unwrap().is_empty());
     assert_eq!(
         rows.iter()
             .filter(|r| r.workspace == Some(workspace.id))
@@ -99,7 +111,8 @@ fn usage() -> io::Result<()> {
 }
 
 pub fn check() -> io::Result<()> {
-    usage()?;
+    usage(true)?;
+    usage(false)?;
     let home = Home::new()?;
     let root = home.path().join("adapter/sessions/--test--");
     let cwd = home.path().join("code");
