@@ -46,6 +46,7 @@ pub(super) fn marker(status: Status, colors: Colors) -> Option<AnyElement> {
 }
 
 pub(super) enum Item {
+    Workspaces,
     Heading(Group),
     Session(usize),
     Empty(&'static str),
@@ -54,29 +55,22 @@ pub(super) enum Item {
 pub(super) fn items(sidebar: &Sidebar) -> Vec<Item> {
     let mut items = vec![];
     let mut rows = sidebar.rows.iter().enumerate().peekable();
-    let groups = [Group::Pinned, Group::Projects]
-        .into_iter()
-        .chain(sidebar.projects.iter().cloned().map(Group::Project))
-        .chain([Group::Unsorted]);
-    for group in groups {
-        let child = matches!(group, Group::Project(_));
-        let visible = !child || !sidebar.collapsed.contains(&Group::Projects);
+    if rows.peek().is_some_and(|(_, r)| r.label.pinned) {
+        items.push(Item::Heading(Group::Pinned));
+        while let Some((i, _)) = rows.next_if(|(_, row)| row.label.pinned) {
+            items.push(Item::Session(i));
+        }
+    }
+    items.push(Item::Workspaces);
+    for workspace in &sidebar.workspaces {
+        let group = Group::Workspace(workspace.id);
+        items.push(Item::Heading(group.clone()));
         let start = items.len();
-        if visible && (group != Group::Pinned || rows.peek().is_some_and(|(_, r)| r.label.pinned)) {
-            items.push(Item::Heading(group.clone()));
-        }
-        let open = visible && !sidebar.collapsed.contains(&group);
         while let Some((i, _)) = rows.next_if(|(_, row)| row.group() == group) {
-            if open {
-                items.push(Item::Session(i));
-            }
+            items.push(Item::Session(i));
         }
-        if open && items.len() == start + 1 && (child || group == Group::Unsorted) {
-            items.push(Item::Empty(if child {
-                "No sessions"
-            } else {
-                "New sessions appear here"
-            }));
+        if items.len() == start {
+            items.push(Item::Empty("No sessions"));
         }
     }
     items
@@ -97,10 +91,13 @@ impl Desktop {
     }
 
     pub(super) fn current_item(&self) -> Option<usize> {
-        let index = self.sidebar.index()?;
-        self.items
-            .iter()
-            .position(|item| matches!(item, Item::Session(row) if *row == index))
+        self.items.iter().position(|item| match item {
+            Item::Session(row) => self.sidebar.index() == Some(*row),
+            Item::Heading(Group::Workspace(id)) => {
+                self.sidebar.current().is_none() && self.sidebar.selected_workspace == Some(*id)
+            }
+            _ => false,
+        })
     }
 
     pub(super) fn reveal_current(&self) {
@@ -149,7 +146,9 @@ impl Desktop {
         }
         if key.key == "f10" && key.modifiers.shift {
             let target = match &self.items[i] {
-                Item::Heading(Group::Project(p)) => Target::Project(p.clone()),
+                Item::Heading(Group::Workspace(id)) if *id != gsp_core::PLAYGROUND => {
+                    Target::Workspace(*id)
+                }
                 Item::Session(row) => Target::Session(self.sidebar.rows[*row].session.id),
                 _ => return,
             };
@@ -158,7 +157,12 @@ impl Desktop {
                 + point(px(-20.), list.offset().y + px((i + 1) as f32 * 34.));
             self.open_menu(target, position, w, cx);
         } else if key.modifiers == Modifiers::default() {
-            let selectable = |n: &usize| !matches!(self.items[*n], Item::Empty(_));
+            let selectable = |n: &usize| {
+                matches!(
+                    self.items[*n],
+                    Item::Session(_) | Item::Heading(Group::Workspace(_))
+                )
+            };
             let end = self.items.len();
             let Some(next) = (match key.key.as_str() {
                 "home" => (0..end).find(selectable),
@@ -195,68 +199,110 @@ impl Desktop {
                 .text_color(rgb(colors.muted))
                 .child(*text)
                 .into_any_element(),
-            Item::Heading(group) => {
-                let closed = self.sidebar.collapsed.contains(group);
-                let toggle = group.clone();
-                let row = match group {
-                    Group::Project(name) => line(
-                        if closed { "folder" } else { "folder-open" },
-                        name.clone(),
-                        colors.secondary,
-                    )
-                    .children(marker(self.sidebar.collapsed_status(group), colors))
-                    .font_weight(FontWeight::MEDIUM),
-                    _ => section(
-                        match group {
-                            Group::Pinned => "Pinned",
-                            Group::Projects => "Projects",
-                            _ => "Unsorted",
-                        },
-                        colors,
-                    )
+            Item::Heading(Group::Pinned) => section("Pinned", colors).h(px(34.)).into_any_element(),
+            Item::Workspaces => section("Workspaces", colors)
+                .h(px(34.))
+                .justify_between()
+                .pr(px(space::CONTROL_Y))
+                .child(
+                    button("add-workspace".into(), "folder-plus")
+                        .tooltip("Add workspace")
+                        .on_click(cx.listener(|this, _, _, cx| this.add_workspace(cx))),
+                )
+                .into_any_element(),
+            Item::Heading(Group::Workspace(id)) => {
+                let id = *id;
+                let workspace = self.sidebar.workspace(id);
+                let path = super::workspace_label(&workspace.directory);
+                div()
+                    .id(SharedString::from(format!("workspace-{id}")))
+                    .group("workspace")
+                    .flex()
+                    .items_center()
                     .h(px(34.))
-                    .pt(px(space::COMPACT))
-                    .gap(px(space::XS))
-                    .when(closed, |el| el.child(icon("chevron-right", colors.muted))),
-                };
-                row.w_full()
-                    .id(SharedString::from(format!("group-{i}")))
-                    .keyboard(colors)
-                    .when_some(focus, |el, handle| el.track_focus(handle))
+                    .pr(px(space::CONTROL_Y))
+                    .rounded(px(radius::ROW))
                     .test_support()
-                    .cursor_pointer()
-                    .hover(move |el| el.text_color(rgb(colors.ink)))
-                    .on_click(cx.listener(move |this, _, _, _| {
-                        this.organize(Organize::Toggle(toggle.clone()))
-                    }))
-                    .when(*group == Group::Projects, |el| {
-                        el.justify_between().pr(px(space::CONTROL_Y)).child(
-                            button("new-project".into(), "plus").on_click(cx.listener(
-                                |this, _, w, cx| {
-                                    cx.stop_propagation();
-                                    this.project_dialog(Target::New(None), w, cx)
-                                },
-                            )),
+                    .hover(move |el| el.bg(rgba(colors.hover)))
+                    .child(
+                        line(
+                            if id == gsp_core::PLAYGROUND {
+                                "flask-conical"
+                            } else {
+                                "folder"
+                            },
+                            workspace.name.clone(),
+                            colors.secondary,
+                        )
+                        .id(("select-workspace", id))
+                        .flex_1()
+                        .min_w_0()
+                        .pr_0()
+                        .keyboard(colors)
+                        .when_some(focus, |el, handle| el.track_focus(handle))
+                        .cursor_pointer()
+                        .font_weight(FontWeight::MEDIUM)
+                        .tooltip(move |w, cx| {
+                            component::tooltip::Tooltip::new(path.clone()).build(w, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _, _| {
+                            this.organize(Organize::SelectWorkspace(id))
+                        })),
+                    )
+                    .child(
+                        actions(("workspace-actions", id), "workspace", window, cx).child(
+                            button(format!("kinds-{id}"), "chevron-down")
+                                .tooltip("Choose session type")
+                                .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                                    let below = e.position() + point(px(0.), px(18.));
+                                    this.open_menu(Target::Kinds(id), below, w, cx)
+                                })),
+                        ),
+                    )
+                    .child(
+                        button(format!("start-{id}"), "plus")
+                            .tooltip("New session")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.start(Command::Create(id, this.new_button()), cx);
+                            })),
+                    )
+                    .when(id != gsp_core::PLAYGROUND, |el| {
+                        el.on_mouse_up(
+                            MouseButton::Right,
+                            cx.listener(move |this, e: &MouseUpEvent, w, cx| {
+                                this.open_menu(Target::Workspace(id), e.position, w, cx)
+                            }),
                         )
                     })
-                    .when_some(
-                        if let Group::Project(p) = group {
-                            Some(p.clone())
-                        } else {
-                            None
-                        },
-                        |el, p| {
-                            el.on_mouse_up(
-                                MouseButton::Right,
-                                cx.listener(move |this, e: &MouseUpEvent, w, cx| {
-                                    this.open_menu(Target::Project(p.clone()), e.position, w, cx)
-                                }),
-                            )
-                        },
-                    )
                     .into_any_element()
             }
         }
+    }
+
+    fn add_workspace(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+        if std::env::var_os("GSP_SMOKE").is_some() {
+            let _ = self.commands.send(Command::AddWorkspace(
+                std::env::current_dir().unwrap().join("Notes"),
+            ));
+            return;
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        let commands = self.commands.clone();
+        cx.spawn(async move |_, _| {
+            if let Ok(Ok(Some(mut paths))) = paths.await
+                && let Some(path) = paths.pop()
+            {
+                let _ = commands.send(Command::AddWorkspace(path));
+            }
+        })
+        .detach();
     }
 
     fn session_row(
@@ -277,11 +323,7 @@ impl Desktop {
             .items_center()
             .relative()
             .h(px(34.))
-            .pl(px(if !pinned && row.label.project.is_some() {
-                space::INDENT
-            } else {
-                space::MD
-            }))
+            .pl(px(if pinned { space::MD } else { space::INDENT }))
             .pr(px(space::MD))
             .gap(px(space::ICON_GAP))
             .rounded(px(radius::ROW))
@@ -324,6 +366,21 @@ impl Desktop {
                     .truncate()
                     .child(row.title().into_owned()),
             )
+            .when(pinned, |el| {
+                el.child(
+                    div()
+                        .max_w(px(90.))
+                        .truncate()
+                        .text_size(px(type_size::LABEL))
+                        .text_color(rgb(colors.muted))
+                        .child(
+                            self.sidebar
+                                .workspace(row.session.workspace_id)
+                                .name
+                                .clone(),
+                        ),
+                )
+            })
             .children(marker(row.status, colors))
             .child(
                 actions(("row-actions", id), "session", window, cx)

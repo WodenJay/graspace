@@ -103,14 +103,20 @@ impl Client {
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
-    pub fn create(&self, workspace: &Path) -> io::Result<Session> {
-        match self.request(Request::Create(workspace.to_owned()))? {
+    pub fn add_workspace(&self, path: &Path) -> io::Result<gsp_core::Workspace> {
+        match self.request(Request::AddWorkspace(path.to_owned()))? {
+            Reply::Workspace(workspace) => Ok(workspace),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn create(&self, workspace: u64) -> io::Result<Session> {
+        match self.request(Request::Create(workspace))? {
             Reply::Created(row) => Ok(row),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
-    pub fn create_agent(&self, workspace: &Path) -> io::Result<Session> {
-        match self.request(Request::CreateAgent(workspace.to_owned()))? {
+    pub fn create_agent(&self, workspace: u64) -> io::Result<Session> {
+        match self.request(Request::CreateAgent(workspace))? {
             Reply::Created(row) => Ok(row),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
@@ -326,6 +332,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                 sessions.line_submitted(id)?;
                 Ok(Reply::Updated)
             }
+            Request::AddWorkspace(path) => Ok(Reply::Workspace(sessions.add_workspace(path)?)),
             Request::Create(workspace) => {
                 let session = sessions.create(workspace, false, settings.shell.as_deref())?;
                 Ok(Reply::Created(session))

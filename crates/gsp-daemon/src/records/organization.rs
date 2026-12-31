@@ -1,4 +1,4 @@
-use gsp_core::{Failure, Group, Label, Organize, Session, SessionRow, Sidebar};
+use gsp_core::{Failure, Label, Organize, PLAYGROUND, Session, SessionRow, Sidebar, Workspace};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -11,8 +11,8 @@ pub struct Completion {
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Organization {
     labels: BTreeMap<u64, Label>,
-    projects: Vec<String>,
-    collapsed: Vec<Group>,
+    workspaces: Vec<Workspace>,
+    selected_workspace: Option<u64>,
     archived: std::collections::BTreeSet<u64>,
     updated: BTreeMap<u64, u64>,
     selected: Option<u64>,
@@ -28,11 +28,64 @@ fn name(text: &str) -> Result<String, Failure> {
 }
 
 impl Organization {
-    /// A new conversation inherits only its project.
-    pub fn inherit(&mut self, from: u64, to: u64) {
-        if let Some(project) = self.label(from).project {
-            self.labels.entry(to).or_default().project = Some(project);
+    pub fn workspace(&self, id: u64) -> Result<Workspace, Failure> {
+        if id == PLAYGROUND {
+            return Ok(Workspace {
+                id,
+                name: "Playground".into(),
+                directory: std::env::temp_dir().join("graspace-playground"),
+            });
         }
+        self.workspaces
+            .iter()
+            .find(|w| w.id == id)
+            .cloned()
+            .ok_or("Unknown workspace".into())
+    }
+
+    fn all(&self) -> Vec<Workspace> {
+        let mut list = self.workspaces.clone();
+        list.push(self.workspace(PLAYGROUND).unwrap());
+        list
+    }
+
+    fn select_workspace(&mut self, id: u64) {
+        self.selected = None;
+        self.selected_workspace = Some(id);
+    }
+
+    pub fn add_workspace(&mut self, directory: std::path::PathBuf) -> Result<Workspace, Failure> {
+        if !directory.is_absolute() || !directory.is_dir() {
+            return Err(Failure::WorkspaceNotFound(directory));
+        }
+        let key = |path: &std::path::Path| {
+            #[cfg(windows)]
+            return path
+                .canonicalize()
+                .map(|p| std::path::PathBuf::from(p.to_string_lossy().to_lowercase()));
+            #[cfg(not(windows))]
+            path.canonicalize()
+        };
+        let target = key(&directory).map_err(|_| Failure::WorkspaceNotFound(directory.clone()))?;
+        let workspace = self
+            .all()
+            .into_iter()
+            .find(|w| key(&w.directory).ok().as_ref() == Some(&target))
+            .unwrap_or_else(|| {
+                let workspace = Workspace {
+                    id: self.workspaces.last().map_or(1, |w| w.id + 1),
+                    name: directory
+                        .file_name()
+                        .unwrap_or(directory.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                    directory,
+                };
+                self.workspaces.push(workspace.clone());
+                workspace
+            });
+        self.select_workspace(workspace.id);
+        Ok(workspace)
     }
 
     /// Ids are reused, so a discarded row must not leave anything behind.
@@ -77,60 +130,22 @@ impl Organization {
         let (mut rows, archived): (Vec<_>, _) = rows
             .into_iter()
             .partition(|row| !self.archived.contains(&row.session.id));
-        let order: BTreeMap<_, _> = self
-            .projects
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (p, i + 1))
-            .collect();
-        rows.sort_by_cached_key(|r| {
+        rows.sort_by_key(|r| {
             if r.label.pinned {
                 0
+            } else if r.session.workspace_id == PLAYGROUND {
+                u64::MAX
             } else {
-                r.label.project.as_ref().map_or(usize::MAX, |p| order[p])
+                r.session.workspace_id
             }
         });
         Sidebar {
             selected: self.selected,
+            selected_workspace: self.selected_workspace,
             rows,
             archived,
-            projects: self.projects.clone(),
-            collapsed: self.collapsed.clone(),
+            workspaces: self.all(),
         }
-    }
-
-    fn replace_project(&mut self, old: String, new: Option<String>) -> Result<(), Failure> {
-        let i = self
-            .projects
-            .iter()
-            .position(|p| p == &old)
-            .ok_or("Unknown project")?;
-        if let Some(p) = &new {
-            if p != &old && self.projects.contains(p) {
-                return Err(Failure::ProjectExists);
-            }
-            self.projects[i] = p.clone();
-        } else {
-            self.projects.remove(i);
-        }
-        for label in self
-            .labels
-            .values_mut()
-            .filter(|l| l.project.as_ref() == Some(&old))
-        {
-            label.project.clone_from(&new);
-        }
-        if let Some(i) = self
-            .collapsed
-            .iter()
-            .position(|g| g == &Group::Project(old.clone()))
-        {
-            self.collapsed.remove(i);
-            if let Some(p) = new {
-                self.collapsed.push(Group::Project(p));
-            }
-        }
-        Ok(())
     }
 
     pub fn apply(&mut self, change: Organize, sessions: &[Session]) -> Result<(), Failure> {
@@ -142,7 +157,14 @@ impl Organization {
             }
         };
         match change {
-            Organize::Select(id) => self.selected = Some(session_id(id)?),
+            Organize::Select(id) => {
+                self.selected = Some(session_id(id)?);
+                self.selected_workspace = None;
+            }
+            Organize::SelectWorkspace(id) => {
+                self.workspace(id)?;
+                self.select_workspace(id);
+            }
             Organize::Unarchive(id) => {
                 self.set_archived(session_id(id)?, false);
             }
@@ -155,42 +177,13 @@ impl Organization {
                 }
                 self.labels.entry(session_id(id)?).or_default().pinned = pinned
             }
-            Organize::RenameProject(old, text) => self.replace_project(old, Some(name(&text)?))?,
-            Organize::RemoveProject(old) => self.replace_project(old, None)?,
-            Organize::Toggle(group) => {
-                if let Group::Project(p) = &group
-                    && !self.projects.contains(p)
-                {
-                    return Err("Unknown project".into());
-                }
-                if let Some(i) = self.collapsed.iter().position(|g| *g == group) {
-                    self.collapsed.remove(i);
-                } else {
-                    self.collapsed.push(group);
-                }
-            }
-            Organize::Move(id, project) => {
-                if let Some(p) = &project
-                    && !self.projects.contains(p)
-                {
-                    return Err("Unknown project".into());
-                }
-                if let Some(p) = &project {
-                    self.collapsed
-                        .retain(|g| !matches!(g, Group::Project(q) if p == q));
-                }
-                self.labels.entry(session_id(id)?).or_default().project = project;
-            }
-            Organize::CreateProject(text, session) => {
-                let project = name(&text)?;
-                if let Some(id) = session {
-                    self.labels.entry(session_id(id)?).or_default().project = Some(project.clone());
-                }
-                self.collapsed
-                    .retain(|g| !matches!(g, Group::Project(q) if &project == q));
-                if !self.projects.contains(&project) {
-                    self.projects.push(project);
-                }
+            Organize::RenameWorkspace(id, text) => {
+                let workspace = self
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| w.id == id)
+                    .ok_or("Cannot rename this workspace")?;
+                workspace.name = name(&text)?;
             }
         }
         Ok(())

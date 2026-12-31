@@ -230,6 +230,7 @@ mod tests {
     fn waits_briefly_for_herdr_core_to_confirm_a_report_once() {
         let row = Session {
             id: 1,
+            workspace_id: 0,
             workspace: "/w".into(),
             terminal: "a".into(),
             agent: None,

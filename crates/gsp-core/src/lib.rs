@@ -1,19 +1,21 @@
 mod failure;
-mod projects;
 mod settings;
 mod themes;
+mod workspaces;
 pub use failure::Failure;
-pub use projects::*;
 use serde::{Deserialize, Serialize};
 pub use settings::{ColorMode, NewButton, Settings, Theme};
 use std::path::PathBuf;
 pub use themes::Palette;
+pub use workspaces::*;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
 pub struct Session {
     pub id: u64,
+    pub workspace_id: u64,
+    /// Actual start directory, retained even if the workspace changes.
     pub workspace: PathBuf,
     pub terminal: String,
     pub agent: Option<Agent>,
@@ -139,7 +141,7 @@ pub enum Request {
     // An installer sends Sessions and PrepareUpgrade to the previous daemon. Keep their wire
     // indexes and that of Reply::Stopped stable.
     Sessions,
-    Create(PathBuf),
+    Create(u64),
     QuitAll,
     PrepareUpgrade,
     Activity(u64),
@@ -148,7 +150,7 @@ pub enum Request {
     Settings,
     SetSettings(Settings),
     Shells,
-    CreateAgent(PathBuf),
+    CreateAgent(u64),
     Organize(Organize),
     Viewing(u64),
     Archive { id: u64, confirmed: bool },
@@ -160,6 +162,7 @@ pub enum Request {
     SetAutomaticUpdates(bool),
     CheckForUpdates,
     InstallUpdate(String),
+    AddWorkspace(PathBuf),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -177,6 +180,7 @@ pub enum Reply {
     Activation(Option<Activation>),
     ConfirmQuit(usize),
     Updates(Updates),
+    Workspace(Workspace),
 }
 
 pub type Response = Result<Reply, Failure>;

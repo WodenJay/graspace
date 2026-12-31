@@ -125,6 +125,8 @@ fn main() -> io::Result<()> {
         real(Path::new(&file))?;
         endings::check(Path::new(&file))?;
     }
+    workspaces()?;
+    old_store()?;
     updates::run()?;
     upgrade::cleanup()?;
     upgrade::inactive()?;
@@ -154,7 +156,7 @@ fn main() -> io::Result<()> {
     settings.color_mode = gsp_core::ColorMode::Dark;
     client.set_settings(&settings)?;
     assert_eq!(connect(home.path())?.settings()?, settings);
-    let session = client.create(home.path())?;
+    let session = client.create(client.add_workspace(home.path())?.id)?;
     assert_eq!(session.workspace, home.path());
     assert_eq!(session.terminal, "t7");
     assert!(!client.shells()?.is_empty());
@@ -164,7 +166,7 @@ fn main() -> io::Result<()> {
     client.set_settings(&settings)?;
     let other = home.path().join("other");
     std::fs::create_dir(&other)?;
-    let second = client.create(&other)?;
+    let second = client.create(client.add_workspace(&other)?.id)?;
     #[cfg(unix)]
     let shell_argv = serde_json::to_vec(&(&binary, "-l"))?;
     #[cfg(windows)]
@@ -179,27 +181,23 @@ fn main() -> io::Result<()> {
     assert_eq!(rows[1].title(), "other");
     client.organize(Rename(session.id, "  My notes  ".into()))?;
     assert_eq!(client.sidebar()?.rows[0].title(), "My notes");
-    client.organize(CreateProject("Work".into(), Some(second.id)))?;
-    client.organize(Move(session.id, Some("Work".into())))?;
     client.organize(Pin(second.id, true))?;
     let pinned = client.sidebar()?;
     assert_eq!(pinned.rows.len(), 2);
     assert_eq!(pinned.rows[0].session, second);
     assert_eq!(pinned.rows[0].group(), Group::Pinned);
-    assert_eq!(pinned.rows[1].group(), Group::Project("Work".into()));
+    assert_eq!(
+        pinned.rows[1].group(),
+        Group::Workspace(session.workspace_id)
+    );
     client.organize(Pin(second.id, false))?;
     let grouped = client.sidebar()?;
     assert_eq!(grouped.rows[0].session, session);
-    assert_eq!(grouped.rows[1].group(), Group::Project("Work".into()));
-    client.organize(CreateProject("Side".into(), None))?;
-    client.organize(Move(second.id, Some("Side".into())))?;
-    let moved = client.sidebar()?;
-    assert_eq!(moved.rows.len(), 2);
-    assert_eq!(moved.rows[1].group(), Group::Project("Side".into()));
-    client.organize(Move(second.id, None))?;
-    assert_eq!(client.sidebar()?.rows[1].group(), Group::Unsorted);
-    client.organize(RemoveProject("Side".into()))?;
-    client.organize(Move(second.id, Some("Work".into())))?;
+    assert_eq!(
+        grouped.rows[1].group(),
+        Group::Workspace(second.workspace_id)
+    );
+    assert_eq!(pinned.rows[0].session.workspace_id, second.workspace_id);
     assert!(client.reopen(session.id).is_err());
     std::fs::write(home.path().join("exit"), [])?;
     assert!(!client.sidebar()?.rows[0].live);
@@ -208,9 +206,7 @@ fn main() -> io::Result<()> {
     assert_eq!(resumed.id, session.id);
     assert_eq!(resumed.workspace, session.workspace);
     assert_ne!(resumed.terminal, session.terminal);
-    client.organize(Toggle(Group::Projects))?;
-    client.organize(Toggle(Group::Project("Work".into())))?;
-    client.organize(RenameProject("Work".into(), "Research".into()))?;
+    client.organize(RenameWorkspace(second.workspace_id, "Research".into()))?;
     let mut duplicate = start(home.path(), &binary)?;
     assert!(duplicate.0.wait()?.success());
     drop(daemon);
@@ -222,30 +218,9 @@ fn main() -> io::Result<()> {
     let restored = connect(home.path())?;
     let sidebar = restored.sidebar()?;
     assert_eq!(sidebar.rows[0].title(), "My notes");
-    assert_eq!(sidebar.projects, ["Research"]);
-    assert!(sidebar.collapsed.contains(&Group::Projects));
-    assert!(
-        sidebar
-            .collapsed
-            .contains(&Group::Project("Research".into()))
-    );
-    assert!(
-        sidebar
-            .rows
-            .iter()
-            .all(|r| r.group() == Group::Project("Research".into()))
-    );
-    restored.organize(RemoveProject("Research".into()))?;
-    assert!(
-        restored
-            .organize(Move(second.id, Some("Research".into())))
-            .is_err()
-    );
-    let removed = restored.sidebar()?;
-    assert!(removed.projects.is_empty());
-    assert!(removed.rows.iter().all(|r| r.group() == Group::Unsorted));
-    assert_eq!(removed.rows[1].session, second);
-    assert!(removed.rows[1].live);
+    assert_eq!(sidebar.workspace(second.workspace_id).name, "Research");
+    assert_eq!(sidebar.rows[1].session, second);
+    assert!(sidebar.rows[1].live);
     assert_eq!(restored.settings()?, settings);
     let old = home.path().join("old-core");
     std::fs::write(home.path().join("busy-core"), [])?;
@@ -273,6 +248,82 @@ fn main() -> io::Result<()> {
     assert_eq!(next.socket, client.socket);
     assert_eq!(records, [resumed, second]);
     Ok(())
+}
+
+fn workspaces() -> io::Result<()> {
+    let home = Home::new()?;
+    let dir = home.path().join("Design");
+    std::fs::create_dir(&dir)?;
+    let mut command = daemon_command(home.path(), &env::current_exe()?)?;
+    for key in ["TEMP", "TMP", "TMPDIR"] {
+        command.env(key, home.path());
+    }
+    let _daemon = Daemon(command.spawn()?);
+    let client = connect(home.path())?;
+    let first = client.sidebar()?;
+    assert_eq!(first.workspaces.len(), 1);
+    let playground = &first.workspaces[0];
+    assert_eq!(playground.name, "Playground");
+    assert_eq!(
+        playground.directory,
+        home.path().join("graspace-playground")
+    );
+    assert!(
+        client
+            .organize(RenameWorkspace(playground.id, "Other".into()))
+            .is_err()
+    );
+    let work = client.add_workspace(&dir)?;
+    assert_eq!(work.name, "Design");
+    assert_eq!(client.sidebar()?.selected_workspace, Some(work.id));
+    client.organize(RenameWorkspace(work.id, "Review".into()))?;
+    std::fs::create_dir(&playground.directory)?;
+    assert_eq!(client.add_workspace(&playground.directory)?, *playground);
+    let same = client.add_workspace(&dir.join(""))?;
+    assert_eq!(same.id, work.id);
+    assert_eq!(same.name, "Review");
+    assert_eq!(same.directory, dir);
+    #[cfg(windows)]
+    assert_eq!(client.add_workspace(&home.path().join("DESIGN"))?, same);
+    let link = home.path().join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&dir, &link)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        assert!(
+            Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(&link)
+                .arg(&dir)
+                .creation_flags(0x08000000)
+                .status()?
+                .success()
+        );
+    }
+    assert_eq!(client.add_workspace(&link)?, same);
+    let sidebar = client.sidebar()?;
+    assert_eq!(sidebar.selected_workspace, Some(work.id));
+    assert_eq!(sidebar.workspaces.len(), 2);
+    std::fs::remove_dir(&playground.directory)?;
+    let shell = client.create(playground.id)?;
+    assert_eq!(shell.workspace, playground.directory);
+    assert!(shell.workspace.is_dir());
+    client.quit_all()
+}
+
+fn old_store() -> io::Result<()> {
+    let home = Home::new()?;
+    // One ended session from the last release.
+    std::fs::write(
+        home.path().join("sessions"),
+        b"GSP5\x01\x01\x02/w\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+    )?;
+    let _daemon = start(home.path(), &env::current_exe()?)?;
+    let client = connect(home.path())?;
+    assert!(client.sessions()?.is_empty());
+    assert_eq!(client.sidebar()?.workspaces.len(), 1);
+    client.quit_all()
 }
 
 fn emit(home: &Path, terminal: &str, bytes: &str) -> io::Result<()> {
@@ -355,7 +406,11 @@ fn failed_observation() -> io::Result<()> {
     let _daemon = start(home.path(), &env::current_exe()?)?;
     let client = connect(home.path())?;
     std::fs::write(home.path().join("reject"), [])?;
-    assert!(client.create(home.path()).is_err());
+    assert!(
+        client
+            .create(client.add_workspace(home.path())?.id)
+            .is_err()
+    );
     assert!(client.sessions()?.is_empty());
     assert!(home.path().join("killed").exists());
     client.quit_all()
@@ -366,7 +421,7 @@ fn kept_output() -> io::Result<()> {
     let root = home.path();
     let mut daemon = start(root, &env::current_exe()?)?;
     let client = connect(root)?;
-    let shell = client.create(root)?;
+    let shell = client.create(client.add_workspace(root)?.id)?;
     let (_, _, instance): (std::path::PathBuf, u32, String) =
         postcard::from_bytes(&std::fs::read(root.join("owner"))?).unwrap();
     let screens = root.join("herdr-core").join(instance).join("screens");
@@ -408,12 +463,12 @@ fn archive() -> io::Result<()> {
     let home = Home::new()?;
     let _daemon = start(home.path(), &env::current_exe()?)?;
     let client = connect(home.path())?;
-    let busy = client.create(home.path())?;
+    let busy = client.create(client.add_workspace(home.path())?.id)?;
     assert!(!client.archive(busy.id, false)?);
     assert_eq!(client.sidebar()?.rows[0].session, busy);
     assert!(!home.path().join("asked").exists());
     client.organize(Rename(busy.id, "Saved notes".into()))?;
-    client.organize(CreateProject("Work".into(), Some(busy.id)))?;
+    client.organize(RenameWorkspace(busy.workspace_id, "Work".into()))?;
     client.organize(Pin(busy.id, true))?;
     assert!(client.archive(busy.id, true)?);
     assert!(client.sidebar()?.rows.is_empty());
@@ -424,7 +479,7 @@ fn archive() -> io::Result<()> {
     let archived = client.sidebar()?.archived;
     assert_eq!(archived.len(), 1);
     assert_eq!(archived[0].title(), "Saved notes");
-    assert_eq!(archived[0].group(), Group::Project("Work".into()));
+    assert_eq!(archived[0].group(), Group::Workspace(busy.workspace_id));
     assert!(!archived[0].live);
     client.organize(Unarchive(busy.id))?;
     assert_eq!(client.sidebar()?.rows, archived);
@@ -438,19 +493,20 @@ fn archive() -> io::Result<()> {
 
 fn browse(client: &Client, home: &Path, first: u64) -> io::Result<()> {
     use gsp_core::Sort::*;
-    let other = client.create(home)?;
+    let other = client.create(client.add_workspace(home)?.id)?;
     client.organize(Rename(other.id, "Alpha".into()))?;
-    client.organize(CreateProject("Work".into(), Some(other.id)))?;
     client.activity(first)?;
     let rows = client.sidebar()?;
     assert_eq!(rows.page(false, "", Updated, None)[0].session.id, first);
     for sort in [Created, Name] {
         assert_eq!(
-            rows.page(false, "", sort, Some("Work"))[0].session.id,
+            rows.page(false, "", sort, Some(other.workspace_id))[0]
+                .session
+                .id,
             other.id
         );
     }
-    assert!(rows.page(false, "", Updated, Some("")).is_empty());
+    assert!(rows.page(false, "", Updated, Some(0)).is_empty());
     assert!(rows.page(false, "", Updated, None)[0].updated > 0);
     assert!(client.archive(first, false)?);
     let rows = client.sidebar()?;
@@ -467,11 +523,22 @@ fn recovery() -> io::Result<()> {
     let binary = env::current_exe()?;
     let mut daemon = start(home, &binary)?;
     let client = connect(home)?;
-    let shell = client.create(home)?;
-    let workspace = home.join("project");
+    let shell = client.create(client.add_workspace(home)?.id)?;
+    let workspace = home.join("missing-folder");
     std::fs::create_dir(&workspace)?;
-    let other = client.create(&workspace)?;
+    let other = client.create(client.add_workspace(&workspace)?.id)?;
     std::fs::remove_dir(&workspace)?;
+    assert!(
+        client
+            .create(other.workspace_id)
+            .unwrap_err()
+            .to_string()
+            .contains("missing-folder")
+    );
+    assert_eq!(
+        client.sidebar()?.workspace(other.workspace_id).directory,
+        workspace
+    );
     client.quit_all()?;
     assert!(daemon.0.wait()?.success());
     std::fs::remove_file(home.join("argv"))?;
@@ -480,19 +547,21 @@ fn recovery() -> io::Result<()> {
     let client = connect(home)?;
     let rows = client.sidebar()?.rows;
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].session.id, other.id);
-    assert_eq!(rows[1].session.id, shell.id);
+    assert_eq!(rows[1].session.id, other.id);
+    assert_eq!(rows[0].session.id, shell.id);
     assert!(
         rows.iter()
             .all(|row| !row.live && row.session.terminal.is_empty())
     );
-    assert_eq!(rows[1].title(), home.file_name().unwrap().to_str().unwrap());
+    assert_eq!(rows[0].title(), home.file_name().unwrap().to_str().unwrap());
     assert!(!home.join("argv").exists());
     assert!(client.archive(other.id, false)?);
     let error = client.reopen(other.id).unwrap_err().to_string();
     assert!(client.sidebar()?.archived.is_empty());
     assert!(
-        error.contains("workspace") && error.contains("project") && error.contains("Restore"),
+        error.contains("workspace")
+            && error.contains("missing-folder")
+            && error.contains("Restore"),
         "{error}"
     );
     assert!(!home.join("argv").exists());
@@ -505,8 +574,8 @@ fn recovery() -> io::Result<()> {
     );
     assert_eq!(reopened.terminal, shell.terminal);
     let rows = client.sidebar()?.rows;
-    assert!(rows[0].live);
-    assert!(!rows[1].live);
+    assert!(!rows[0].live);
+    assert!(rows[1].live);
     client.quit_all()
 }
 
@@ -518,8 +587,8 @@ fn message_activity() -> io::Result<()> {
     saved(home, "abc", "Previous message")?;
     let _daemon = start(home, &env::current_exe()?)?;
     let client = connect(home)?;
-    let other = client.create(home)?;
-    let agent = client.create(home)?;
+    let other = client.create(client.add_workspace(home)?.id)?;
+    let agent = client.create(client.add_workspace(home)?.id)?;
     let cwd = STANDARD.encode(home.to_str().unwrap());
     let resume = report(&format!("argv=cGk=,LS1zZXNzaW9u,YWJj:cwd={cwd}"));
     // Even a matching shell PID and a real local history aren't an agent.
@@ -586,7 +655,7 @@ fn conversations() -> io::Result<()> {
     }
     let mut daemon = start(home, &env::current_exe()?)?;
     let client = connect(home)?;
-    let session = client.create_agent(home)?;
+    let session = client.create_agent(client.add_workspace(home)?.id)?;
     let rows = client.sidebar()?.rows;
     assert_eq!(rows[0].session, session);
     assert_eq!(rows[0].title(), "New session");
@@ -594,7 +663,7 @@ fn conversations() -> io::Result<()> {
         std::fs::read(home.join("argv"))?,
         serde_json::to_vec(&[&program])?
     );
-    let shell = client.create(home)?;
+    let shell = client.create(client.add_workspace(home)?.id)?;
     std::fs::write(home.join("child"), [])?;
     emit(
         home,
@@ -627,17 +696,6 @@ fn conversations() -> io::Result<()> {
     assert!(client.take_activation()?.is_none());
     assert!(!client.archive(shell.id, false)?);
     assert!(!home.join("asked").exists());
-    let group = gsp_core::Group::Project("Review".into());
-    client.organize(gsp_core::Organize::CreateProject(
-        "Review".into(),
-        Some(shell.id),
-    ))?;
-    client.organize(gsp_core::Organize::Toggle(group.clone()))?;
-    assert_eq!(client.sidebar()?.collapsed_status(&group), Status::Blocked);
-    client.organize(gsp_core::Organize::Pin(shell.id, true))?;
-    assert_eq!(client.sidebar()?.collapsed_status(&group), Status::None);
-    client.organize(gsp_core::Organize::Pin(shell.id, false))?;
-    client.organize(gsp_core::Organize::RemoveProject("Review".into()))?;
     std::fs::remove_file(&status)?;
     wait_for(&client, |rows| rows[0].status == Status::None)?;
     saved(home, "abc", "Check build")?;
@@ -730,15 +788,16 @@ fn conversations() -> io::Result<()> {
         ),
     )?;
     wait_for(&client, |rows| rows[0].title() == "Release")?;
-    client.organize(CreateProject("Build".into(), Some(session.id)))?;
     client.organize(Rename(session.id, "Manual title".into()))?;
     accept(home, &session.terminal, &report("clear=1"), &[])?;
     wait_for(&client, |rows| rows.len() == 3)?;
     let split = client.sidebar()?;
-    assert_eq!(split.rows[0].group(), Group::Project("Build".into()));
+    assert_eq!(
+        split.rows[0].group(),
+        Group::Workspace(session.workspace_id)
+    );
     assert_eq!(split.rows[0].title(), "New session");
     assert_eq!(split.rows[1].title(), "Manual title");
-    client.organize(RemoveProject("Build".into()))?;
     wait_for(&client, |rows| {
         rows.len() == 3
             && rows[0].title() == "New session"
@@ -871,7 +930,7 @@ fn conversations() -> io::Result<()> {
         std::fs::read(home.join("argv"))?,
         serde_json::to_vec(&serde_json::json!([program, "--session", "abc"]))?
     );
-    let provisional = client.create_agent(home)?;
+    let provisional = client.create_agent(client.add_workspace(home)?.id)?;
     let titles = |client: &Client| -> io::Result<Vec<_>> {
         Ok(client
             .sidebar()?
@@ -961,7 +1020,7 @@ fn real(binary: &Path) -> io::Result<()> {
     let mut daemon = start(home.path(), binary)?;
     let client = connect(home.path())?;
     let check = (|| -> io::Result<u64> {
-        let session = client.create(home.path())?;
+        let session = client.create(client.add_workspace(home.path())?.id)?;
         let mut rpc = Connection::connect(&client.socket)?;
         let command = if cfg!(windows) {
             "if ($env:XDG_CONFIG_HOME -eq $env:GSP_DATA_DIR) { Write-Output (3100 + 27) }\r"
@@ -1109,8 +1168,10 @@ fn stub() -> io::Result<()> {
                     let mut cwd = std::path::PathBuf::from(env::var("GSP_DATA_DIR").unwrap());
                     if number == 7 && cwd.join("other").is_dir() {
                         cwd.push("other");
-                    } else if cwd.join("project").is_dir() {
-                        cwd.push("project");
+                    } else if cwd.join("graspace-playground").is_dir() {
+                        cwd.push("graspace-playground");
+                    } else if cwd.join("missing-folder").is_dir() {
+                        cwd.push("missing-folder");
                     }
                     assert_eq!(params["cwd"], cwd.to_str().unwrap());
                     std::fs::write(

@@ -35,7 +35,7 @@ impl Selection {
         };
         let index = find(&|s| Some(s.id) == requested)
             .or_else(|| find(&|s| Some(s.id) == sidebar.selected))
-            .or_else(|| find(&|_| true));
+            .or_else(|| find(&|_| sidebar.selected_workspace.is_none()));
         Self { sidebar, index }
     }
 
@@ -47,10 +47,11 @@ impl Selection {
         self.index.map(|index| &self.sidebar.rows[index])
     }
 
-    /// The current session, or the one shown when the window last had one.
-    pub fn last_shown(&self) -> Option<u64> {
-        let current = self.current().map(|row| row.session.id);
-        current.or(self.sidebar.selected)
+    pub fn start_workspace(&self) -> u64 {
+        self.current()
+            .map(|r| r.session.workspace_id)
+            .or(self.sidebar.selected_workspace)
+            .unwrap_or(gsp_core::PLAYGROUND)
     }
 
     /// False if the session is not in the active list.
@@ -140,6 +141,7 @@ mod tests {
         let rows = rows.iter().map(|&(id, terminal)| SessionRow {
             session: Session {
                 id,
+                workspace_id: 1,
                 workspace: "/w".into(),
                 terminal: terminal.into(),
                 agent: None,
@@ -154,8 +156,8 @@ mod tests {
             selected: None,
             rows: rows.collect(),
             archived: Vec::new(),
-            projects: Vec::new(),
-            collapsed: Vec::new(),
+            workspaces: Vec::new(),
+            selected_workspace: None,
         }
     }
 

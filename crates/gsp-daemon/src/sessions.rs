@@ -96,15 +96,20 @@ impl Sessions {
         self.records.try_change(|r| r.organize(change))
     }
 
+    pub fn add_workspace(&mut self, path: PathBuf) -> io::Result<gsp_core::Workspace> {
+        self.records.try_change(|r| r.add_workspace(path))
+    }
+
     pub fn create(
         &mut self,
-        workspace: PathBuf,
+        workspace_id: u64,
         agent: bool,
         shell: Option<&Path>,
     ) -> io::Result<Session> {
         let session = Session {
             id: self.records.next_id(),
-            workspace,
+            workspace_id,
+            workspace: self.records.workspace(workspace_id)?.directory,
             terminal: String::new(),
             agent: agent.then(Default::default),
         };
@@ -142,6 +147,9 @@ impl Sessions {
     }
 
     fn launch(&mut self, mut session: Session, shell: Option<&Path>) -> io::Result<Session> {
+        if session.workspace_id == gsp_core::PLAYGROUND {
+            std::fs::create_dir_all(&session.workspace)?;
+        }
         let terminal = self
             .backend
             .create(&session.workspace, session.agent.as_ref(), shell)?;
