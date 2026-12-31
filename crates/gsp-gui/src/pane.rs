@@ -233,7 +233,12 @@ impl Render for Pane {
             .flex()
             .flex_col()
             .relative()
-            .bg(rgb(self.frame.background))
+            // Missing snapshots have no decoder to receive theme changes.
+            .bg(if !self.live && self.error.is_some() {
+                ui.background
+            } else {
+                rgb(self.frame.background).into()
+            })
             .text_color(ink)
             .font_family(crate::tokens::FONT)
             .text_size(px(type_size::BODY))

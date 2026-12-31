@@ -34,4 +34,15 @@ foreach ($size in 'small','large') {
             'settle'
         }
     )
+    # No decoder is alive to repaint a missing snapshot. The blank area
+    # should still match the canvas margin below the action bar.
+    foreach ($mode in 'dark','light') {
+        $image = [Drawing.Bitmap]::new("$screenshots/$size-$mode-many.png")
+        try {
+            $x = [int]($image.Width * 0.75)
+            if ($image.GetPixel($x, $image.Height / 3) -ne $image.GetPixel($x, $image.Height - 10)) {
+                throw "Missing output did not follow $mode mode at $size size"
+            }
+        } finally { $image.Dispose() }
+    }
 }
