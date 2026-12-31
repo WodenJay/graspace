@@ -31,6 +31,7 @@ impl SessionRow {
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidebar {
+    pub selected: Option<u64>,
     pub rows: Vec<SessionRow>,
     pub archived: Vec<SessionRow>,
     pub projects: Vec<String>,
@@ -66,6 +67,7 @@ pub struct Organization {
     collapsed: Vec<Group>,
     archived: std::collections::BTreeSet<u64>,
     updated: BTreeMap<u64, u64>,
+    pub selected: Option<u64>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -150,6 +152,7 @@ pub enum Organize {
     RemoveProject(String),
     Toggle(Group),
     Unarchive(u64),
+    Select(u64),
 }
 
 fn name(text: &str) -> Result<String, &'static str> {
@@ -219,6 +222,7 @@ impl Organization {
             }
         });
         Sidebar {
+            selected: self.selected,
             rows,
             archived,
             projects: self.projects.clone(),
@@ -269,6 +273,7 @@ impl Organization {
             }
         };
         match change {
+            Organize::Select(id) => self.selected = Some(session_id(id)?),
             Organize::Unarchive(id) => {
                 self.set_archived(session_id(id)?, false);
             }

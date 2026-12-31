@@ -64,7 +64,8 @@ impl Desktop {
             Ok(0) => return cx.quit(),
             Ok(n) => n,
             Err(e) => {
-                self.error = Some(e.to_string());
+                eprintln!("Quit failed: {e}");
+                self.error = Some("Could not quit Graspace. Try again.".into());
                 cx.notify();
                 return;
             }
@@ -88,7 +89,8 @@ impl Desktop {
                     let _ = view.update(cx, |this, cx| match this.preferences.quit_all() {
                         Ok(()) => cx.quit(),
                         Err(e) => {
-                            this.error = Some(e.to_string());
+                            eprintln!("Quit failed: {e}");
+                            this.error = Some("Could not quit Graspace. Try again.".into());
                             cx.notify();
                         }
                     });

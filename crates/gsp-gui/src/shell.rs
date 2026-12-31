@@ -62,7 +62,7 @@ impl Shell {
                 thread::sleep(Duration::from_millis(25));
             }
         };
-        if sessions.rows.is_empty() {
+        if sessions.rows.is_empty() && sessions.archived.is_empty() {
             client.create(&env::current_dir()?)?;
             sessions = client.sidebar()?;
         }

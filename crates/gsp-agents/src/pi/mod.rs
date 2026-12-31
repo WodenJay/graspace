@@ -79,6 +79,6 @@ impl Adapter for Pi {
                 }
             }
         }
-        Err(io::Error::other("pi not found"))
+        Err(io::Error::other("Agent not found"))
     }
 }

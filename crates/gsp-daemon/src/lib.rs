@@ -197,10 +197,13 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
     let records = home.join("sessions");
     let mut organization = Organization::default();
     let mut sessions: Vec<Session> = match fs::read(&records) {
-        Ok(mut bytes) if bytes.starts_with(b"GSP3") || bytes.starts_with(b"GSP2") => {
+        Ok(mut bytes) if matches!(bytes.get(..4), Some(b"GSP2" | b"GSP3" | b"GSP4")) => {
             if bytes.starts_with(b"GSP2") {
                 // GSP2 had neither the archive set nor activity timestamps.
                 bytes.extend([0, 0]);
+            }
+            if !bytes.starts_with(b"GSP4") {
+                bytes.push(0); // No remembered selection.
             }
             let (rows, labels) = postcard::from_bytes(&bytes[4..]).map_err(io::Error::other)?;
             organization = labels;
@@ -224,7 +227,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
     };
     let persist = |rows: &[Session], labels: &Organization| {
         let bytes = postcard::to_stdvec(&(rows, labels)).map_err(io::Error::other)?;
-        save(&records, [b"GSP3".as_slice(), &bytes].concat())
+        save(&records, [b"GSP4".as_slice(), &bytes].concat())
     };
     let mut settings = settings::load(home)?;
     let mut backend = Backend::start(home, || {

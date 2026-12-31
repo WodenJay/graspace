@@ -16,6 +16,24 @@ use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 const WIDTH: f32 = 269.;
 use gsp_core::NewButton as Kind;
 
+fn user_message(error: io::Error) -> String {
+    let detail = error.to_string();
+    eprintln!("Session update failed: {detail}");
+    match detail.as_str() {
+        "Project already exists" => "Choose a different project name.",
+        "Invalid name" => "Enter a name without line breaks.",
+        "Agent not found" => "Install the agent or open a terminal instead.",
+        s if s.starts_with("Cannot open workspace: ") => {
+            "Workspace not found. Restore the folder or choose another workspace."
+        }
+        s if s.starts_with("Cannot find this conversation.") => {
+            "Conversation not found. Restore its history or start a new session."
+        }
+        _ => "Could not update sessions. Try again or reopen Graspace.",
+    }
+    .into()
+}
+
 enum Command {
     Create(PathBuf, Kind),
     Reopen(u64),
@@ -133,7 +151,15 @@ impl Desktop {
             .sidebar
             .rows
             .iter()
-            .position(|row| target == Some(Activation::Session(row.session.id)))
+            .position(|row| {
+                target == Some(Activation::Session(row.session.id))
+                    && !row.session.terminal.is_empty()
+            })
+            .or_else(|| {
+                desktop.sidebar.rows.iter().position(|r| {
+                    Some(r.session.id) == desktop.sidebar.selected && !r.session.terminal.is_empty()
+                })
+            })
             .or_else(|| {
                 desktop
                     .sidebar
@@ -215,7 +241,7 @@ impl Desktop {
                                 this.refresh(rows, select, window, cx);
                             }
                             Err(e) => {
-                                this.error = Some(e.to_string());
+                                this.error = Some(user_message(e));
                                 cx.notify();
                             }
                         }
@@ -261,6 +287,7 @@ impl Desktop {
                 }
                 rows.iter()
                     .enumerate()
+                    .filter(|(_, r)| r.live)
                     .max_by_key(|(_, r)| r.updated)
                     .map(|(i, _)| i)
             });
@@ -271,15 +298,30 @@ impl Desktop {
                     || a.live != b.live
                     || a.session.id != b.session.id && !a.live
             });
+        let changed_id = old
+            .zip(next)
+            .is_some_and(|(a, b)| a.session.id != b.session.id);
         let moved = self.selected != index || old.map(|r| r.group()) != next.map(|r| r.group());
         self.items = projects::items(&sidebar);
         self.sidebar = sidebar;
         self.selected = index;
         if let Some(index) = index {
-            if switch && (select.is_some() || self.page.is_none()) {
+            if switch
+                && (select.is_some() || self.page.is_none())
+                && (select.is_some() || !self.sidebar.rows[index].session.terminal.is_empty())
+            {
                 self.select(index, window, cx);
-            } else if moved {
-                self.reveal(index);
+            } else {
+                if moved {
+                    self.reveal(index);
+                }
+                if changed_id {
+                    self.remember_selection(index);
+                }
+                if switch {
+                    self.pane = None;
+                    self.update_viewing(window);
+                }
             }
         } else {
             self.pane = None;
@@ -287,9 +329,15 @@ impl Desktop {
         cx.notify();
     }
 
+    fn remember_selection(&self, index: usize) {
+        let id = self.sidebar.rows[index].session.id;
+        let _ = self.commands.send(Command::Organize(Organize::Select(id)));
+    }
+
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.page = None;
         self.selected = Some(index);
+        self.remember_selection(index);
         self.reveal(index);
         self.error = None;
         let row = &self.sidebar.rows[index];
@@ -352,12 +400,16 @@ impl Desktop {
     }
 
     fn last_workspace(&self) -> &std::path::Path {
+        let last = self
+            .selected
+            .map(|i| self.sidebar.rows[i].session.id)
+            .or(self.sidebar.selected);
         &self
             .sidebar
             .rows
             .iter()
             .chain(&self.sidebar.archived)
-            .max_by_key(|r| r.session.id)
+            .max_by_key(|r| (Some(r.session.id) == last, r.session.id))
             .unwrap()
             .session
             .workspace
