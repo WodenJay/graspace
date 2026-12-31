@@ -331,6 +331,17 @@ fn conversations() -> io::Result<()> {
     wait_for(&client, |rows| rows[0].status == Status::Working)?;
     std::fs::write(&status, "blocked")?;
     wait_for(&client, |rows| rows[0].status == Status::Blocked)?;
+    let group = gsp_core::Group::Project("Review".into());
+    client.organize(gsp_core::Organize::CreateProject(
+        "Review".into(),
+        Some(shell.id),
+    ))?;
+    client.organize(gsp_core::Organize::Toggle(group.clone()))?;
+    assert_eq!(client.sidebar()?.collapsed_status(&group), Status::Blocked);
+    client.organize(gsp_core::Organize::Pin(shell.id, true))?;
+    assert_eq!(client.sidebar()?.collapsed_status(&group), Status::None);
+    client.organize(gsp_core::Organize::Pin(shell.id, false))?;
+    client.organize(gsp_core::Organize::RemoveProject("Review".into()))?;
     std::fs::remove_file(&status)?;
     wait_for(&client, |rows| rows[0].status == Status::None)?;
     client.activity(session.id)?;

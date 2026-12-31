@@ -17,17 +17,27 @@ enum Command {
     Create(PathBuf, Kind),
     Reopen(u64),
     Activity(u64),
+    Viewing(Option<u64>),
     Organize(Organize),
 }
 
 impl Command {
-    fn execute(self, client: &Client) -> io::Result<Option<u64>> {
+    fn execute(
+        self,
+        client: &Client,
+        viewing: &mut Option<gsp_daemon::Viewing>,
+    ) -> io::Result<Option<u64>> {
         match self {
             Self::Create(path, Kind::Agent) => Ok(Some(client.create_agent(&path)?.id)),
             Self::Create(path, Kind::Terminal) => Ok(Some(client.create(&path)?.id)),
             Self::Reopen(id) => Ok(Some(client.reopen(id)?.id)),
             Self::Organize(change) => {
                 client.organize(change)?;
+                Ok(None)
+            }
+            Self::Viewing(id) => {
+                *viewing = None;
+                *viewing = id.map(|id| client.viewing(id)).transpose()?;
                 Ok(None)
             }
             Self::Activity(id) => {
@@ -91,11 +101,13 @@ impl Desktop {
             scroll: Default::default(),
         };
         desktop.select(0, window, cx);
+        cx.observe_window_activation(window, |this, window, _| this.update_viewing(window))
+            .detach();
         // Serialize writes with snapshots so an older poll can't undo a new selection.
         cx.spawn_in(window, async move |desktop, cx| {
-            let mut worker = (client, rx);
+            let mut worker = (client, rx, None);
             loop {
-                let (client, rx) = worker;
+                let (client, rx, mut viewing) = worker;
                 let (state, result, starting) = cx
                     .background_executor()
                     .spawn(async move {
@@ -103,9 +115,9 @@ impl Desktop {
                         let starting =
                             matches!(command, Some(Command::Create(..) | Command::Reopen(_)));
                         let result = command
-                            .map_or(Ok(None), |cmd| cmd.execute(&client))
+                            .map_or(Ok(None), |cmd| cmd.execute(&client, &mut viewing))
                             .and_then(|select| Ok((client.sidebar()?, select)));
-                        ((client, rx), result, starting)
+                        ((client, rx, viewing), result, starting)
                     })
                     .await;
                 worker = state;
@@ -192,7 +204,14 @@ impl Desktop {
             }
             None
         };
+        self.update_viewing(window);
         cx.notify();
+    }
+
+    fn update_viewing(&self, window: &Window) {
+        let id = (window.is_window_active() && self.pane.is_some())
+            .then(|| self.sidebar.rows[self.selected].session.id);
+        let _ = self.commands.send(Command::Viewing(id));
     }
 
     fn width(&self) -> f32 {

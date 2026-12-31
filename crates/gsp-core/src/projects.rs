@@ -1,4 +1,4 @@
-use crate::{Session, SessionRow};
+use crate::{Session, SessionRow, Status};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -34,6 +34,28 @@ pub struct Sidebar {
     pub rows: Vec<SessionRow>,
     pub projects: Vec<String>,
     pub collapsed: Vec<Group>,
+}
+
+impl Sidebar {
+    pub fn collapsed_status(&self, group: &Group) -> Status {
+        let Group::Project(name) = group else {
+            return Status::None;
+        };
+        if !self.collapsed.contains(group) {
+            return Status::None;
+        }
+        self.rows
+            .iter()
+            .filter(|row| !row.label.pinned && row.label.project.as_ref() == Some(name))
+            .map(|row| row.status)
+            .max_by_key(|status| match status {
+                Status::None => 0,
+                Status::Done => 1,
+                Status::Working => 2,
+                Status::Blocked => 3,
+            })
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
