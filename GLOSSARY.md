@@ -5,7 +5,7 @@
 ## Language
 
 **Session**:
-One row in the sidebar, which can be pinned, renamed and given a **Project**. It is either an **Agent Session** or a **Terminal Session**.
+One row in the sidebar, which can be pinned and renamed. It belongs to exactly one **Workspace** and is either an **Agent Session** or a **Terminal Session**.
 _Avoid_: Chat, tab
 
 **Agent Session**:
@@ -21,13 +21,13 @@ The area of the window that displays one **Session**.
 _Avoid_: Panel, view
 
 **Workspace**:
-The directory on disk that a **Session** works in.
-_Avoid_: Project, project folder, root
+A directory in the sidebar that its **Sessions** start in. A directory has at most one **Workspace**.
+_Avoid_: Project, folder, root
 
-**Project**:
-A user-named label on **Sessions**. Sessions with the same label are grouped together, whatever their **Workspaces**.
-_Avoid_: Workspace, folder
+**Overview**:
+The page for one **Workspace** other than the **Playground**. It shows the state of its open **Sessions** first, then its past agent conversations.
+_Avoid_: Home, dashboard
 
-**Unsorted**:
-The sidebar section for **Sessions** that have no **Project** and are not pinned, ordered by latest activity.
-_Avoid_: Recents, Inbox
+**Playground**:
+The built-in **Workspace** for throwaway **Sessions**, which uses a temporary directory by default.
+_Avoid_: Unsorted, Inbox, scratch
