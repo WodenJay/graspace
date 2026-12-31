@@ -1,4 +1,5 @@
 mod browse;
+mod dropdown;
 mod menus;
 mod projects;
 mod settings;
@@ -82,6 +83,10 @@ pub struct Desktop {
     pub pending: bool,
     pub error: Option<String>,
     focus: FocusHandle,
+    search_focus: FocusHandle,
+    row_focus: Option<(usize, FocusHandle)>,
+    leaving_menu: Option<menus::Menu>,
+    leaving_quick: Option<browse::Quick>,
     hidden: bool,
     scroll: UniformListScrollHandle,
 }
@@ -116,6 +121,10 @@ impl Desktop {
             pending: false,
             error: None,
             focus: cx.focus_handle(),
+            search_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            row_focus: None,
+            leaving_menu: None,
+            leaving_quick: None,
             hidden: false,
             scroll: Default::default(),
         };
@@ -140,8 +149,13 @@ impl Desktop {
         if target == Some(Activation::Quit) {
             cx.defer_in(window, |this, window, cx| this.quit(window, cx));
         }
-        cx.observe_window_activation(window, |this, window, _| this.update_viewing(window))
-            .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                base::apply_system_reduce_motion(cx);
+            }
+            this.update_viewing(window)
+        })
+        .detach();
         // Serialize writes with snapshots so an older poll can't undo a new selection.
         cx.spawn_in(window, async move |desktop, cx| {
             let mut worker = (client, rx, None);
@@ -317,8 +331,9 @@ impl Desktop {
         if self.hidden { 0. } else { WIDTH }
     }
 
-    fn toggle(&mut self, cx: &mut Context<Self>) {
+    fn toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.hidden = !self.hidden;
+        self.pane_focus(cx).focus(w, cx);
         if let Some(pane) = &self.pane {
             pane.update(cx, |pane, cx| {
                 pane.sidebar_width = self.width();
@@ -396,9 +411,15 @@ impl Desktop {
         };
         if primary && !mods.alt {
             match key.key.to_ascii_lowercase().as_str() {
+                "f6" if mods.shift => {
+                    if self.hidden {
+                        self.toggle(window, cx);
+                    }
+                    self.search_focus.focus(window, cx);
+                }
                 "p" if mods.shift => self.open_quick(window, cx),
                 "n" if mods.shift => self.new_session(cx),
-                "b" if mods.shift => self.toggle(cx),
+                "b" if mods.shift => self.toggle(window, cx),
                 "tab" => {
                     let count = self.sidebar.rows.len();
                     if count > 0 && (count > 1 || self.selected.is_none() || self.page.is_some()) {

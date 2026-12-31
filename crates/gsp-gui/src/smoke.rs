@@ -155,6 +155,7 @@ pub async fn drive(
                     .await;
                 bail!("old GUI did not exit");
             }
+            "reduce-motion" => cx.update(|cx| cx.set_reduce_motion(true)),
             "settle" => {
                 for _ in 0..10 {
                     handle.update(cx, |_, w, cx| w.render_frame(cx))?;

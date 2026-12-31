@@ -1,10 +1,6 @@
-use super::{Desktop, Kind};
+use super::{Desktop, Kind, view::Keyboard};
 use gpui_kit::{
-    component::{
-        Icon, WindowExt,
-        button::Button,
-        menu::{DropdownMenu, PopupMenuItem},
-    },
+    component::{Icon, WindowExt, button::Button, menu::PopupMenuItem},
     prelude::FluentBuilder,
     *,
 };
@@ -19,6 +15,20 @@ pub fn set_theme(theme: Theme, cx: &mut App) {
         None,
         cx,
     );
+    let colors = super::view::Colors::for_theme(theme);
+    component::Theme::update(cx, |ui| {
+        ui.font_family = "Geist".into();
+        ui.foreground = rgb(colors.ink).into();
+        ui.muted_foreground = rgb(colors.muted).into();
+        ui.background = rgb(colors.pane).into();
+        ui.popover = rgb(colors.surface).into();
+        ui.popover_foreground = ui.foreground;
+        ui.accent = rgb(colors.selected).into();
+        ui.accent_foreground = ui.foreground;
+        ui.primary = ui.foreground;
+        ui.primary_foreground = ui.background;
+        ui.ring = rgb(colors.done).into();
+    });
 }
 
 fn picker(id: &'static str, label: String) -> Button {
@@ -61,10 +71,13 @@ impl Desktop {
         };
         let noun = if count == 1 { "task" } else { "tasks" };
         let view = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
             let view = view.clone();
             dialog
+                .bg(component::Theme::global(cx).popover)
+                .rounded(px(16.))
                 .confirm()
+                .entrance(component::dialog::DialogEntrance::FadeSlide)
                 .centered()
                 .width(px(402.))
                 .close_button(false)
@@ -131,11 +144,13 @@ impl Desktop {
                     .border_color(rgba(line))
                     .p(px(1.))
             };
+            let colors = this.colors();
             let choice =
                 |id: &'static str, label: &'static str, active: bool, change: fn(&mut Settings)| {
                     let desktop = desktop.clone();
                     div()
                         .id(id)
+                        .keyboard(colors)
                         .test_support()
                         .cursor_pointer()
                         .px(px(13.))
@@ -151,71 +166,78 @@ impl Desktop {
                         })
                 };
             let view = desktop.clone();
-            let shell = picker(
-                "shell",
-                s.shell
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .map_or_else(|| "Default".into(), |p| p.to_string_lossy().into_owned()),
-            )
-            .dropdown_menu(move |mut menu, _, cx| {
-                let this = view.read(cx);
-                for path in std::iter::once(None).chain(this.shells.iter().cloned().map(Some)) {
-                    let view = view.clone();
-                    let label = path
+            let shell = super::dropdown::dropdown(
+                "shell-menu",
+                picker(
+                    "shell",
+                    s.shell
                         .as_ref()
                         .and_then(|p| p.file_name())
-                        .map_or_else(|| "Default".into(), |p| p.to_string_lossy().into_owned());
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(path == this.settings.shell)
-                            .on_click(move |_, _, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.change(|s| s.shell = path.clone(), cx)
-                                })
-                            }),
-                    );
-                }
-                let view = view.clone();
-                menu.scrollable(true).separator().item(
-                    PopupMenuItem::new("Custom path...").on_click(move |_, _, cx| {
-                        let paths = cx.prompt_for_paths(PathPromptOptions {
-                            files: true,
-                            directories: false,
-                            multiple: false,
-                            prompt: None,
-                        });
+                        .map_or_else(|| "Default".into(), |p| p.to_string_lossy().into_owned()),
+                ),
+                move |mut menu, _, cx| {
+                    let this = view.read(cx);
+                    for path in std::iter::once(None).chain(this.shells.iter().cloned().map(Some)) {
                         let view = view.clone();
-                        cx.spawn(async move |cx| {
-                            if let Ok(Ok(Some(mut paths))) = paths.await
-                                && let Some(path) = paths.pop()
-                            {
-                                view.update(cx, |this, cx| {
-                                    this.change(|s| s.shell = Some(path), cx)
-                                });
-                            }
-                        })
-                        .detach();
-                    }),
-                )
-            });
+                        let label = path
+                            .as_ref()
+                            .and_then(|p| p.file_name())
+                            .map_or_else(|| "Default".into(), |p| p.to_string_lossy().into_owned());
+                        menu = menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(path == this.settings.shell)
+                                .on_click(move |_, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.change(|s| s.shell = path.clone(), cx)
+                                    })
+                                }),
+                        );
+                    }
+                    let view = view.clone();
+                    menu.scrollable(true).separator().item(
+                        PopupMenuItem::new("Custom path...").on_click(move |_, _, cx| {
+                            let paths = cx.prompt_for_paths(PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: false,
+                                prompt: None,
+                            });
+                            let view = view.clone();
+                            cx.spawn(async move |cx| {
+                                if let Ok(Ok(Some(mut paths))) = paths.await
+                                    && let Some(path) = paths.pop()
+                                {
+                                    view.update(cx, |this, cx| {
+                                        this.change(|s| s.shell = Some(path), cx)
+                                    });
+                                }
+                            })
+                            .detach();
+                        }),
+                    )
+                },
+            );
             let view = desktop.clone();
             let fonts = fonts.clone();
-            let font = picker("font", s.font.clone()).dropdown_menu(move |mut menu, _, cx| {
-                for &name in &fonts {
-                    let view = view.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(name)
-                            .checked(view.read(cx).settings.font == name)
-                            .on_click(move |_, _, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.change(|s| s.font = name.into(), cx)
-                                })
-                            }),
-                    );
-                }
-                menu.scrollable(true)
-            });
+            let font = super::dropdown::dropdown(
+                "font-menu",
+                picker("font", s.font.clone()),
+                move |mut menu, _, cx| {
+                    for &name in &fonts {
+                        let view = view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(name)
+                                .checked(view.read(cx).settings.font == name)
+                                .on_click(move |_, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.change(|s| s.font = name.into(), cx)
+                                    })
+                                }),
+                        );
+                    }
+                    menu.scrollable(true)
+                },
+            );
             let notifications = desktop.clone();
             let quit = desktop.clone();
             let focus = this
@@ -226,12 +248,12 @@ impl Desktop {
             dialog
                 .on_close(move |_, window, cx| focus.focus(window, cx))
                 .centered()
-                .entrance(component::dialog::DialogEntrance::None)
+                .entrance(component::dialog::DialogEntrance::FadeSlide)
                 .w(px(522.))
                 .px(px(26.))
                 .py(px(20.))
                 .rounded(px(17.))
-                .bg(rgb(if light { 0xffffff } else { 0x232528 }))
+                .bg(rgb(this.colors().surface))
                 .font_family("Geist")
                 .close_button(false)
                 .title("Settings")
@@ -335,7 +357,7 @@ impl Desktop {
                                     div().id("notifications").test_support().child(
                                         component::switch::Switch::new("notify")
                                             .accessibility_label("Notifications")
-                                            .color(rgb(0x71a5ff))
+                                            .color(rgb(colors.done))
                                             .checked(s.notifications)
                                             .on_click(move |enabled, _, cx| {
                                                 notifications.update(cx, |this, cx| {

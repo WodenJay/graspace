@@ -4,7 +4,7 @@ use gpui_kit::{
         Icon, WindowExt,
         button::Button,
         input::{Input, InputEvent, InputState},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::PopupMenuItem,
     },
     prelude::FluentBuilder,
     *,
@@ -58,10 +58,13 @@ impl Desktop {
             row.title()
         );
         let view = cx.weak_entity();
-        w.open_alert_dialog(cx, move |dialog, _, _| {
+        w.open_alert_dialog(cx, move |dialog, _, cx| {
             let view = view.clone();
             dialog
+                .bg(component::Theme::global(cx).popover)
+                .rounded(px(16.))
                 .confirm()
+                .entrance(component::dialog::DialogEntrance::FadeSlide)
                 .centered()
                 .width(px(402.))
                 .title("Archive this session?")
@@ -108,7 +111,7 @@ impl Desktop {
     }
 
     fn open_row(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
-        self.quick = None;
+        self.leaving_quick = self.quick.take();
         if let Some(i) = self.sidebar.rows.iter().position(|r| r.session.id == id) {
             self.select(i, w, cx);
         } else {
@@ -118,7 +121,7 @@ impl Desktop {
 
     pub(super) fn open_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.quick = Some(Quick {
-            input: self.search_input("Search sessions", w, cx),
+            input: self.search_input("Search sessions, projects and workspaces", w, cx),
             index: 0,
             scroll: Default::default(),
         });
@@ -126,7 +129,7 @@ impl Desktop {
     }
 
     fn close_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.quick = None;
+        self.leaving_quick = self.quick.take();
         self.pane_focus(cx).focus(w, cx);
         cx.notify();
     }
@@ -138,6 +141,7 @@ impl Desktop {
         q.index = q.index.min(last);
         match key.key.as_str() {
             "escape" => self.close_quick(w, cx),
+            "tab" => (),
             "enter" => {
                 if let Some(row) = hits.get(q.index) {
                     self.open_row(row.session.id, w, cx);
@@ -158,7 +162,12 @@ impl Desktop {
         w.prevent_default();
     }
 
-    pub(super) fn quick_layer(&self, q: &Quick, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn quick_layer(
+        &self,
+        q: &Quick,
+        opacity: f32,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = self.colors();
         let hits = self.sidebar.search(&q.input.read(cx).value());
         let selected = q.index.min(hits.len().saturating_sub(1));
@@ -214,17 +223,18 @@ impl Desktop {
             .flex()
             .justify_center()
             .items_start()
+            .opacity(opacity)
             .pt(px(100.))
             .bg(rgba(0x00000066))
             .child(
                 div()
-                    .w(px(540.))
+                    .w(px(560.))
                     .h_auto()
                     .flex()
                     .flex_col()
                     .gap_2()
                     .rounded(px(14.))
-                    .bg(rgb(colors.side))
+                    .bg(rgb(colors.surface))
                     .border_1()
                     .border_color(rgb(colors.selected))
                     .shadow_lg()
@@ -233,6 +243,9 @@ impl Desktop {
                     .child(Input::new(&q.input).prefix(Icon::default().path("icons/search.svg")))
                     .child(results),
             )
+            .when(self.quick.is_none(), |el| {
+                el.child(div().absolute().inset_0().occlude())
+            })
     }
 
     fn filters(&self, page: &Page, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -248,6 +261,7 @@ impl Desktop {
                 div()
                     .child(text)
                     .id(id)
+                    .keyboard(colors)
                     .test_support()
                     .cursor_pointer()
                     .px(px(12.))
@@ -280,10 +294,12 @@ impl Desktop {
         ];
         let current = page.sort;
         let view = cx.weak_entity();
-        let sort = Button::new("sort")
-            .label(sorts.iter().find(|(s, _)| *s == current).unwrap().1)
-            .icon(Icon::default().path("icons/arrow-down-wide-narrow.svg"))
-            .dropdown_menu(move |mut menu, _, _| {
+        let sort = super::dropdown::dropdown(
+            "sort-menu",
+            Button::new("sort")
+                .label(sorts.iter().find(|(s, _)| *s == current).unwrap().1)
+                .icon(Icon::default().path("icons/arrow-down-wide-narrow.svg")),
+            move |mut menu, _, _| {
                 for (sort, label) in sorts {
                     let view = view.clone();
                     menu = menu.item(PopupMenuItem::new(label).checked(current == sort).on_click(
@@ -298,7 +314,8 @@ impl Desktop {
                     ));
                 }
                 menu
-            });
+            },
+        );
         let label = |p: Option<&str>| match p {
             None => "All projects".to_owned(),
             Some("") => "No project".to_owned(),
@@ -307,11 +324,13 @@ impl Desktop {
         let current = page.project.clone();
         let projects = self.sidebar.projects.clone();
         let view = cx.weak_entity();
-        let filter = Button::new("filter")
-            .max_w(px(180.))
-            .label(label(current.as_deref()))
-            .icon(Icon::default().path("icons/folder.svg"))
-            .dropdown_menu(move |mut menu, _, _| {
+        let filter = super::dropdown::dropdown(
+            "filter-menu",
+            Button::new("filter")
+                .max_w(px(180.))
+                .label(label(current.as_deref()))
+                .icon(Icon::default().path("icons/folder.svg")),
+            move |mut menu, _, _| {
                 for project in [None, Some(String::new())]
                     .into_iter()
                     .chain(projects.iter().cloned().map(Some))
@@ -331,7 +350,8 @@ impl Desktop {
                     );
                 }
                 menu.scrollable(true)
-            });
+            },
+        );
         div()
             .flex()
             .items_center()
@@ -400,6 +420,7 @@ impl Desktop {
                 list = list.child(
                     div()
                         .id(("result", id))
+                        .keyboard(colors)
                         .cursor_pointer()
                         .flex()
                         .items_center()
@@ -450,7 +471,8 @@ impl Desktop {
             .flex()
             .flex_col()
             .px(px(44.))
-            .pt(px(40.))
+            .pt(px(64.))
+            .items_center()
             .gap_4()
             .child(
                 div()
@@ -458,12 +480,14 @@ impl Desktop {
                     .items_center()
                     .gap_2()
                     .when(self.hidden, |el| el.child(Self::toggle_button(colors, cx)))
+                    .w_full()
+                    .max_w(px(756.))
                     .text_size(px(24.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Sessions"),
             )
-            .child(self.filters(page, cx))
+            .child(div().w_full().max_w(px(756.)).child(self.filters(page, cx)))
             .when_some(self.error.clone(), |el, message| el.child(message))
-            .child(list)
+            .child(list.w_full().max_w(px(756.)))
     }
 }

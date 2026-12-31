@@ -3,12 +3,71 @@ use gpui_kit::{
     component::{
         Icon,
         button::{Button, ButtonVariants},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::PopupMenuItem,
     },
     prelude::FluentBuilder,
     *,
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
+
+pub(super) trait Keyboard: StatefulInteractiveElement + Sized {
+    fn keyboard(self, colors: Colors) -> Self {
+        self.tab_index(0)
+            .focus_visible(move |s| s.border_1().border_color(rgb(colors.done)))
+    }
+}
+impl Keyboard for Stateful<Div> {}
+
+pub(super) fn actions(
+    id: impl Into<ElementId>,
+    group: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let id = id.into();
+    let state = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle());
+    let focus = state.read(cx);
+    div()
+        .id(id)
+        .track_focus(focus)
+        .opacity(if focus.contains_focused(window, cx) {
+            1.
+        } else {
+            0.
+        })
+        .group_hover(group, |el| el.opacity(1.))
+}
+
+fn glide() -> base::Transition {
+    base::Transition::new(Duration::from_millis(300)).ease(|t| 1. - (1. - t).powi(4))
+}
+
+#[::core::prelude::v1::test]
+fn chrome_text_meets_wcag_aa_even_on_selection() {
+    fn luminance(color: u32) -> f64 {
+        let channel = |shift: u32| {
+            let s = f64::from((color >> shift) & 255) / 255.;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+    for theme in [gsp_core::Theme::Dark, gsp_core::Theme::Light] {
+        let colors = Colors::for_theme(theme);
+        for fg in [colors.ink, colors.secondary, colors.muted] {
+            for bg in [colors.side, colors.pane, colors.selected, colors.surface] {
+                let (a, b) = (luminance(fg), luminance(bg));
+                assert!(
+                    (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                    "{fg:x} on {bg:x}"
+                );
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Colors {
@@ -16,7 +75,8 @@ pub(super) struct Colors {
     pub(super) secondary: u32,
     pub(super) muted: u32,
     pub(super) side: u32,
-    pane: u32,
+    pub(super) pane: u32,
+    pub(super) surface: u32,
     pub(super) hover: u32,
     pub(super) selected: u32,
     edge: u32,
@@ -25,11 +85,17 @@ pub(super) struct Colors {
 }
 impl Desktop {
     pub(super) fn colors(&self) -> Colors {
-        match self.settings.theme {
+        Colors::for_theme(self.settings.theme)
+    }
+}
+impl Colors {
+    pub(super) fn for_theme(theme: gsp_core::Theme) -> Self {
+        match theme {
             gsp_core::Theme::Dark => Colors {
                 ink: 0xededef,
                 secondary: 0xb3b5bb,
-                muted: 0x8a8d95,
+                muted: 0x979aa2,
+                surface: 0x232528,
                 side: 0x1a1b1e,
                 pane: 0x111214,
                 hover: 0xffffff0a,
@@ -41,7 +107,8 @@ impl Desktop {
             gsp_core::Theme::Light => Colors {
                 ink: 0x1b1c1f,
                 secondary: 0x50535b,
-                muted: 0x6b6e77,
+                muted: 0x60636c,
+                surface: 0xffffff,
                 side: 0xf5f5f7,
                 pane: 0xffffff,
                 hover: 0x1018280a,
@@ -90,6 +157,7 @@ impl Desktop {
     pub(super) fn toggle_button(colors: Colors, cx: &Context<Self>) -> impl IntoElement {
         div()
             .id("toggle-sidebar")
+            .keyboard(colors)
             .size(px(28.))
             .flex()
             .items_center()
@@ -98,19 +166,23 @@ impl Desktop {
             .cursor_pointer()
             .hover(move |el| el.bg(rgba(colors.hover)))
             .child(icon("panel-left", colors.muted))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
+            .on_click(cx.listener(|this, _, w, cx| this.toggle(w, cx)))
     }
 
     fn workspace_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let desktop = cx.weak_entity();
-        let restore = desktop.clone();
+        let restore = self.pane_focus(cx);
         let has_agent = self.has_agent;
-        Button::new("choose-workspace")
-            .ghost()
-            .size(px(28.))
-            .icon(Icon::default().path("icons/chevron-down.svg"))
-            .dropdown_menu(move |menu, window, cx| {
-                let mut menu = menu.label("Start in a workspace");
+        super::dropdown::dropdown(
+            "workspace-menu",
+            Button::new("choose-workspace")
+                .ghost()
+                .size(px(28.))
+                .icon(Icon::default().path("icons/chevron-down.svg")),
+            move |menu, window, cx| {
+                let mut menu = menu
+                    .action_context(restore.clone())
+                    .label("Start in a workspace");
                 for (kind, label, icon) in [
                     (
                         Kind::Agent,
@@ -180,31 +252,105 @@ impl Desktop {
                     );
                 }
                 menu
-            })
-            .on_open_change(move |open, window, cx| {
-                if !open && let Some(view) = restore.upgrade() {
-                    let desktop = view.read(cx);
-                    let focus = desktop
-                        .pane
-                        .as_ref()
-                        .map_or(&desktop.focus, |pane| &pane.read(cx).focus)
-                        .clone();
-                    focus.focus(window, cx);
-                }
-            })
+            },
+        )
     }
 
-    fn sidebar(&self, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = self.colors();
         let (symbol, label, id) = match self.new_button() {
             Kind::Agent => ("square-pen", "New session", "new-session"),
             Kind::Terminal => ("terminal", "New terminal", "new-terminal"),
         };
+        let selected = self
+            .selected
+            .filter(|_| self.page.is_none())
+            .and_then(|index| {
+                self.items.iter().position(
+                    |item| matches!(item, super::projects::Item::Session(row) if *row == index),
+                )
+            })
+            .map(|i| base::transition("selection", i as f32, glide(), window, cx));
         let rows = uniform_list(
             "sessions",
             self.items.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                range.map(|i| this.item(i, cx)).collect()
+            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                // The heading remains mounted while its children are folded away.
+                let mut expansion = 1.;
+                let mut projects = 1.;
+                range
+                    .map(|i| {
+                        let index = i as f32;
+                        let mut reveal = expansion;
+                        let y = match &this.items[i] {
+                            super::projects::Item::Session(row) => base::transition(
+                                ElementId::from(("row-y", this.sidebar.rows[*row].session.id)),
+                                index,
+                                glide(),
+                                window,
+                                cx,
+                            ),
+                            super::projects::Item::Heading(group) => {
+                                reveal = if matches!(group, gsp_core::Group::Project(_)) {
+                                    projects
+                                } else {
+                                    1.
+                                };
+                                expansion = base::transition(
+                                    format!("expand-{group:?}"),
+                                    if this.sidebar.collapsed.contains(group) {
+                                        0.
+                                    } else {
+                                        1.
+                                    },
+                                    glide(),
+                                    window,
+                                    cx,
+                                );
+                                if *group == gsp_core::Group::Projects {
+                                    projects = expansion;
+                                }
+                                expansion *= reveal;
+                                base::transition(
+                                    format!("heading-{group:?}"),
+                                    index,
+                                    glide(),
+                                    window,
+                                    cx,
+                                )
+                            }
+                            _ => index,
+                        };
+                        // Clip the shared highlight into each slot so it always paints behind text.
+                        div()
+                            .relative()
+                            .h(px(34.))
+                            .w_full()
+                            .when_some(selected.filter(|s| (s - index).abs() < 1.), |el, s| {
+                                el.child(
+                                    div().absolute().inset_0().overflow_hidden().child(
+                                        div()
+                                            .absolute()
+                                            .top(px((s - index) * 34.))
+                                            .h(px(34.))
+                                            .w_full()
+                                            .rounded(px(9.))
+                                            .bg(rgb(colors.selected)),
+                                    ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .relative()
+                                    .opacity(reveal)
+                                    .top(px((y - index) * 34. - (1. - reveal) * 12.))
+                                    .on_key_down(cx.listener(move |this, event, w, cx| {
+                                        this.row_key(i, event, w, cx)
+                                    }))
+                                    .child(this.item(i, window, cx)),
+                            )
+                    })
+                    .collect()
             }),
         )
         .track_scroll(&self.scroll)
@@ -243,6 +389,8 @@ impl Desktop {
                             .items_center()
                             .justify_center()
                             .id("quick-search")
+                            .track_focus(&self.search_focus)
+                            .keyboard(colors)
                             .test_support()
                             .cursor_pointer()
                             .rounded(px(7.))
@@ -264,16 +412,14 @@ impl Desktop {
                     .child(
                         line(symbol, label, colors.secondary)
                             .id(id)
+                            .keyboard(colors)
                             .test_support()
                             .cursor_pointer()
                             .flex_1()
                             .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
                     )
                     .child(
-                        div()
-                            .id("workspace-arrow")
-                            .group_hover("new", |el| el.opacity(1.))
-                            .opacity(0.)
+                        actions("workspace-arrow", "new", window, cx)
                             .child(self.workspace_menu(cx)),
                     ),
             )
@@ -281,6 +427,7 @@ impl Desktop {
                 line("layout-list", "Sessions", colors.secondary)
                     .mt(px(2.))
                     .id("browse")
+                    .keyboard(colors)
                     .test_support()
                     .cursor_pointer()
                     .when(self.page.is_some(), |el| el.bg(rgb(colors.selected)))
@@ -291,6 +438,7 @@ impl Desktop {
             .child(
                 line("settings", "Settings", colors.muted)
                     .id("settings")
+                    .keyboard(colors)
                     .test_support()
                     .cursor_pointer()
                     .hover(move |el| el.bg(rgba(colors.hover)))
@@ -303,8 +451,22 @@ impl Desktop {
 }
 
 impl Render for Desktop {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.colors();
+        let width = base::transition("sidebar-width", self.width(), glide(), window, cx);
+        let fade = base::Transition::new(Duration::from_millis(130));
+        let menu = base::Presence::new("menu", self.menu.is_some())
+            .transition(fade.clone())
+            .sample(window, cx);
+        let quick = base::Presence::new("quick", self.quick.is_some())
+            .transition(fade)
+            .sample(window, cx);
+        if !menu.should_render() || self.menu.is_some() {
+            self.leaving_menu = None;
+        }
+        if !quick.should_render() || self.quick.is_some() {
+            self.leaving_quick = None;
+        }
         let row = self.selected.map(|index| &self.sidebar.rows[index]);
         let header = div()
             .flex()
@@ -342,8 +504,29 @@ impl Render for Desktop {
             .text_size(px(13.5))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
-            .when(!self.hidden, |el| el.child(self.sidebar(cx)))
-            .when_some(self.menu.as_ref(), |el, menu| el.child(menu.layer()))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape"
+                    && event.keystroke.modifiers == Modifiers::default()
+                    && !this.pane_focus(cx).is_focused(w)
+                {
+                    this.pane_focus(cx).focus(w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .when(width > 0. || !self.hidden, |el| {
+                el.child(
+                    div()
+                        .w(px(width))
+                        .flex_none()
+                        .overflow_hidden()
+                        .opacity(width / WIDTH)
+                        .child(self.sidebar(window, cx)),
+                )
+            })
+            .when_some(
+                self.menu.as_ref().or(self.leaving_menu.as_ref()),
+                |el, popup| el.child(popup.layer(menu.progress, self.menu.is_some())),
+            )
             .when_some(self.page.as_ref(), |el, page| {
                 el.child(self.sessions_page(page, cx))
             })
@@ -425,8 +608,9 @@ impl Render for Desktop {
                         ),
                 )
             })
-            .when_some(self.quick.as_ref(), |el, quick| {
-                el.child(self.quick_layer(quick, cx))
-            })
+            .when_some(
+                self.quick.as_ref().or(self.leaving_quick.as_ref()),
+                |el, q| el.child(self.quick_layer(q, quick.progress, cx)),
+            )
     }
 }

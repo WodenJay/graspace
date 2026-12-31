@@ -132,7 +132,11 @@ impl Pane {
             tx,
             grid,
             frame: Arc::new(Frame {
-                background: 0x111214,
+                background: if settings.light_terminal() {
+                    0xffffff
+                } else {
+                    0x111214
+                },
                 ..Default::default()
             }),
             composition: Default::default(),
@@ -149,13 +153,15 @@ impl Render for Pane {
             self.grid = next;
             let _ = self.tx.send(Input::Resize(next, self.metrics));
         }
+        let ui = component::Theme::global(cx);
+        let (ink, muted, surface) = (ui.foreground, ui.muted_foreground, ui.popover);
         div()
             .size_full()
             .flex()
             .flex_col()
             .relative()
             .bg(rgb(self.frame.background))
-            .text_color(rgb(0xededef))
+            .text_color(ink)
             .font_family("Geist")
             .text_size(px(13.5))
             .px(px(24.))
@@ -186,12 +192,12 @@ impl Render for Pane {
                         .flex()
                         .items_center()
                         .gap(px(16.))
-                        .bg(rgb(0x25272b))
+                        .bg(surface)
                         .rounded_md()
                         .px(px(12.))
                         .py(px(6.))
                         .child(format!("Find  {query}│"))
-                        .child(div().text_color(rgb(0xb4b7bd)).child(count)),
+                        .child(div().text_color(muted).child(count)),
                 )
             })
             .child(
@@ -208,7 +214,11 @@ impl Render for Pane {
                     .child(self.input_layer(cx)),
             )
             .when(self.error.is_some(), |el| {
-                el.child("Shell disconnected. Reopen Graspace to reconnect.")
+                el.child(
+                    div()
+                        .bg(surface)
+                        .child("Shell disconnected. Reopen Graspace to reconnect."),
+                )
             })
     }
 }

@@ -25,12 +25,17 @@ pub(super) struct Menu {
     popup: Entity<PopupMenu>,
 }
 impl Menu {
-    pub(super) fn layer(&self) -> impl IntoElement + use<> {
+    pub(super) fn layer(&self, opacity: f32, open: bool) -> impl IntoElement + use<> {
         deferred(
             anchored()
                 .position(self.position)
                 .snap_to_window_with_margin(px(6.))
-                .child(self.popup.clone()),
+                .child(
+                    div()
+                        .opacity(opacity)
+                        .child(self.popup.clone())
+                        .children((!open).then(|| div().absolute().inset_0().occlude())),
+                ),
         )
     }
 }
@@ -112,7 +117,10 @@ impl Desktop {
                 });
             }
             let dialog = dialog
+                .bg(component::Theme::global(cx).popover)
+                .rounded(px(16.))
                 .confirm()
+                .entrance(component::dialog::DialogEntrance::FadeSlide)
                 .centered()
                 .width(px(402.))
                 .title(title)
@@ -252,7 +260,7 @@ impl Desktop {
         });
         cx.subscribe_in(&popup, w, |this, popup, _: &DismissEvent, w, cx| {
             if this.menu.as_ref().is_some_and(|m| m.popup == *popup) {
-                this.menu = None;
+                this.leaving_menu = this.menu.take();
                 if popup.focus_handle(cx).contains_focused(w, cx) {
                     this.pane_focus(cx).focus(w, cx);
                 }
@@ -280,7 +288,7 @@ impl Desktop {
                 (Target::Session(_), "p" | "r" | "m" | "a") | (Target::Project(_), "r") => (),
                 _ => return,
             }
-            self.menu = None;
+            self.leaving_menu = self.menu.take();
             self.pane_focus(cx).focus(w, cx);
             match target {
                 Target::Session(id) if key.key == "p" => {

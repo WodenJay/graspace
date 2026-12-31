@@ -105,10 +105,61 @@ impl Desktop {
         }
     }
 
-    pub(super) fn item(&self, i: usize, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn row_key(
+        &mut self,
+        i: usize,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        if self.rename.is_some() {
+            return;
+        }
+        if key.key == "f10" && key.modifiers.shift {
+            let target = match &self.items[i] {
+                Item::Heading(Group::Project(p)) => Target::Project(p.clone()),
+                Item::Session(row) => Target::Session(self.sidebar.rows[*row].session.id),
+                _ => return,
+            };
+            let list = self.scroll.0.borrow().base_handle.clone();
+            let position = list.bounds().top_right()
+                + point(px(-20.), list.offset().y + px((i + 1) as f32 * 34.));
+            self.open_menu(target, position, w, cx);
+        } else if key.modifiers == Modifiers::default() {
+            let selectable = |n: &usize| !matches!(self.items[*n], Item::Empty(_));
+            let end = self.items.len();
+            let Some(next) = (match key.key.as_str() {
+                "home" => (0..end).find(selectable),
+                "end" => (0..end).rfind(selectable),
+                "up" => (0..i).rfind(selectable),
+                "down" => (i + 1..end).find(selectable),
+                _ => None,
+            }) else {
+                return;
+            };
+            // The target can be outside the virtual list's mounted range.
+            self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+            let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+            focus.focus(w, cx);
+            self.row_focus = Some((next, focus));
+            cx.notify();
+        } else {
+            return;
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+    }
+
+    pub(super) fn item(&self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let focus = self
+            .row_focus
+            .as_ref()
+            .filter(|(target, _)| *target == i)
+            .map(|(_, handle)| handle);
         let colors = self.colors();
         match &self.items[i] {
-            Item::Session(index) => self.session_row(*index, cx),
+            Item::Session(index) => self.session_row(*index, focus, window, cx),
             Item::Empty(text) => div()
                 .h(px(34.))
                 .pl(px(38.))
@@ -144,6 +195,8 @@ impl Desktop {
                 };
                 row.w_full()
                     .id(SharedString::from(format!("group-{i}")))
+                    .keyboard(colors)
+                    .when_some(focus, |el, handle| el.track_focus(handle))
                     .test_support()
                     .cursor_pointer()
                     .hover(move |el| el.text_color(rgb(colors.ink)))
@@ -180,7 +233,13 @@ impl Desktop {
         }
     }
 
-    fn session_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+    fn session_row(
+        &self,
+        index: usize,
+        focus: Option<&FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let colors = self.colors();
         let row = &self.sidebar.rows[index];
         let id = row.session.id;
@@ -227,10 +286,12 @@ impl Desktop {
             0xececef
         };
         base.id(("session", id))
+            .keyboard(colors)
+            .when_some(focus, |el, handle| el.track_focus(handle))
             .group("session")
             .cursor_pointer()
             .text_color(rgb(colors.secondary))
-            .when(selected, |el| el.bg(rgb(bg)).text_color(rgb(colors.ink)))
+            .when(selected, |el| el.text_color(rgb(colors.ink)))
             .hover(move |el| el.bg(rgb(bg)).text_color(rgb(colors.ink)))
             .child(
                 div()
@@ -241,13 +302,11 @@ impl Desktop {
             )
             .children(marker(row.status, colors))
             .child(
-                div()
+                actions(("row-actions", id), "session", window, cx)
                     .absolute()
                     .right(px(4.))
                     .flex()
                     .bg(rgb(bg))
-                    .opacity(0.)
-                    .group_hover("session", |el| el.opacity(1.))
                     .child(
                         button(format!("pin-{id}"), if pinned { "pin-off" } else { "pin" })
                             .on_click(cx.listener(move |this, _, w, cx| {
