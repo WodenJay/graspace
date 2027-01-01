@@ -19,7 +19,7 @@ fn decode(value: &str) -> Option<String> {
     (!value.chars().any(char::is_control)).then_some(value)
 }
 
-pub fn parse(payload: &str, workspace: &Path) -> Option<Report> {
+pub fn parse(payload: &str) -> Option<Report> {
     let (pid, rest) = payload.strip_prefix("pid=")?.split_once(":time=")?;
     let pid = pid.parse::<u32>().ok()?;
     let (time, rest) = rest.split_once(':')?;
@@ -55,15 +55,40 @@ pub fn parse(payload: &str, workspace: &Path) -> Option<Report> {
     if !valid(id) {
         return None;
     }
-    let (title, directory) = history::lookup(workspace, &cwd, id)?;
     Some(Report::Identity {
         id: id.clone(),
-        title,
-        restricted: args.len() != 3,
+        title: None,
+        restricted: true,
         argv: args,
         cwd,
-        directory,
+        directory: Default::default(),
         pid,
         time,
     })
+}
+
+impl Report {
+    // Called only after the registry and foreground process confirm the report.
+    // Parsing terminal bytes alone must never trigger project settings reads.
+    pub fn validate(&mut self, workspace: &Path) -> bool {
+        let Self::Identity {
+            id,
+            title,
+            restricted,
+            argv,
+            cwd,
+            directory,
+            ..
+        } = self
+        else {
+            return true;
+        };
+        let Some((name, folder)) = history::lookup(workspace, cwd, id) else {
+            return false;
+        };
+        *title = name;
+        *directory = folder;
+        *restricted = !history::standard_args(cwd, &argv[1..]);
+        true
+    }
 }

@@ -1046,23 +1046,28 @@ fn cross_folder() -> io::Result<()> {
     let client = connect(home)?;
     let session = client.create(client.add_workspace(home)?.id)?;
     std::fs::write(home.join("child"), [])?;
-    for (cwd, id, encoded, title) in [
-        (&api, "abc", "YWJj", "Check API"),
-        (&other, "xyz", "eHl6", "Check other"),
-    ] {
+    for (cwd, id, title) in [(&api, "abc", "Check API"), (&other, "xyz", "Check other")] {
         std::fs::create_dir(cwd)?;
         saved_in(home, cwd, id, title)?;
+        let agent = home.join("adapter");
+        let custom = cwd.join("custom");
+        let mut args = vec!["pi", "--agent-dir", agent.to_str().unwrap()];
+        if cwd == &other {
+            std::fs::create_dir(cwd.join(".pi"))?;
+            std::fs::write(cwd.join(".pi/settings.json"), r#"{"sessionDir":"custom"}"#)?;
+            std::fs::create_dir(cwd.join("custom"))?;
+            std::fs::rename(history(home, cwd, id), cwd.join("custom/other.jsonl"))?;
+            args.extend(["--session-dir", custom.to_str().unwrap()]);
+        }
+        args.extend(["--session", id]);
         let encoded_cwd = STANDARD.encode(cwd.to_str().unwrap());
-        let wire = report(&format!(
-            "argv=cGk=,LS1zZXNzaW9u,{encoded}:cwd={encoded_cwd}"
-        ));
-        record_acceptance(
-            home,
-            cwd,
-            &session.terminal,
-            &wire,
-            &["pi", "--session", id],
-        )?;
+        let argv = args
+            .iter()
+            .map(|arg| STANDARD.encode(arg))
+            .collect::<Vec<_>>()
+            .join(",");
+        let wire = report(&format!("argv={argv}:cwd={encoded_cwd}"));
+        record_acceptance(home, cwd, &session.terminal, &wire, &args)?;
         emit(home, &session.terminal, &wire)?;
         wait_for(&client, |rows| rows[0].title() == title)?;
         let row = &client.sidebar()?.rows[0];

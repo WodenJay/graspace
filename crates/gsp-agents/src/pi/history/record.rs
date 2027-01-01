@@ -128,10 +128,12 @@ pub(super) fn local(path: &Path) -> bool {
 }
 
 impl Conversation {
-    pub fn resumable_at(&self, path: &Path) -> bool {
+    pub fn resumable_at(&self, path: &Path, roots: &super::HistoryRoots) -> bool {
         !self.subagent
             && super::super::resume::valid(&self.id)
-            && super::directory(&self.directory).is_some_and(|dir| path.parent() == Some(&dir))
+            && roots
+                .directory(&self.directory)
+                .is_some_and(|dir| path.parent() == Some(&dir))
     }
 
     pub fn read(path: &Path, subagent: bool) -> io::Result<Option<Self>> {

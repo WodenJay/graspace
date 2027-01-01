@@ -1,6 +1,6 @@
 mod history;
 mod preview;
-pub use history::{Conversation, Event, Messages, visit_history};
+pub use history::{Conversation, Event, HistoryRoots, Messages};
 mod resume;
 use super::{Adapter, Report};
 use gsp_core::Failure;
@@ -10,7 +10,7 @@ pub struct Pi;
 impl Adapter for Pi {
     fn parse(&self, osc: &str, workspace: &std::path::Path) -> Option<super::Report> {
         if let Some(body) = osc.strip_prefix("7577;") {
-            return resume::parse(body, workspace);
+            return resume::parse(body);
         }
         let title = osc.strip_prefix("0;π - ")?;
         if title.trim().is_empty() || title.chars().any(char::is_control) {

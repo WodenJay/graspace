@@ -1,4 +1,4 @@
-use gsp_agents::Conversation;
+use gsp_agents::{Conversation, HistoryRoots};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, path::PathBuf, time::SystemTime};
 
@@ -27,16 +27,19 @@ impl Index {
         self.files.values().filter_map(|file| file.record.as_ref())
     }
 
-    pub fn resumable(&self) -> impl Iterator<Item = &Conversation> {
+    pub fn resumable(&self, roots: &HistoryRoots) -> impl Iterator<Item = &Conversation> {
         self.files
             .iter()
-            .filter_map(|(path, file)| file.record.as_ref().filter(|c| c.resumable_at(path)))
+            .filter_map(|(path, file)| file.record.as_ref().filter(|c| c.resumable_at(path, roots)))
     }
 
-    pub fn refresh(&mut self, mut progress: impl FnMut(usize)) -> bool {
+    pub fn refresh(&mut self, roots: &HistoryRoots, mut progress: impl FnMut(usize)) -> bool {
         let mut old = std::mem::take(&mut self.files);
         let mut changed = false;
-        gsp_agents::visit_history(|path, modified, size, nested| {
+        roots.visit(|path, modified, size, nested| {
+            if self.files.contains_key(&path) {
+                return;
+            }
             progress(self.files.len());
             let entry = match old.remove(&path) {
                 Some(mut file) if file.modified == modified && file.size == size => {
