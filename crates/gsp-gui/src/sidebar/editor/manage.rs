@@ -362,6 +362,7 @@ impl Desktop {
                             })
                             .collect();
                         b.reveal = Some((id, dest));
+                        this.store_tabs(cx);
                     }
                     Ok(Change::Delete) => {}
                     Err(error) => {
