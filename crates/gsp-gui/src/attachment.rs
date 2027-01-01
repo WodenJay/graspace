@@ -39,7 +39,7 @@ pub enum Input {
         query: String,
         back: bool,
     },
-    Link(u16, u16),
+    Link(u16, u16, bool),
     Press(u16, u16, usize),
     Drag(u16, u16),
     CopySelection,
@@ -54,6 +54,7 @@ pub enum Event {
     Failed(String),
     Copied(String),
     Link(String),
+    File(crate::pane::FileLink),
     Matches(Option<(usize, usize)>),
     /// A line with text went to the program.
     Submitted,
@@ -367,9 +368,16 @@ impl Decoder {
                 let matches = screen.find(&query, back)?;
                 self.report(Event::Matches(matches));
             }
-            Input::Link(x, y) => {
+            Input::Link(x, y, open) => {
                 if let Some(url) = screen.link(x, y)? {
-                    self.report(Event::Link(url));
+                    if open {
+                        self.report(Event::Link(url));
+                    }
+                } else if let Some(word) = screen.file_word(x, y)? {
+                    self.report(Event::File(crate::pane::FileLink {
+                        word,
+                        hover: (!open).then_some((x, y)),
+                    }));
                 }
             }
             Input::Press(x, y, clicks) => screen.press(x, y, clicks)?,

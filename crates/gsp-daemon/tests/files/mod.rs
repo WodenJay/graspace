@@ -12,7 +12,56 @@ fn wait(files: &mut gsp_daemon::Files) -> io::Result<()> {
     Err(io::ErrorKind::TimedOut.into())
 }
 
+fn terminal_paths() -> io::Result<()> {
+    let home = Home::new()?;
+    let _daemon = start(home.path(), &env::current_exe()?)?;
+    let client = connect(home.path())?;
+    let root = home.path();
+    graph::git(root, &["init"]);
+    let sub = root.join("Experiments");
+    fs::create_dir(&sub)?;
+    fs::write(sub.join("icon"), "nested")?;
+    graph::git(root, &["add", "Experiments"]);
+    graph::git(root, &["commit", "-m", "nested"]);
+    let id = client.add_workspace(root)?.id;
+    let nested = client.add_workspace(&sub)?.id;
+    let mut files = client.files()?;
+    let session = client.create(nested)?;
+    fs::write(root.join("icon"), "from tree")?;
+    let link = client.terminal_path(session.id, "icon:2:3")?.unwrap();
+    assert_eq!(link.workspace, id);
+    assert_eq!(link.path, Path::new("icon"));
+    assert_eq!(link.position, Some((2, 3)));
+    fs::remove_file(root.join("icon"))?;
+    let link = client.terminal_path(session.id, "icon:8")?.unwrap();
+    assert_eq!(link.workspace, nested);
+    assert_eq!(link.position, Some((8, 1)));
+    assert!(client.terminal_path(session.id, "Experiments")?.is_none());
+    assert!(client.terminal_path(session.id, "missing")?.is_none());
+    let outside = Home::new()?;
+    let other = dunce::canonicalize(outside.path())?.join("peer");
+    graph::git(
+        root,
+        &["worktree", "add", "--detach", other.to_str().unwrap()],
+    );
+    let link = client
+        .terminal_path(session.id, other.join("Experiments/icon").to_str().unwrap())?
+        .unwrap();
+    assert_eq!(link.tree.unwrap().path, other);
+    let external = dunce::canonicalize(outside.path())?.join("文.txt");
+    fs::write(&external, "external")?;
+    let link = client
+        .terminal_path(session.id, external.to_str().unwrap())?
+        .unwrap();
+    assert!(
+        matches!(files.open(link.workspace, &link.path)?, FileContent::Text(doc) if doc.normalized() == "external")
+    );
+
+    client.quit_all()
+}
+
 pub fn check() -> io::Result<()> {
+    terminal_paths()?;
     let home = Home::new()?;
     let _daemon = start(home.path(), &env::current_exe()?)?;
     let client = connect(home.path())?;

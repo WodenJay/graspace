@@ -111,6 +111,13 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>) -> io::Result<()>
             }
             Ok(base.join(path))
         };
+    let file_path = |loc: Location, trees: &_| {
+        if loc.0 == gsp_core::EXTERNAL_FILE && loc.1.is_absolute() {
+            Ok(loc.1)
+        } else {
+            resolve(loc, trees)
+        }
+    };
     let dirty = Arc::new(AtomicBool::new(false));
     let mut watches;
     let mut retry = Instant::now();
@@ -159,11 +166,11 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>) -> io::Result<()>
             }
             Query::Open(loc) => write(
                 &mut stream,
-                resolve(loc, &trees).and_then(open).map_err(Failure::from),
+                file_path(loc, &trees).and_then(open).map_err(Failure::from),
             )?,
             Query::Save(loc, expected, bytes) => write(
                 &mut stream,
-                resolve(loc, &trees)
+                file_path(loc, &trees)
                     .and_then(|path| save::replace(path, expected, bytes))
                     .map_err(Failure::from),
             )?,
@@ -179,7 +186,7 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>) -> io::Result<()>
                 let mut complete = true;
                 for path in paths
                     .into_iter()
-                    .filter_map(|loc| resolve(loc, &trees).ok())
+                    .filter_map(|loc| file_path(loc, &trees).ok())
                 {
                     if let Some(w) = &mut watches {
                         complete &= w.watch(&path, RecursiveMode::NonRecursive).is_ok();
