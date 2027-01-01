@@ -65,7 +65,8 @@ fn text_input(
     cx: &mut App,
 ) -> Result<()> {
     let origin = pane.read(cx).reading.origin.get();
-    let mut input = ElementInputHandler::new(Bounds::new(origin, w.viewport_size()), pane.clone());
+    let mut input =
+        crate::pane_input::PaneInput::new(Bounds::new(origin, w.viewport_size()), pane.clone(), cx);
     match op {
         "mark" => {
             input.replace_and_mark_text_in_range(None, value, None, w, cx);
@@ -125,6 +126,27 @@ fn text_input(
             // Inactive windows don't receive GPUI's on_blur notification.
             ensure!(!pane.read(cx).focus.is_focused(w), "terminal still focused");
             pane.update(cx, |pane, cx| pane.blur_input(w, cx));
+        }
+        "repeat" => {
+            // GPUI macOS checks the input handler only after key-down propagates.
+            let event = KeyDownEvent {
+                keystroke: Keystroke {
+                    key: value.into(),
+                    key_char: Some(value.into()),
+                    ..Default::default()
+                },
+                is_held: true,
+                prefer_character_input: false,
+            };
+            ensure!(
+                w.dispatch_event(event.to_platform_input(), cx).propagate,
+                "held text was consumed"
+            );
+            ensure!(
+                !input.apple_press_and_hold_enabled(),
+                "terminal repeats go to the macOS accent menu"
+            );
+            input.replace_text_in_range(None, value, w, cx);
         }
         "altgr" => {
             // Windows delivers WM_CHAR only when the AltGr key-down propagates.
@@ -485,12 +507,11 @@ pub async fn drive(
                 anyhow::Ok(())
             })?,
             "measure-switches" => measure_switches(handle, &desktop, cx).await?,
-            "mark" | "select-mark" | "unmarked" | "commit" | "blur" | "altgr" => {
-                handle.update(cx, |_, w, cx| {
+            "mark" | "select-mark" | "unmarked" | "commit" | "blur" | "altgr" | "repeat" => handle
+                .update(cx, |_, w, cx| {
                     let pane = desktop.read(cx).pane.clone().expect("live terminal");
                     text_input(op, value, pane, w, cx)
-                })??
-            }
+                })??,
             "paste" | "paste-image" => handle.update(cx, |_, w, cx| {
                 let mut item = ClipboardItem { entries: vec![] };
                 if !value.is_empty() {

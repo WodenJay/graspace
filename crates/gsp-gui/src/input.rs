@@ -1,4 +1,4 @@
-use crate::{pane::Pane, shell::Input};
+use crate::{pane::Pane, pane_input::PaneInput, shell::Input};
 use gpui_kit::*;
 use gsp_terminal::KeyPress;
 use std::ops::Range;
@@ -163,7 +163,7 @@ impl Pane {
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, cx| {
-                    window.handle_input(&focus, ElementInputHandler::new(bounds, pane), cx);
+                    window.handle_input(&focus, PaneInput::new(bounds, pane, cx), cx);
                 },
             )
             .size_full(),
