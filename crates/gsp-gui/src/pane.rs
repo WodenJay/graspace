@@ -1,6 +1,6 @@
 use crate::tokens::{radius, space, type_size};
 use crate::{
-    input,
+    effects, input,
     reading::{Metrics, Reading, Response},
     render,
     shell::{Grid, Input, Shell},
@@ -189,7 +189,6 @@ impl Pane {
         );
         let (tx, latest, responses) = shell.start(grid, metrics);
         let _ = tx.send(Input::Theme(theme));
-        let hidden = std::env::var_os("GSP_SMOKE").is_some();
         cx.spawn(async move |pane, cx| {
             let mut blink = Instant::now();
             loop {
@@ -208,13 +207,10 @@ impl Pane {
                     .update(cx, |pane, cx| {
                         for event in events {
                             match event {
-                                Response::Copy(text) if !hidden => {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(text))
-                                }
-                                Response::Open(url) if !hidden => cx.open_url(&url),
+                                Response::Copy(text) => effects::copy(text, cx),
+                                Response::Open(url) => effects::open_url(&url, cx),
                                 Response::Submitted => cx.emit(Submitted),
                                 Response::Matches(result) => pane.reading.matches = result,
-                                _ => (),
                             }
                         }
                         match frame {

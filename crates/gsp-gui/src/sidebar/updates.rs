@@ -42,11 +42,8 @@ impl Desktop {
         let colors = self.colors();
         let release = |id: &'static str, label: &'static str, version: String| {
             action(id, label).on_click(move |_, _, cx| {
-                if std::env::var_os("GSP_SMOKE").is_none() {
-                    cx.open_url(&format!(
-                        "https://github.com/WodenJay/graspace/releases/tag/v{version}"
-                    ));
-                }
+                let tag = "https://github.com/WodenJay/graspace/releases/tag";
+                crate::effects::open_url(&format!("{tag}/v{version}"), cx);
             })
         };
         let status = self.updates.as_ref().map(|state| &state.status);

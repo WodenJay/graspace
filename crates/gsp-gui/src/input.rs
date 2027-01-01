@@ -1,4 +1,5 @@
 use crate::{
+    effects,
     keys::{self, Act, Pasted},
     pane::Pane,
     pane_input::PaneInput,
@@ -20,16 +21,6 @@ fn bindings(macos: bool) -> Vec<KeyBinding> {
         bindings.extend(["cmd-c", "cmd-v"].map(block));
     }
     bindings
-}
-
-fn clipboard(cx: &App) -> Option<ClipboardItem> {
-    #[cfg(all(debug_assertions, feature = "ui-smoke"))]
-    if std::env::var_os("GSP_SMOKE").is_some() {
-        return cx
-            .try_global::<crate::smoke::Clipboard>()
-            .map(|item| item.0.clone());
-    }
-    cx.read_from_clipboard()
 }
 
 #[derive(Default)]
@@ -81,7 +72,7 @@ impl Pane {
     }
 
     fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(item) = clipboard(cx) {
+        if let Some(item) = effects::read_clipboard(cx) {
             self.paste(item, window, cx);
         }
     }

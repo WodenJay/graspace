@@ -17,7 +17,7 @@ use commands::{Action, Command, Commands, Connection, Outcome, Report};
 pub(crate) use menus::init;
 use navigation::{Change, Navigation, Overlay, Page};
 
-use crate::{pane::Pane, shell::Shell};
+use crate::{effects, pane::Pane, shell::Shell};
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
 use gsp_core::{Activation, ListTarget, Organize, Sidebar};
@@ -210,10 +210,7 @@ impl Desktop {
                 Outcome::Select(id) => select = Some(id),
                 Outcome::Confirm(action) => self.confirm_action(action, window, cx),
                 Outcome::Activate(action) => {
-                    if std::env::var_os("GSP_SMOKE").is_none() {
-                        cx.activate(true);
-                        window.activate_window();
-                    }
+                    effects::raise(window, cx);
                     match action {
                         Activation::Session(id) => {
                             window.close_all_dialogs(cx);

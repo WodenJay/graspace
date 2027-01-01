@@ -283,21 +283,9 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         self.commands.dismiss_error();
-        #[cfg(all(debug_assertions, feature = "ui-smoke"))]
-        if std::env::var_os("GSP_SMOKE").is_some() {
-            self.send(command(std::env::current_dir().unwrap().join("Notes")), cx);
-            return;
-        }
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
-        });
+        let path = crate::effects::pick_folder(cx);
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = paths.await
-                && let Some(path) = paths.pop()
-            {
+            if let Some(path) = path.await {
                 let _ = this.update(cx, |this, cx| this.send(command(path), cx));
             }
         })

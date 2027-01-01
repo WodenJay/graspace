@@ -578,21 +578,10 @@ impl Desktop {
                 let view = view.clone();
                 menu.scrollable(true).separator().item(
                     PopupMenuItem::new("Custom path...").on_click(move |_, _, cx| {
-                        #[cfg(all(debug_assertions, feature = "ui-smoke"))]
-                        if std::env::var_os("GSP_SMOKE").is_some() {
-                            return;
-                        }
-                        let paths = cx.prompt_for_paths(PathPromptOptions {
-                            files: true,
-                            directories: false,
-                            multiple: false,
-                            prompt: None,
-                        });
+                        let path = crate::effects::pick_file(cx);
                         let view = view.clone();
                         cx.spawn(async move |cx| {
-                            if let Ok(Ok(Some(mut paths))) = paths.await
-                                && let Some(path) = paths.pop()
-                            {
+                            if let Some(path) = path.await {
                                 view.update(cx, |this, cx| {
                                     this.change(move |s| s.shell = Some(path), cx)
                                 });
