@@ -73,12 +73,11 @@ impl Desktop {
             w,
             cx,
             gsp_daemon::Client::history_folders,
-            |this, result, w, cx| {
+            |this, folders, w, cx| {
                 let focus = this.focus.is_focused(w) && this.can_focus_content(w, cx);
                 let Some(picker) = &mut this.first_open else {
                     return;
                 };
-                let folders = result.unwrap_or_default();
                 if !picker.loading && folders == picker.folders {
                     return;
                 }
@@ -435,5 +434,32 @@ fn last_used(millis: i64) -> String {
             .to_zoned(now.time_zone().clone())
             .strftime(if age < 10080 { "%A" } else { "%-d %b" })
             .to_string(),
+    }
+}
+
+#[cfg(all(test, feature = "ui-smoke"))]
+mod tests {
+    use crate::sidebar::tests::{list, offline};
+
+    #[gpui_kit::test]
+    fn a_failed_read_does_not_look_like_an_empty_history(cx: &mut gpui_kit::TestAppContext) {
+        let (desktop, mut cx) = offline(list(&[]), cx);
+        let known = gsp_core::HistoryFolder {
+            directory: "/w".into(),
+            count: 1,
+            last_used: 0,
+            activity: Default::default(),
+        };
+        desktop.update(&mut cx, |desktop, _| {
+            let picker = desktop.first_open.as_mut().unwrap();
+            assert!(picker.loading, "nothing has been read yet");
+            picker.folders = vec![known];
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(3));
+        cx.run_until_parked();
+        desktop.update(&mut cx, |desktop, _| {
+            assert_eq!(desktop.first_open.as_ref().unwrap().folders.len(), 1);
+        });
     }
 }

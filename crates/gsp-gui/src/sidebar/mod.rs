@@ -67,12 +67,13 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    /// A failed read changes nothing: the next one may succeed.
     fn poll_history<T: Send + 'static>(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
         read: impl Fn(&Client) -> io::Result<Option<Vec<T>>> + Copy + Send + 'static,
-        apply: impl Fn(&mut Self, io::Result<Vec<T>>, &mut Window, &mut Context<Self>) + 'static,
+        apply: impl Fn(&mut Self, Vec<T>, &mut Window, &mut Context<Self>) + 'static,
     ) -> Task<()> {
         let client = self.client.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -82,16 +83,18 @@ impl Desktop {
                     .background_executor()
                     .spawn(async move { read(&reader) })
                     .await;
-                let delay = if let Some(rows) = result.transpose() {
-                    if this
-                        .update_in(cx, |this, w, cx| apply(this, rows, w, cx))
-                        .is_err()
-                    {
-                        break;
+                let delay = match result {
+                    Ok(None) => Duration::from_millis(100),
+                    Ok(Some(rows)) => {
+                        if this
+                            .update_in(cx, |this, w, cx| apply(this, rows, w, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                        Duration::from_secs(2)
                     }
-                    Duration::from_secs(2)
-                } else {
-                    Duration::from_millis(100)
+                    Err(_) => Duration::from_secs(2),
                 };
                 cx.background_executor().timer(delay).await;
             }
@@ -538,5 +541,47 @@ mod tests {
             workspaces: Vec::new(),
             selected_workspace: None,
         }
+    }
+
+    /// A hidden window whose daemon fails every request.
+    #[cfg(feature = "ui-smoke")]
+    pub(super) fn offline(
+        sidebar: Sidebar,
+        cx: &gpui_kit::TestAppContext,
+    ) -> (
+        gpui_kit::Entity<super::Desktop>,
+        gpui_kit::VisualTestContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("graspace-gui-test-{}-{next}", std::process::id());
+        let home = std::env::temp_dir().join(name);
+        std::fs::create_dir(&home).unwrap();
+        // Two one-letter paths that nothing listens on.
+        let written = std::fs::write(home.join("daemon.addr"), [1, b'x', 1, b'x']);
+        let client = gsp_daemon::Client::connect(&home);
+        std::fs::remove_dir_all(&home).unwrap();
+        written.unwrap();
+        let client = client.unwrap();
+        let opening = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                cx.new(|cx| {
+                    let (settings, width) = (Default::default(), home.join("sidebar-width"));
+                    let mut desktop =
+                        super::Desktop::new(client, sidebar, settings, vec![], width, window, cx);
+                    // Its reports arrive in real time, so the test clock could never go idle.
+                    desktop.commands.close();
+                    desktop
+                })
+            })
+        });
+        cx.run_until_parked();
+        let (window, desktop) = cx.foreground_executor().block_test(opening).unwrap();
+        (
+            desktop,
+            gpui_kit::VisualTestContext::from_window(window, cx),
+        )
     }
 }

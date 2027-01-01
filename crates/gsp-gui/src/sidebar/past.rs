@@ -69,9 +69,8 @@ impl Desktop {
                 w,
                 cx,
                 move |reader| reader.conversations(workspace),
-                move |this, result, _, cx| {
-                    if let Ok(rows) = result
-                        && let Some(past) = &mut this.past
+                move |this, rows, _, cx| {
+                    if let Some(past) = &mut this.past
                         && past.workspace == workspace
                         && past.rows != rows
                     {
