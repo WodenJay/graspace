@@ -163,7 +163,7 @@ impl Desktop {
             (!cx.reduce_motion()).then(|| (old.palette().pane, std::time::Instant::now()));
         set_theme(theme, cx);
         if let Some(pane) = &self.pane {
-            let _ = pane.read(cx).tx.send(crate::shell::Input::Theme(theme));
+            pane.read(cx).set_theme(theme);
         }
         cx.notify();
     }

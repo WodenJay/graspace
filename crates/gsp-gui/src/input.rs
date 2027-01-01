@@ -1,9 +1,9 @@
 use crate::{
+    attachment::Input,
     effects,
     keys::{self, Act, Pasted},
     pane::Pane,
     pane_input::PaneInput,
-    shell::Input,
 };
 use gpui_kit::*;
 use std::ops::Range;
@@ -106,7 +106,7 @@ impl Pane {
             }
             Act::StepFind { back } => self.find(back, cx),
             Act::Send(key) => {
-                let _ = self.tx.send(Input::Key(key));
+                self.terminal.send(Input::Key(key));
             }
         }
         cx.stop_propagation();
@@ -159,7 +159,7 @@ impl EntityInputHandler for Pane {
                 self.find_text(&text, cx);
             }
             Pasted::Text(text) => {
-                let _ = self.tx.send(Input::Paste(text));
+                self.terminal.send(Input::Paste(text));
             }
             Pasted::Image => {
                 if let Some(keys) = self
@@ -167,7 +167,7 @@ impl EntityInputHandler for Pane {
                     .and_then(|kind| gsp_agents::adapter(kind).ok())
                     .and_then(|a| a.paste_image())
                 {
-                    let _ = self.tx.send(Input::Image(keys.to_vec()));
+                    self.terminal.send(Input::Image(keys.to_vec()));
                 }
             }
             Pasted::Nothing => (),
@@ -183,7 +183,7 @@ impl EntityInputHandler for Pane {
     ) {
         self.unmark_text(window, cx);
         if self.focus.is_focused(window) && !text.is_empty() && !self.find_text(text, cx) {
-            let _ = self.tx.send(Input::Text(text.into()));
+            self.terminal.send(Input::Text(text.into()));
         }
     }
 

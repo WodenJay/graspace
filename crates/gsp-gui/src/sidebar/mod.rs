@@ -17,7 +17,7 @@ use commands::{Action, Command, Commands, Connection, Outcome, Report};
 pub(crate) use menus::init;
 use navigation::{Change, Navigation, Overlay, Page};
 
-use crate::{effects, pane::Pane, shell::Shell};
+use crate::{attachment::Source, effects, pane::Pane};
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
 use gsp_core::{Activation, ListTarget, Organize, Sidebar};
@@ -315,14 +315,14 @@ impl Desktop {
             return;
         };
         self.pane = {
-            let shell = Shell {
+            let source = Source {
                 live: row.live,
                 session: row.session.clone(),
                 socket: self.socket.clone(),
             };
             let pane = cx.new(|cx| {
                 Pane::new(
-                    shell,
+                    source,
                     self.width(window),
                     &self.settings,
                     self.settings.active_theme(self.system_light),

@@ -1,14 +1,14 @@
 use crate::tokens::{radius, space, type_size};
 use crate::{
+    attachment::{Event, Grid, Input, Source, Terminal, attach},
     effects, input,
-    reading::{Metrics, Reading, Response},
+    reading::{Metrics, Reading},
     render,
-    shell::{Grid, Input, Shell},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 use gsp_terminal::{Frame, ScrollTarget};
 use std::{
-    sync::{Arc, mpsc::Sender},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -19,7 +19,7 @@ pub struct Pane {
     pub focus: FocusHandle,
     pub error: Option<String>,
     grid: std::rc::Rc<std::cell::RefCell<TerminalGrid>>,
-    pub(crate) tx: Sender<Input>,
+    pub(crate) terminal: Terminal,
     pub(super) reading: Reading,
     pub(super) metrics: Metrics,
     pub(super) family: SharedString,
@@ -35,21 +35,21 @@ fn drag_coalesces_terminal_resizes_and_delivers_the_last_grid() {
         height: 20.,
         font: 13.,
     };
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (terminal, inputs) = Terminal::scripted();
     let mut grid = TerminalGrid::new((80, 24), metrics);
     for ms in 0..100 {
         grid.fit(
             size(px(800. - ms as f32), px(501.)),
             metrics,
             now + Duration::from_millis(ms),
-            &tx,
+            &terminal,
         );
     }
     let last = size(px(701.), px(501.));
     for ms in [150, 220] {
-        assert!(!grid.fit(last, metrics, now + Duration::from_millis(ms), &tx));
+        assert!(!grid.fit(last, metrics, now + Duration::from_millis(ms), &terminal));
     }
-    let sizes: Vec<_> = rx
+    let sizes: Vec<_> = inputs
         .try_iter()
         .map(|event| match event {
             Input::Resize(grid, _) => grid,
@@ -64,7 +64,7 @@ fn drag_coalesces_terminal_resizes_and_delivers_the_last_grid() {
 struct History {
     bar: gsp_terminal::Scrollbar,
     rows: usize,
-    tx: Sender<Input>,
+    terminal: Terminal,
 }
 
 impl base::ScrollbarHandle for History {
@@ -88,9 +88,7 @@ impl base::ScrollbarHandle for History {
         } else {
             ScrollTarget::Bottom
         };
-        let _ = self
-            .tx
-            .send(Input::Read(crate::reading::Request::ScrollTo(target)));
+        self.terminal.send(Input::ScrollTo(target));
     }
 }
 
@@ -124,7 +122,7 @@ impl TerminalGrid {
         area: Size<Pixels>,
         metrics: Metrics,
         now: Instant,
-        tx: &Sender<Input>,
+        terminal: &Terminal,
     ) -> bool {
         let grid = cells(area, metrics);
         if self.sent == (grid, metrics) {
@@ -135,7 +133,7 @@ impl TerminalGrid {
         }
         self.sent = (grid, metrics);
         self.next = Some(now + Duration::from_millis(50));
-        let _ = tx.send(Input::Resize(grid, metrics));
+        terminal.send(Input::Resize(grid, metrics));
         false
     }
 }
@@ -158,8 +156,13 @@ impl Pane {
 
         cx.notify();
     }
+
+    pub fn set_theme(&self, theme: gsp_core::Theme) {
+        self.terminal.send(Input::Theme(theme));
+    }
+
     pub fn new(
-        shell: Shell,
+        source: Source,
         sidebar_width: f32,
         settings: &gsp_core::Settings,
         theme: gsp_core::Theme,
@@ -176,8 +179,8 @@ impl Pane {
         .detach();
         let family = settings.font.clone().into();
         let metrics = Metrics::new(&family, settings.font_size.into(), cx);
-        let live = shell.live;
-        let running_agent = shell.session.agent.as_ref().map(|a| a.kind);
+        let live = source.live;
+        let running_agent = source.session.agent.as_ref().map(|a| a.kind);
         // Attach before the first layout. The measured terminal surface takes over below.
         let viewport = window.viewport_size();
         let grid = cells(
@@ -187,41 +190,32 @@ impl Pane {
             ),
             metrics,
         );
-        let (tx, latest, responses) = shell.start(grid, metrics);
-        let _ = tx.send(Input::Theme(theme));
+        let (terminal, events) = attach(source, grid, metrics, theme);
         cx.spawn(async move |pane, cx| {
             let mut blink = Instant::now();
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
                     .await;
-                let frame = latest.lock().unwrap().take();
-                let mut events = responses.try_iter().peekable();
-                if frame.is_none()
-                    && events.peek().is_none()
-                    && blink.elapsed() < Duration::from_millis(550)
-                {
+                let events = events.take();
+                if events.is_empty() && blink.elapsed() < Duration::from_millis(550) {
                     continue;
                 }
                 if pane
                     .update(cx, |pane, cx| {
+                        pane.blink_on = !pane.blink_on;
                         for event in events {
                             match event {
-                                Response::Copy(text) => effects::copy(text, cx),
-                                Response::Open(url) => effects::open_url(&url, cx),
-                                Response::Submitted => cx.emit(Submitted),
-                                Response::Matches(result) => pane.reading.matches = result,
+                                Event::Copied(text) => effects::copy(text, cx),
+                                Event::Link(url) => effects::open_url(&url, cx),
+                                Event::Submitted => cx.emit(Submitted),
+                                Event::Matches(result) => pane.reading.matches = result,
+                                Event::Failed(error) => pane.error = Some(error),
+                                Event::Frame(frame) => {
+                                    pane.frame = frame;
+                                    pane.blink_on = true;
+                                }
                             }
-                        }
-                        match frame {
-                            Some(Ok(frame)) => {
-                                pane.frame = frame;
-                                pane.blink_on = true;
-                            }
-                            Some(Err(error)) => {
-                                pane.error = Some(error.to_string());
-                            }
-                            None => pane.blink_on = !pane.blink_on,
                         }
                         blink = Instant::now();
                         cx.notify();
@@ -241,7 +235,7 @@ impl Pane {
             images: Default::default(),
             reading: Reading::default(),
             focus,
-            tx,
+            terminal,
             grid: std::rc::Rc::new(std::cell::RefCell::new(TerminalGrid::new(grid, metrics))),
             frame: Arc::new(Frame {
                 background: theme.palette().pane,
@@ -257,7 +251,7 @@ impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let grid = self.grid.clone();
         let metrics = self.metrics;
-        let tx = self.tx.clone();
+        let terminal = self.terminal.clone();
         let ui = component::Theme::global(cx);
         let (ink, muted, surface) = (ui.foreground, ui.muted_foreground, ui.popover);
         div()
@@ -319,10 +313,12 @@ impl Render for Pane {
                     .child(
                         canvas(
                             move |bounds, window, _| {
-                                if grid
-                                    .borrow_mut()
-                                    .fit(bounds.size, metrics, Instant::now(), &tx)
-                                {
+                                if grid.borrow_mut().fit(
+                                    bounds.size,
+                                    metrics,
+                                    Instant::now(),
+                                    &terminal,
+                                ) {
                                     window.request_animation_frame();
                                 }
                             },
@@ -360,7 +356,7 @@ impl Render for Pane {
                 History {
                     bar: self.frame.scrollbar,
                     rows: self.frame.rows.len(),
-                    tx: self.tx.clone(),
+                    terminal: self.terminal.clone(),
                 },
                 cx,
             ))

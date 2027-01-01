@@ -177,35 +177,6 @@ pub(crate) fn paste(item: &ClipboardItem, state: State) -> Pasted {
     }
 }
 
-/// Counts unsent characters without retaining them. Empty returns and selection
-/// keys should not move a session in the activity list.
-#[derive(Default)]
-pub(crate) struct Draft(usize);
-
-impl Draft {
-    pub fn text(&mut self, text: &str) {
-        self.0 += text.trim().chars().count();
-    }
-
-    pub fn image(&mut self) {
-        self.0 += 1;
-    }
-
-    /// True if the key submits a line.
-    pub fn key(&mut self, key: &KeyPress) -> bool {
-        match key.key.as_str() {
-            "enter" if !key.shift && !key.control && !key.alt => {
-                return std::mem::take(&mut self.0) > 0;
-            }
-            "escape" => self.0 = 0,
-            "c" | "u" if key.control => self.0 = 0,
-            "backspace" | "delete" => self.0 = self.0.saturating_sub(1),
-            _ => (),
-        }
-        false
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,28 +340,5 @@ mod tests {
         assert!(!US.types(&b));
         assert!(!Platform::Mac("com.apple.keylayout.ABC").types(&b));
         assert!(!GERMAN.types(&alt("left", None)));
-    }
-
-    #[test]
-    fn only_a_line_with_text_counts_as_submitted() {
-        let key = |name: &str, mods: &str| match sent(name, mods) {
-            Act::Send(key) => key,
-            _ => unreachable!(),
-        };
-        let mut draft = Draft::default();
-        assert!(!draft.key(&key("enter", "")));
-        draft.text("  \n");
-        assert!(!draft.key(&key("enter", "")));
-        draft.text("ls");
-        assert!(!draft.key(&key("enter", "s")));
-        assert!(draft.key(&key("enter", "")));
-        assert!(!draft.key(&key("enter", "")), "already sent");
-        for (name, mods) in [("escape", ""), ("c", "c"), ("u", "c"), ("backspace", "")] {
-            draft.text("x");
-            draft.key(&key(name, mods));
-            assert!(!draft.key(&key("enter", "")), "{name}");
-        }
-        draft.image();
-        assert!(draft.key(&key("enter", "")));
     }
 }

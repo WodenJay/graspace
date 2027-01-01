@@ -1,10 +1,10 @@
-use crate::{keys::command, pane::Pane, shell::Input};
+use crate::{attachment::Input, keys::command, pane::Pane};
 use gpui_kit::{
     App, Context, Div, InteractiveElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Styled, div, point, px,
 };
-use gsp_terminal::{MouseAction as Action, MouseButton as Button, MouseMods, Screen, ScrollTarget};
-use std::{cell::Cell, rc::Rc, sync::mpsc::Sender};
+use gsp_terminal::{MouseAction as Action, MouseButton as Button, MouseMods};
+use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Metrics {
@@ -27,51 +27,6 @@ impl Metrics {
     }
 }
 
-pub enum Request {
-    SelectAll,
-    Find(String, bool),
-    Link(u16, u16),
-    Press(u16, u16, usize),
-    Drag(u16, u16),
-    Scroll(isize),
-    ScrollTo(ScrollTarget),
-    Mouse(Action, Option<Button>, MouseMods, f32, f32),
-}
-pub enum Response {
-    Copy(String),
-    Open(String),
-    /// A line with text went to the program.
-    Submitted,
-    Matches(Option<(usize, usize)>),
-}
-impl Request {
-    pub fn handle(
-        self,
-        screen: &mut Screen,
-        tx: &Sender<Response>,
-    ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
-        match self {
-            Self::SelectAll => screen.select_all()?,
-            Self::Find(query, reverse) => {
-                let _ = tx.send(Response::Matches(screen.find(&query, reverse)?));
-            }
-            Self::Link(x, y) => {
-                if let Some(url) = screen.link(x, y)? {
-                    let _ = tx.send(Response::Open(url));
-                }
-            }
-            Self::Press(x, y, n) => screen.press(x, y, n)?,
-            Self::Drag(x, y) => screen.drag(x, y)?,
-            Self::Scroll(n) => return screen.wheel(n),
-            Self::ScrollTo(row) => screen.scroll_to(row)?,
-            Self::Mouse(action, button, mods, x, y) => {
-                return screen.mouse(action, button, mods, x, y);
-            }
-        }
-        Ok(None)
-    }
-}
-
 #[derive(Default)]
 pub struct Reading {
     pub origin: Rc<Cell<Point<Pixels>>>,
@@ -83,16 +38,12 @@ pub struct Reading {
     drag: Option<(u16, u16)>,
 }
 impl Pane {
-    fn request(&self, request: Request) {
-        let _ = self.tx.send(Input::Read(request));
-    }
-
     pub fn select_all(&self) {
-        self.request(Request::SelectAll);
+        self.terminal.send(Input::SelectAll);
     }
 
     pub fn copy_or_interrupt(&self) {
-        let _ = self.tx.send(Input::CopyOrInterrupt);
+        self.terminal.send(Input::CopyOrInterrupt);
     }
 
     pub fn find_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
@@ -112,7 +63,7 @@ impl Pane {
     /// Shows the next match, or the previous one. Without a query, clears them.
     pub fn find(&mut self, back: bool, cx: &mut Context<Self>) {
         let query = self.reading.query.clone().unwrap_or_default();
-        self.request(Request::Find(query, back));
+        self.terminal.send(Input::Find { query, back });
         cx.notify();
     }
 
@@ -139,7 +90,7 @@ impl Pane {
         mods.set(MouseMods::CTRL, m.control);
         mods.set(MouseMods::ALT, m.alt);
         mods.set(MouseMods::SUPER, m.platform);
-        self.request(Request::Mouse(action, button, mods, x, y));
+        self.terminal.send(Input::Mouse(action, button, mods, x, y));
     }
     fn release(&mut self, event: &MouseUpEvent) {
         self.reading.drag = None;
@@ -165,13 +116,13 @@ impl Pane {
                 let link = command(e.modifiers) && e.button == MouseButton::Left;
                 pane.reading.local = link || e.modifiers.shift || !pane.frame.mouse_tracking;
                 if link {
-                    pane.request(Request::Link(x, y));
+                    pane.terminal.send(Input::Link(x, y));
                 } else if !pane.reading.local {
                     pane.reading.captured = Some(e.button);
                     pane.report(Action::Press, button(e.button), e.position, e.modifiers);
                 } else if e.button == MouseButton::Left {
                     pane.reading.drag = Some((x, y));
-                    pane.request(Request::Press(x, y, e.click_count));
+                    pane.terminal.send(Input::Press(x, y, e.click_count));
                 }
             }))
             .on_mouse_move(cx.listener(|pane, e: &MouseMoveEvent, _, _| {
@@ -180,7 +131,7 @@ impl Pane {
                 {
                     let cell = pane.cell_at(e.position);
                     if cell != last {
-                        pane.request(Request::Drag(cell.0, cell.1));
+                        pane.terminal.send(Input::Drag(cell.0, cell.1));
                         pane.reading.drag = Some(cell);
                     }
                 } else if pane.frame.mouse_tracking && !pane.reading.local && !e.modifiers.shift {
@@ -214,7 +165,7 @@ impl Pane {
                         }
                     }
                 } else if dy != 0 {
-                    pane.request(Request::Scroll(-dy));
+                    pane.terminal.send(Input::Scroll(-dy));
                 }
             }));
         for b in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
@@ -231,45 +182,6 @@ impl Pane {
         }
         div
     }
-}
-
-#[test]
-fn alternate_scroll_sends_arrow_keys() {
-    let mut screen = Screen::new(20, 2).unwrap();
-    let (tx, _rx) = std::sync::mpsc::channel();
-    let scroll = |screen: &mut Screen, lines| Request::Scroll(lines).handle(screen, &tx).unwrap();
-    assert_eq!(scroll(&mut screen, -1), None);
-    screen.write(b"a\r\nb\r\nc");
-    assert_eq!(screen.frame().unwrap().unwrap().scrollbar.max, 1);
-    screen.write(b"\x1b[?1049h");
-    assert_eq!(screen.frame().unwrap().unwrap().scrollbar.max, 0);
-    assert_eq!(
-        Request::ScrollTo(ScrollTarget::Row(0))
-            .handle(&mut screen, &tx)
-            .unwrap(),
-        None
-    );
-    assert_eq!(scroll(&mut screen, -2), Some(b"\x1b[A\x1b[A".to_vec()));
-    screen.write(b"\x1b[?1h");
-    assert_eq!(scroll(&mut screen, 1), Some(b"\x1bOB".to_vec()));
-    screen.write(b"\x1b[?1007l");
-    assert_eq!(scroll(&mut screen, 1), None);
-    screen.write(b"\x1b[?1007h\x1b[?1000h");
-    assert_eq!(scroll(&mut screen, 1), None);
-    screen.write(b"\x1b[?1000l");
-    assert_eq!(scroll(&mut screen, -1), Some(b"\x1bOA".to_vec()));
-}
-
-#[test]
-fn select_all_includes_scrollback_without_sending_input() {
-    let mut screen = Screen::new(20, 2).unwrap();
-    screen.write(b"first\r\nsecond\r\nthird");
-    let (tx, _) = std::sync::mpsc::channel();
-    assert_eq!(Request::SelectAll.handle(&mut screen, &tx).unwrap(), None);
-    assert_eq!(
-        screen.copy().unwrap().as_deref(),
-        Some("first\nsecond\nthird")
-    );
 }
 
 fn button(button: MouseButton) -> Option<Button> {
