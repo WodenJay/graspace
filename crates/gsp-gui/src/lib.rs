@@ -3,6 +3,7 @@ mod fonts;
 mod images;
 mod input;
 mod pane;
+mod pane_input;
 mod reading;
 mod render;
 mod shell;
