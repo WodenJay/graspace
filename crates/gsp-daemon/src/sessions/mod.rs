@@ -165,11 +165,10 @@ impl<B: Terminals> Sessions<B> {
     ) -> io::Result<Session> {
         use crate::records::directory_key;
         use gsp_core::Failure::ConversationNotFound;
-        if workspace_id == gsp_core::PLAYGROUND
-            || self
-                .records
-                .removed_conversations()
-                .contains(&(kind, id.clone()))
+        if self
+            .records
+            .removed_conversations()
+            .contains(&(kind, id.clone()))
         {
             return Err(ConversationNotFound.into());
         }
@@ -189,7 +188,13 @@ impl<B: Terminals> Sessions<B> {
             })
             .cloned()
         {
-            self.records.change(|r| r.unarchive(row.id))?;
+            // The Playground can have sessions left over from a previous directory.
+            if workspace_id == gsp_core::PLAYGROUND
+                && directory_key(&row.workspace)? != directory_key(&directory)?
+            {
+                return Err(ConversationNotFound.into());
+            }
+            self.organize(Organize::Reveal(row.id))?;
             return Ok(row);
         }
 

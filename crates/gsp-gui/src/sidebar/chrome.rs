@@ -20,8 +20,8 @@ impl Desktop {
     pub(super) fn title_bar(
         &self,
         width: f32,
-        window: &Window,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = self.colors();
         let settings = self.sidebar.settings().is_some();
@@ -98,26 +98,60 @@ impl Desktop {
             .min_w_0()
             .h_full()
             .items_center()
-            .gap(px(space::ICON_GAP))
+            .gap(px(space::SM))
             .px(px(space::XL))
             .overflow_hidden()
             .when(settings, |header| {
                 header.child(div().font_weight(FontWeight::MEDIUM).child("Settings"))
             })
             .when_some(row, |header, row| {
+                let id = row.session.workspace_id;
+                let workspace = self.sidebar.workspace(id);
+                let path = super::workspace_label(&row.session.workspace);
+                let symbol = super::view::workspace_icon(id);
+                let focus = window.use_keyed_state("title-focus", cx, |_, cx| {
+                    cx.focus_handle().tab_index(0).tab_stop(true)
+                });
+                let crumb = div()
+                    .id("title-workspace")
+                    .keyboard(colors)
+                    .test_support()
+                    .track_focus(focus.read(cx))
+                    .role(Role::Button)
+                    .aria_label(format!("Open Overview for {}", workspace.name))
+                    .flex()
+                    .min_w_0()
+                    .h(px(28.))
+                    .items_center()
+                    .px(px(space::SM))
+                    .gap(px(space::COMPACT))
+                    .rounded(px(radius::CONTROL))
+                    .text_color(rgb(colors.secondary))
+                    .hover(move |el| el.bg(rgba(colors.hover)).text_color(rgb(colors.ink)))
+                    .child(icon(symbol, colors.muted))
+                    .child(div().min_w_0().truncate().child(workspace.name.clone()))
+                    .tooltip(move |w, cx| {
+                        component::tooltip::Tooltip::new(path.clone()).build(w, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.organize(gsp_core::Organize::SelectWorkspace(id), cx)
+                    }));
                 header
+                    .pl(px(space::LG))
+                    .child(
+                        client_area(div())
+                            .flex()
+                            .flex_none()
+                            .max_w(relative(0.45))
+                            .child(crumb),
+                    )
+                    .child(div().flex_none().text_color(rgb(colors.muted)).child("/"))
                     .child(
                         div()
+                            .min_w_0()
                             .font_weight(FontWeight::MEDIUM)
                             .truncate()
                             .child(row.title().into_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(colors.muted))
-                            .text_size(px(type_size::DETAIL))
-                            .truncate()
-                            .child(super::workspace_label(&row.session.workspace)),
                     )
             });
         div()

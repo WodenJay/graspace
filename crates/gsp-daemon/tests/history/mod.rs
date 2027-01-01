@@ -258,7 +258,42 @@ fn claude_usage() -> io::Result<()> {
 mod codex;
 mod opencode;
 
+fn playground() -> io::Result<()> {
+    use gsp_core::{Organize::SetPlaygroundDirectory, PLAYGROUND};
+
+    let home = Home::new()?;
+    let dir = home.path().join("Experiments");
+    fs::create_dir(&dir)?;
+    super::saved_in(home.path(), &dir, "trial", "Try it")?;
+    super::stub_pi(home.path())?;
+    let _daemon = start(home.path(), &env::current_exe()?)?;
+    let client = connect(home.path())?;
+    folders(&client, 1)?;
+    assert!(client.conversations(PLAYGROUND)?.unwrap().is_empty());
+    client.organize(SetPlaygroundDirectory(dir.clone()))?;
+    let rows = client.conversations(PLAYGROUND)?.unwrap();
+    assert_eq!(rows[0].id, "trial");
+    let session = client
+        .open_conversation(PLAYGROUND, rows[0].kind, &rows[0].id)
+        .expect("open past Playground conversation");
+    assert_eq!(session.workspace_id, PLAYGROUND);
+    assert_eq!(session.workspace, dir);
+    client.organize(gsp_core::Organize::ToggleWorkspace(PLAYGROUND))?;
+    let reopened = client.open_conversation(PLAYGROUND, rows[0].kind, &rows[0].id)?;
+    assert_eq!(reopened.id, session.id);
+    assert!(!client.sidebar()?.workspace(PLAYGROUND).folded);
+    client.organize(SetPlaygroundDirectory(home.path().to_owned()))?;
+    assert!(client.conversations(PLAYGROUND)?.unwrap().is_empty());
+    assert!(
+        client
+            .open_conversation(PLAYGROUND, rows[0].kind, &rows[0].id)
+            .is_err()
+    );
+    client.quit_all()
+}
+
 pub fn check() -> io::Result<()> {
+    playground()?;
     opencode::check()?;
     codex::check()?;
     claude_usage()?;

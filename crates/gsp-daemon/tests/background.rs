@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 
-use gsp_core::{Group, Organize::*};
+use gsp_core::{Organize::*, PLAYGROUND};
 use gsp_daemon::Client;
 use std::{
     env, io,
@@ -146,6 +146,7 @@ fn main() -> io::Result<()> {
         ("playground_resume", Box::new(playground_resume) as Scenario),
         ("updates", Box::new(updates::run)),
         ("workspaces", Box::new(workspaces)),
+        ("arrangement", Box::new(arrangement)),
         ("old_store", Box::new(old_store)),
         ("damaged_data", Box::new(damaged_data)),
         ("inactive", Box::new(upgrade::inactive)),
@@ -261,20 +262,11 @@ fn lifecycle() -> io::Result<()> {
     client.organize(Pin(second.id, true))?;
     let pinned = client.sidebar()?;
     assert_eq!(pinned.rows.len(), 2);
-    assert_eq!(pinned.rows[0].session, second);
-    assert_eq!(pinned.rows[0].group(), Group::Pinned);
-    assert_eq!(
-        pinned.rows[1].group(),
-        Group::Workspace(session.workspace_id)
-    );
+    assert_eq!(pinned.rows[0].session, session);
+    assert_eq!(pinned.rows[1].session, second);
+    assert!(pinned.rows[1].label.pinned);
     client.organize(Pin(second.id, false))?;
-    let grouped = client.sidebar()?;
-    assert_eq!(grouped.rows[0].session, session);
-    assert_eq!(
-        grouped.rows[1].group(),
-        Group::Workspace(second.workspace_id)
-    );
-    assert_eq!(pinned.rows[0].session.workspace_id, second.workspace_id);
+    assert!(!client.sidebar()?.rows[1].label.pinned);
     assert!(client.reopen(session.id).is_err());
     std::fs::write(home.path().join("exit"), [])?;
     assert!(!client.sidebar()?.rows[0].live);
@@ -327,6 +319,71 @@ fn lifecycle() -> io::Result<()> {
     Ok(())
 }
 
+fn arrangement() -> io::Result<()> {
+    let home = Home::new()?;
+    let program = env::current_exe()?;
+    let mut daemon = start(home.path(), &program)?;
+    let client = connect(home.path())?;
+    let a = client.add_workspace(home.path())?.id;
+    let add = |client: &gsp_daemon::Client, name: &str| -> io::Result<u64> {
+        let path = home.path().join(name);
+        std::fs::create_dir(&path)?;
+        Ok(client.add_workspace(&path)?.id)
+    };
+    let shell = client.create(a)?;
+    let b = add(&client, "Experiments")?;
+    let pinned = client.create(b)?;
+    let hidden = client.create(b)?;
+    client.organize(Pin(pinned.id, true))?;
+    client.organize(Select(shell.id))?;
+    client.organize(MoveWorkspace(PLAYGROUND, None))?;
+    client.organize(MoveWorkspace(b, Some(a)))?;
+    for id in [PLAYGROUND, b] {
+        client.organize(ToggleWorkspace(id))?;
+    }
+    let ids = |s: &gsp_core::Sidebar| s.workspaces.iter().map(|w| w.id).collect::<Vec<_>>();
+    let before = client.sidebar()?;
+    assert_eq!(ids(&before), [b, a, PLAYGROUND]);
+    assert_eq!(
+        before.rows.iter().map(|r| r.session.id).collect::<Vec<_>>(),
+        [pinned.id, hidden.id, shell.id]
+    );
+    daemon.0.kill()?;
+    daemon.0.wait()?;
+    let _restart = start(home.path(), &program)?;
+    let client = connect(home.path())?;
+    let after = client.sidebar()?;
+    assert_eq!(after.workspaces, before.workspaces);
+    assert_eq!(after.selected, Some(shell.id));
+    assert!(after.workspace(b).folded && after.workspace(PLAYGROUND).folded);
+    assert!(!after.workspace(a).folded);
+    assert!(after.rows[0].label.pinned);
+    let page = after.page(false, "", gsp_core::Sort::Updated, None);
+    assert_eq!(page[0].session.workspace_id, b);
+    assert_eq!(page[2].session.workspace_id, a);
+    assert!(client.archive_workspace(a, true)?);
+    for change in [
+        MoveWorkspace(a, None),
+        MoveWorkspace(b, Some(a)),
+        MoveWorkspace(b, Some(99)),
+        MoveWorkspace(99, None),
+        MoveWorkspace(b, Some(b)),
+    ] {
+        client.organize(change)?;
+    }
+    let c = add(&client, "Reports")?;
+    client.organize(Unarchive(shell.id))?;
+    assert_eq!(ids(&client.sidebar()?), [b, a, PLAYGROUND, c]);
+    client.organize(Reveal(pinned.id))?;
+    assert!(client.sidebar()?.workspace(b).folded);
+    client.organize(Reveal(hidden.id))?;
+    assert!(!client.sidebar()?.workspace(b).folded);
+    client.organize(ToggleWorkspace(b))?;
+    client.create(b)?;
+    assert!(!client.sidebar()?.workspace(b).folded);
+    client.quit_all()
+}
+
 fn workspaces() -> io::Result<()> {
     let home = Home::new()?;
     let dir = home.path().join("Design");
@@ -338,13 +395,14 @@ fn workspaces() -> io::Result<()> {
     let mut daemon = Daemon(command.spawn()?);
     let client = connect(home.path())?;
     let first = client.sidebar()?;
-    assert!(first.playground_folded);
-    client.organize(TogglePlayground)?;
+    assert!(!first.workspace(PLAYGROUND).folded);
+    client.organize(ToggleWorkspace(PLAYGROUND))?;
     client.quit_all()?;
     daemon.0.wait()?;
     let _restarted = Daemon(command.spawn()?);
     let client = connect(home.path())?;
-    assert!(!client.sidebar()?.playground_folded);
+    assert!(client.sidebar()?.workspace(PLAYGROUND).folded);
+    client.organize(ToggleWorkspace(PLAYGROUND))?;
     assert_eq!(first.workspaces.len(), 1);
     let playground = &first.workspaces[0];
     assert_eq!(playground.name, "Playground");
@@ -397,10 +455,10 @@ fn workspaces() -> io::Result<()> {
     assert_eq!(client.sidebar()?.selected_workspace, Some(playground.id));
     assert_eq!(client.create(playground.id)?.workspace, custom);
     assert!(client.sessions()?.contains(&shell));
-    client.organize(TogglePlayground)?;
+    client.organize(ToggleWorkspace(PLAYGROUND))?;
     assert!(client.archive(shell.id, true)?);
     client.organize(Unarchive(shell.id))?;
-    assert!(client.sidebar()?.playground_folded);
+    assert!(client.sidebar()?.workspace(PLAYGROUND).folded);
     client.quit_all()
 }
 
@@ -425,7 +483,6 @@ fn link_directory(dir: &Path, link: &Path) -> io::Result<()> {
 
 fn playground_resume() -> io::Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use gsp_core::PLAYGROUND;
     let root = Home::new()?;
     let home = root.path();
     let program = stub_pi(home)?;
@@ -440,7 +497,7 @@ fn playground_resume() -> io::Result<()> {
     let mut daemon = Daemon(command.spawn()?);
     let client = connect(home)?;
     let session = client.create_agent(PLAYGROUND, gsp_agents::DEFAULT.kind())?;
-    assert!(!client.sidebar()?.playground_folded);
+    assert!(!client.sidebar()?.workspace(PLAYGROUND).folded);
     let original = &session.workspace;
     assert_eq!(original, &alias.join("graspace-playground"));
     // Resolve the entire path, including short ancestors like RUNNER~1 on CI.
@@ -459,14 +516,14 @@ fn playground_resume() -> io::Result<()> {
     wait_for(&client, |rows| rows[0].title() == "Try it")?;
     assert_eq!(client.sidebar()?.rows[0].session.workspace, *original);
     client.organize(SetPlaygroundDirectory(home.to_owned()))?;
-    client.organize(TogglePlayground)?;
+    client.organize(ToggleWorkspace(PLAYGROUND))?;
     client.quit_all()?;
     daemon.0.wait()?;
     std::fs::remove_dir(original)?;
     let _daemon = Daemon(command.spawn()?);
     let client = connect(home)?;
     let sidebar = client.sidebar()?;
-    assert!(sidebar.playground_folded);
+    assert!(sidebar.workspace(PLAYGROUND).folded);
     assert_eq!(sidebar.workspace(PLAYGROUND).directory, home);
     assert!(!original.exists());
     let resumed = client.reopen(session.id)?;
@@ -830,9 +887,9 @@ fn archive_workspace() -> io::Result<()> {
     let sidebar = client.sidebar()?;
     assert_eq!(sidebar.selected, None);
     assert_eq!(sidebar.selected_workspace, Some(gsp_core::PLAYGROUND));
-    assert_eq!(sidebar.workspaces.len(), 1);
+    assert_eq!(sidebar.active_workspaces().count(), 1);
     assert_eq!(sidebar.archived[0].session.id, busy.id);
-    assert_eq!(sidebar.workspace(ws.id), &ws);
+    assert!(sidebar.workspace(ws.id).archived);
     client.organize(Unarchive(busy.id))?;
     assert_eq!(client.sidebar()?.workspaces[1], ws);
     client.organize(Select(busy.id))?;
@@ -864,7 +921,7 @@ fn archive() -> io::Result<()> {
     let archived = client.sidebar()?.archived;
     assert_eq!(archived.len(), 1);
     assert_eq!(archived[0].title(), "Saved notes");
-    assert_eq!(archived[0].group(), Group::Workspace(busy.workspace_id));
+    assert!(!archived[0].label.pinned);
     assert!(!archived[0].live);
     client.organize(Unarchive(busy.id))?;
     assert_eq!(client.sidebar()?.rows, archived);
@@ -1098,6 +1155,11 @@ fn conversations() -> io::Result<()> {
         Some("Allow access?")
     );
     assert_eq!(alert.status, Status::Blocked);
+    client.organize(Pin(session.id, true))?;
+    let pinned = client.sidebar()?;
+    assert_eq!(pinned.rows[0].session.id, session.id);
+    assert_eq!(pinned.rows[1].status, Status::Blocked);
+    client.organize(Pin(session.id, false))?;
     assert_eq!(client.request_quit()?, 1);
     client.activate(gsp_core::Activation::Session(alert.session))?;
     assert_eq!(
