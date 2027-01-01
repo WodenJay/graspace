@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.3.0
+
+Updating clears workspaces, sessions and saved terminal output. Agent conversations stay on disk.
+
+### Added
+
+- Claude Code, Codex and OpenCode support, including history, resume and usage.
+- Choose a default agent or terminal.
+- Page and terminal scrollbars.
+
+### Changed
+
+- Sidebar prioritizes sessions that need you and dims ended sessions.
+- Playground comes first, folded by default.
+
+### Fixed
+
+- Exiting an unused agent returns to a shell instead of offering Resume.
+- Smoother terminal switching and resizing.
+- Paste into Find works in ended sessions.
+
 ## v0.2.1
 
 ### Added
