@@ -150,6 +150,8 @@ fn main() -> io::Result<()> {
             "endings",
             Box::new(move || endings::check(Path::new(&file))),
         ));
+    } else {
+        eprintln!("GSP_TEST_HERDR is not set: skipping real and endings");
     }
     scenarios.extend([
         ("playground_resume", Box::new(playground_resume) as Scenario),

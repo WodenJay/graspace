@@ -17,6 +17,17 @@ $backgroundTest = $arguments[0] -eq 'test' -and $arguments[1] -eq '--test' -and
 if ($backgroundTest -and $arguments.Count -gt 4 -and $arguments[4] -notlike '-*') {
     $arguments = $arguments[0..3] + '--scenario' + $arguments[4..($arguments.Count - 1)]
 }
+if ($arguments[0] -in 'test', 't' -and $arguments -notcontains '--lib' -and !$env:GSP_TEST_HERDR) {
+    # Without the real core, the background suite leaves out its real and endings scenarios.
+    $version = (Get-Content "$repo/crates/gsp-herdr-client/version.txt" -Raw).Trim()
+    $cores = "$repo/target/debug/herdr/herdr-core.exe", "$main/target/debug/herdr/herdr-core.exe"
+    $core = $cores | Where-Object { (Test-Path $_) -and (& $_ --version) -eq "hc $version" } | Select-Object -First 1
+    if (!$core) {
+        & "$PSScriptRoot/bundle-herdr.ps1"
+        $core = $cores[0]
+    }
+    $env:GSP_TEST_HERDR = $core
+}
 if ($backgroundTest -and !$isolated -and $repo -ne $main) {
     . "$PSScriptRoot/test-directory.ps1"
     Invoke-WithTestDirectory {
