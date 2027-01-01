@@ -42,6 +42,18 @@ impl Desktop {
     }
 
     fn close_tab(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let tab = &self.editor.tabs[i];
+        if tab.edits.saving {
+            return;
+        }
+        if tab.edits.dirty {
+            self.ask_save(i, None, true, w, cx);
+            return;
+        }
+        self.remove_tab(i, w, cx);
+    }
+
+    pub(super) fn remove_tab(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         let browser = &mut self.editor;
         browser.tabs.remove(i);
         if i < browser.current || browser.current == browser.tabs.len() {
@@ -160,6 +172,16 @@ impl Desktop {
                             .min_w_0()
                             .truncate()
                             .when(tab.preview, |el| el.italic())
+                            .id(SharedString::from(format!(
+                                "{}-{name}",
+                                if tab.edits.missing {
+                                    "missing"
+                                } else {
+                                    "filename"
+                                }
+                            )))
+                            .test_support()
+                            .when(tab.edits.missing, |el| el.line_through())
                             .child(name.clone()),
                     )
                     .on_mouse_down(
@@ -186,15 +208,32 @@ impl Desktop {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(!active, |el| {
+                            .when(!active && !tab.edits.dirty, |el| {
                                 el.opacity(0.).group_hover("file-tab", |s| s.opacity(1.))
                             })
-                            .child(
-                                svg()
-                                    .path("icons/x.svg")
-                                    .size(px(type_size::LABEL))
-                                    .text_color(rgb(colors.ink)),
-                            ),
+                            .when(tab.edits.dirty, |el| {
+                                let (status, color) = if tab.edits.changed {
+                                    ("conflict", colors.syntax()[2])
+                                } else {
+                                    ("dirty", colors.ink)
+                                };
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!("{status}-{name}")))
+                                        .test_support()
+                                        .size(px(space::SM))
+                                        .rounded_full()
+                                        .bg(rgb(color)),
+                                )
+                            })
+                            .when(!tab.edits.dirty, |el| {
+                                el.child(
+                                    svg()
+                                        .path("icons/x.svg")
+                                        .size(px(type_size::LABEL))
+                                        .text_color(rgb(colors.ink)),
+                                )
+                            }),
                     )
                     .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                         this.select_tab(i, e.click_count() >= 2, w, cx)

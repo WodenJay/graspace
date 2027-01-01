@@ -1,4 +1,5 @@
 mod page;
+mod save;
 mod tabs;
 mod tree;
 use super::Desktop;
@@ -38,6 +39,17 @@ struct Tab {
     key: Key,
     preview: bool,
     content: Option<Preview>,
+    edits: Edits,
+}
+
+#[derive(Default)]
+struct Edits {
+    original: Option<Arc<gsp_core::Document>>,
+    baseline: SharedString,
+    dirty: bool,
+    changed: bool,
+    missing: bool,
+    saving: bool,
 }
 
 pub(super) struct Browser {
@@ -107,14 +119,13 @@ impl Browser {
 
 struct Snapshot {
     rows: Vec<Row>,
-    content: Option<io::Result<FileContent>>,
+    contents: Vec<io::Result<FileContent>>,
 }
 
 struct Request {
     roots: Vec<(u64, String)>,
     expanded: HashSet<Key>,
     open: Vec<Key>,
-    current: usize,
 }
 
 impl Request {
@@ -157,11 +168,13 @@ impl Request {
             }
             rows.push(row);
         }
-        let content = self
+        // Hidden tabs also show deletion and conflict markers.
+        let contents = self
             .open
-            .get(self.current)
-            .map(|(id, path)| files.open(*id, path));
-        Ok(Snapshot { rows, content })
+            .iter()
+            .map(|(id, path)| files.open(*id, path))
+            .collect();
+        Ok(Snapshot { rows, contents })
     }
 }
 
@@ -232,7 +245,6 @@ impl Desktop {
             roots: browser.roots.clone(),
             expanded: browser.expanded.clone(),
             open: browser.tabs.iter().map(|t| t.key.clone()).collect(),
-            current: browser.current,
         };
         // Replacing this task cancels publication of any older response.
         self.editor.reader = Some(cx.spawn_in(w, async move |this, cx| {
@@ -258,13 +270,13 @@ impl Desktop {
                 connection = next;
                 req = req_back;
                 match result {
-                    Ok(Some(Snapshot { rows, content })) => {
+                    Ok(Some(Snapshot { rows, contents })) => {
                         if this
                             .update_in(cx, |this, w, cx| {
                                 let browser = &mut this.editor;
                                 browser.set_rows(rows);
-                                if let Some(content) = content {
-                                    browser.tabs[browser.current].display(content, w, cx);
+                                for (tab, content) in browser.tabs.iter_mut().zip(contents) {
+                                    tab.display(content, w, cx);
                                 }
                                 cx.notify();
                             })

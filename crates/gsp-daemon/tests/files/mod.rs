@@ -1,5 +1,5 @@
 use super::*;
-use gsp_core::FileContent;
+use gsp_core::{FileContent, Save};
 use std::fs;
 
 fn wait(files: &mut gsp_daemon::Files) -> io::Result<()> {
@@ -33,9 +33,8 @@ pub fn check() -> io::Result<()> {
         ["Z", ".gitignore", "Alias", "cache", "文"]
     );
     assert!(rows[0].folder && rows[3].ignored && !rows[4].ignored);
-    assert_eq!(
-        files.open(id, Path::new("Alias"))?,
-        FileContent::Text("你好".into())
+    assert!(
+        matches!(files.open(id, Path::new("Alias"))?, FileContent::Text(d) if d.text == "你好")
     );
     assert_eq!(files.open(id, Path::new("cache"))?, FileContent::Binary);
     assert!(files.list(id, Path::new("..")).is_err());
@@ -65,10 +64,77 @@ pub fn check() -> io::Result<()> {
     );
     fs::write(root.join("Z/icon"), "revised")?;
     wait(&mut files)?;
-    assert_eq!(
-        files.open(id, Path::new("Z/icon"))?,
-        FileContent::Text("revised".into())
+    assert!(
+        matches!(files.open(id, Path::new("Z/icon"))?, FileContent::Text(d) if d.text == "revised")
     );
+    let path = Path::new("Z/icon");
+    let FileContent::Text(original) = files.open(id, path)? else {
+        panic!("expected text")
+    };
+    let saved = files.save(id, path, &original, "mine", original.revision)?;
+    assert!(matches!(saved, Save::Saved(_)));
+    assert_eq!(fs::read(root.join(path))?, b"mine");
+    fs::write(root.join(path), "agent")?;
+    assert!(matches!(
+        files.save(id, path, &original, "stale", original.revision)?,
+        Save::Changed(_)
+    ));
+    assert_eq!(fs::read(root.join(path))?, b"agent");
+    let Save::Changed(actual) = files.save(id, path, &original, "mine", original.revision)? else {
+        panic!("expected conflict")
+    };
+    assert!(matches!(
+        files.save(id, path, &original, "mine", actual)?,
+        Save::Saved(_)
+    ));
+    fs::remove_file(root.join(path))?;
+    assert_eq!(files.open(id, path)?, FileContent::Missing);
+    files.save(id, path, &original, "restored", original.revision)?;
+    assert_eq!(fs::read(root.join(path))?, b"restored");
+    assert!(
+        files
+            .save(id, Path::new("Alias"), &original, "bad", actual)
+            .is_err()
+    );
+    assert_eq!(fs::read(root.join("文"))?, fs::read(root.join("Alias"))?);
+    for (before, after) in [
+        (
+            &b"\xef\xbb\xbfA\r\nB\nC\r\n"[..],
+            &b"\xef\xbb\xbfA\r\nx\r\nB\nC\r\n"[..],
+        ),
+        (b"A\rB\rC\r", b"A\rx\rB\rC\r"),
+        (
+            b"\xff\xfeA\0\n\0B\0\n\0C\0\n\0",
+            b"\xff\xfeA\0\n\0x\0\n\0B\0\n\0C\0\n\0",
+        ),
+        (
+            b"\xfe\xff\0A\0\n\0B\0\n\0C\0\n",
+            b"\xfe\xff\0A\0\n\0x\0\n\0B\0\n\0C\0\n",
+        ),
+    ] {
+        fs::write(root.join(path), before)?;
+        let FileContent::Text(doc) = files.open(id, path)? else {
+            panic!("expected text")
+        };
+        assert_eq!(doc.normalized(), "A\nB\nC\n");
+        files.save(id, path, &doc, "A\nx\nB\nC\n", doc.revision)?;
+        assert_eq!(fs::read(root.join(path))?, after);
+    }
+    fs::write(root.join(path), b"\xc4\xe3\xba\xc3\r\n")?;
+    let FileContent::Text(doc) = files.open(id, path)? else {
+        panic!("expected GBK")
+    };
+    assert_eq!(doc.normalized(), "你好\n");
+    assert!(
+        files
+            .save(id, path, &doc, "\u{1f331}", doc.revision)
+            .is_err()
+    );
+    assert_eq!(fs::read(root.join(path))?, b"\xc4\xe3\xba\xc3\r\n");
+    files.save(id, path, &doc, "你好\nx\n", doc.revision)?;
+    assert_eq!(fs::read(root.join(path))?, b"\xc4\xe3\xba\xc3\r\nx\r\n");
+    fs::write(root.join(path), b"abc\xff")?;
+    assert!(matches!(files.open(id, path)?, FileContent::ReadOnly(_)));
     drop(files);
     client.quit_all()
 }

@@ -185,6 +185,7 @@ impl Desktop {
                 key: row.key.clone(),
                 preview: !keep,
                 content: None,
+                edits: Default::default(),
             };
             browser.current = if let Some(i) = browser.tabs.iter().position(|t| t.preview) {
                 browser.tabs[i] = tab;

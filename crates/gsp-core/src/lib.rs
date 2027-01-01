@@ -324,9 +324,40 @@ pub struct FileEntry {
     pub ignored: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Encoding {
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+    Gbk,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Document {
+    pub encoding: Encoding,
+    pub text: String,
+    pub revision: Revision,
+}
+
+impl Document {
+    pub fn normalized(&self) -> String {
+        self.text.replace("\r\n", "\n").replace('\r', "\n")
+    }
+}
+
+pub type Revision = [u8; 32];
+
+pub enum Save {
+    Saved(Document),
+    Changed(Revision),
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileContent {
-    Text(String),
+    Text(Document),
+    ReadOnly(String),
+    Missing,
     Image(Vec<u8>),
     Binary,
     TooLarge,

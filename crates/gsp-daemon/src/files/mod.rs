@@ -1,5 +1,8 @@
 //! Each window holds one connection. Closing it also releases all watches.
+mod save;
+mod text;
 use super::{Client, Stream, git::Git, receive, send};
+use gsp_core::Revision;
 use gsp_core::{Failure, FileContent, FileEntry, Reply, Request, Response, Workspace};
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -22,6 +25,7 @@ enum Query {
     Open(Location),
     Watch(Vec<Location>),
     Changed,
+    Save(Location, Revision, Vec<u8>),
 }
 
 pub struct Files(Stream);
@@ -88,6 +92,12 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>) -> io::Result<()>
             Query::Open(loc) => write(
                 &mut stream,
                 resolve(loc).and_then(open).map_err(Failure::from),
+            )?,
+            Query::Save(loc, expected, bytes) => write(
+                &mut stream,
+                resolve(loc)
+                    .and_then(|path| save::replace(path, expected, bytes))
+                    .map_err(Failure::from),
             )?,
             Query::Watch(paths) => {
                 let flag = dirty.clone();
@@ -164,8 +174,10 @@ fn ignored(dir: &Path, rows: &[FileEntry]) -> io::Result<HashSet<String>> {
 }
 
 fn open(path: PathBuf) -> io::Result<FileContent> {
-    const LIMIT: u64 = 10 * 1024 * 1024;
-    let meta = fs::metadata(&path)?;
+    let meta = match fs::metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(FileContent::Missing),
+        result => result?,
+    };
     if !meta.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -182,10 +194,7 @@ fn open(path: PathBuf) -> io::Result<FileContent> {
     if image::guess_format(&bytes).is_ok() {
         return Ok(FileContent::Image(bytes));
     }
-    if bytes.contains(&0) {
-        return Ok(FileContent::Binary);
-    }
-    Ok(String::from_utf8(bytes)
-        .map(FileContent::Text)
-        .unwrap_or(FileContent::Binary))
+    Ok(text::decode(bytes))
 }
+
+const LIMIT: u64 = 10 * 1024 * 1024;
