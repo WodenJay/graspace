@@ -235,6 +235,17 @@ pub fn check() -> io::Result<()> {
         "Staged",
         "renamed",
     )?;
+    assert!(
+        diff(
+            &client,
+            id,
+            Selection::Tree(dir.clone()),
+            "Unstaged",
+            "deleted"
+        )?
+        .current
+        .is_none()
+    );
     assert_eq!(renamed.lines, ["rename from old", "rename to renamed"]);
     let files = details(&client, id, Selection::Commit(merge.id.clone()))?.files;
     assert_eq!(files.len(), 1);
@@ -248,6 +259,17 @@ pub fn check() -> io::Result<()> {
         "merged.txt",
     )?;
     assert_eq!(merged_patch.lines[1], "+merged");
+    assert_eq!(merged_patch.current.unwrap().path, dir);
+    let ahead_commit = full.commits.iter().find(|c| c.subject == "Ahead").unwrap();
+    let key = Selection::Commit(ahead_commit.id.clone());
+    details(&client, id, key.clone())?;
+    let patch = diff(&client, id, key, "", "new")?;
+    assert_eq!(patch.current.unwrap().path, ahead);
+    std::fs::remove_file(ahead.join("new"))?;
+    let _ = read(&client, id, 102)?;
+    let key = Selection::Commit(ahead_commit.id.clone());
+    details(&client, id, key.clone())?;
+    assert!(diff(&client, id, key, "", "new")?.current.is_none());
     assert!(
         client
             .details(id, Selection::Tree(home.path().into()))

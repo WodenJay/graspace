@@ -4,6 +4,19 @@ use gpui_kit::*;
 use std::time::Duration;
 
 impl Desktop {
+    pub(in crate::sidebar) fn jump_to_file(
+        &mut self,
+        id: u64,
+        tree: Option<gsp_core::FileTree>,
+        path: std::path::PathBuf,
+        position: Option<(usize, usize)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.jump = Some((location(&(id, path.clone()), tree.as_ref()), position));
+        self.open_editor_file(id, tree, path, w, cx);
+    }
+
     pub(in crate::sidebar) fn terminal_link(
         &mut self,
         pane: &Entity<Pane>,
@@ -46,9 +59,7 @@ impl Desktop {
                         }
                     });
                 } else {
-                    let key = (file.workspace, file.path);
-                    this.editor.jump = Some((location(&key, file.tree.as_ref()), file.position));
-                    this.open_editor_file(key.0, file.tree, key.1, w, cx);
+                    this.jump_to_file(file.workspace, file.tree, file.path, file.position, w, cx);
                 }
             });
         });

@@ -49,6 +49,14 @@ impl Git {
             Err(e) => return Err(e),
         };
         let (trees, base, _) = self.checkouts(dir, &list)?;
+        Self::editor_trees(dir, &trees, base.as_ref())
+    }
+
+    pub(super) fn editor_trees(
+        dir: &Path,
+        trees: &[Worktree],
+        base: Option<&Branch>,
+    ) -> io::Result<Vec<gsp_core::FileTree>> {
         let dir = dunce::canonicalize(dir)?;
         let Some(own) = trees
             .iter()
@@ -59,7 +67,7 @@ impl Git {
         };
         let suffix = dir.strip_prefix(&own.path).unwrap();
         Ok(trees
-            .into_iter()
+            .iter()
             .map(|tree| {
                 let directory = tree.path.join(suffix);
                 gsp_core::FileTree {
@@ -69,9 +77,9 @@ impl Git {
                     } else {
                         tree.path.clone()
                     },
-                    base: base.as_ref().is_some_and(|b| b.name == tree.name),
-                    path: tree.path,
-                    name: tree.name,
+                    base: base.is_some_and(|b| b.name == tree.name),
+                    path: tree.path.clone(),
+                    name: tree.name.clone(),
                 }
             })
             .collect())

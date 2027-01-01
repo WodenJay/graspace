@@ -287,6 +287,7 @@ pub struct Details {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diff {
+    pub current: Option<FileTree>,
     pub lines: Vec<String>,
     pub more: usize,
     pub binary: bool,

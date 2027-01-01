@@ -52,6 +52,7 @@ pub(super) fn set_theme(theme: Theme, cx: &mut App) {
         ui.ring = rgb(colors.done).into();
         ui.border = rgb(colors.selected).into();
         ui.danger = rgb(colors.danger).into();
+        ui.success = rgb(colors.ready).into();
         ui.input = ui.border;
         ui.caret = ui.foreground;
         ui.muted = ui.accent;

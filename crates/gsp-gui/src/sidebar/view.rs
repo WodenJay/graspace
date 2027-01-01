@@ -86,11 +86,14 @@ fn chrome_text_meets_wcag_aa_even_on_selection() {
             .into_iter()
             .chain([colors.muted, colors.ink])
         {
-            let (a, b) = (luminance(fg), luminance(colors.pane));
-            assert!(
-                (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
-                "syntax {theme:?} {fg:x}"
-            );
+            for tint in [colors.pane, colors.ready, colors.danger] {
+                let bg = u32::from(rgb(colors.pane).blend(rgb(tint).opacity(0.12))) >> 8;
+                let (a, b) = (luminance(fg), luminance(bg));
+                assert!(
+                    (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                    "syntax {theme:?} {fg:x} on {bg:x}"
+                );
+            }
         }
         for fg in colors.file_status() {
             for base in [colors.side, colors.selected] {
