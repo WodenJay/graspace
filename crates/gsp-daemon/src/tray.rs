@@ -74,9 +74,14 @@ pub(super) fn run(home: &Path) -> io::Result<()> {
     let dir = home.to_owned();
     let (tx, ready) = mpsc::channel();
     let daemon = thread::spawn(move || -> io::Result<()> {
-        let result = super::serve(&dir, || {
-            let _ = tx.send(());
-        });
+        let result = super::serve(
+            &dir,
+            || {
+                let _ = tx.send(());
+            },
+            std::time::Instant::now,
+            crate::sound::play,
+        );
         #[cfg(target_os = "macos")]
         {
             // Exiting the Cocoa event loop bypasses main's error reporting.

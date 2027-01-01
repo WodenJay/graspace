@@ -75,7 +75,7 @@ impl Client {
     }
 }
 
-const FORMAT: &[u8] = b"GSP-settings-1:";
+const FORMAT: &[u8] = b"GSP-settings-2:";
 
 pub fn load(home: &Path) -> io::Result<Settings> {
     Ok(crate::storage::load(&home.join("settings"), |bytes| {
@@ -86,7 +86,11 @@ pub fn load(home: &Path) -> io::Result<Settings> {
         }
         let value = match bytes.strip_prefix(FORMAT) {
             Some(payload) => crate::storage::decode(payload)?,
-            None => legacy(bytes)?,
+            None => match bytes.strip_prefix(b"GSP-settings-1:") {
+                // Postcard stores fields in order. Version 2 appends a single bool.
+                Some(payload) => crate::storage::decode(&[payload, &[1]].concat())?,
+                None => legacy(bytes)?,
+            },
         };
         // A configured shell can have been uninstalled since the last run.
         if !valid(&value) {
@@ -140,6 +144,7 @@ fn legacy(bytes: &[u8]) -> io::Result<Settings> {
         font,
         font_size,
         notifications,
+        notification_sounds: true,
         color_mode: match mode {
             0 => ColorMode::System,
             1 => ColorMode::Dark,
