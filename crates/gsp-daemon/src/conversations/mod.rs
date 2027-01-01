@@ -13,6 +13,7 @@ use gsp_herdr_client::{Accepted, LiveTerminal};
 use std::{
     collections::HashMap,
     io,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 use tracker::{Event, Tracker};
@@ -31,9 +32,16 @@ struct Observer {
     query: query::Query,
 }
 
+// The view can outlive the terminal observer when the shell exits.
+struct Viewed {
+    lease: Weak<()>,
+    attention: bool,
+}
+
 pub struct Observers {
     pub(crate) conversations: Conversations,
     terminals: HashMap<String, Observer>,
+    viewed: HashMap<u64, Viewed>,
     check_at: Option<Instant>,
     // The feeds have moved past these, so both outlive a failed check.
     due: Vec<(String, Vec<Tagged>)>,
@@ -47,6 +55,7 @@ impl Observers {
         Self {
             conversations,
             terminals: HashMap::new(),
+            viewed: HashMap::new(),
             check_at: None,
             due: Vec::new(),
             notifications: Vec::new(),
@@ -60,7 +69,36 @@ impl Observers {
             .terminals
             .get_mut(&session.terminal)
             .ok_or(io::ErrorKind::NotFound)?;
-        Ok(observer.tracker.turn.view())
+        let turn = &mut observer.tracker.turn;
+        let attention = matches!(turn.status(), Status::Done | Status::Blocked);
+        let view = turn.view();
+        self.viewed.retain(|_, v| v.lease.strong_count() > 0);
+        self.viewed.entry(session.id).or_insert_with(|| Viewed {
+            lease: Arc::downgrade(&view),
+            attention,
+        });
+        Ok(view)
+    }
+
+    /// Keep the highest group shown during a view without freezing the actual state.
+    pub fn order_sidebar(&mut self, rows: &mut [gsp_core::SessionRow]) {
+        use gsp_core::SessionState::*;
+        self.viewed.retain(|_, v| v.lease.strong_count() > 0);
+        for row in rows.iter() {
+            if row.state() == NeedsYou
+                && let Some(view) = self.viewed.get_mut(&row.session.id)
+            {
+                view.attention = true;
+            }
+        }
+        rows.sort_by_key(|row| match self.viewed.get(&row.session.id) {
+            Some(view) => u8::from(!view.attention),
+            None => match row.state() {
+                NeedsYou => 0,
+                Working | Idle => 1,
+                Ended => 2,
+            },
+        });
     }
 
     pub fn activity(

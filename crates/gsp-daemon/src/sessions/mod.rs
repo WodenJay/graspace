@@ -149,7 +149,9 @@ impl<B: Terminals> Sessions<B> {
                 command: terminal.and_then(|t| t.command),
             }
         });
-        let mut sidebar = self.records.sidebar(rows.collect());
+        let mut rows: Vec<_> = rows.collect();
+        self.observers.order_sidebar(&mut rows);
+        let mut sidebar = self.records.sidebar(rows);
         sidebar.updates_delayed = self.retry.delayed;
         Ok(sidebar)
     }

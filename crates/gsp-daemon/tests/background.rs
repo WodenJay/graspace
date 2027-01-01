@@ -155,6 +155,7 @@ fn main() -> io::Result<()> {
         ("archive_workspace", Box::new(archive_workspace)),
         ("archive", Box::new(archive)),
         ("recovery", Box::new(recovery)),
+        ("sidebar_order", Box::new(sidebar_order)),
         ("lifecycle", Box::new(lifecycle)),
     ]);
     run_all(scenarios)
@@ -178,6 +179,35 @@ fn run_all(scenarios: Vec<(&str, Scenario)>) -> io::Result<()> {
             .into_iter()
             .try_for_each(|worker| worker.join().unwrap())
     })
+}
+
+fn sidebar_order() -> io::Result<()> {
+    let home = Home::new()?;
+    let _daemon = start(home.path(), &env::current_exe()?)?;
+    let client = connect(home.path())?;
+    let workspace = client.add_workspace(home.path())?;
+    let live = client.create(workspace.id)?;
+    let ended = client.create(workspace.id)?;
+    let view = client.viewing(ended.id)?;
+    std::fs::write(home.path().join("shell-exit"), [])?;
+    wait_for(&client, |rows| {
+        rows[0].session.id == ended.id && !rows[0].live
+    })?;
+    drop(view);
+    wait_for(&client, |rows| rows[0].session.id == live.id)?;
+    for pinned in [false, true] {
+        if pinned {
+            client.organize(Pin(live.id, true))?;
+            client.organize(Pin(ended.id, true))?;
+        }
+        let sidebar = client.sidebar()?;
+        assert_eq!(sidebar.rows[0].session.id, live.id);
+        assert_eq!(sidebar.rows[1].session.id, ended.id);
+        assert!(!sidebar.rows[1].live);
+        let updated = sidebar.page(false, "", gsp_core::Sort::Updated, None);
+        assert_eq!(updated[0].session.id, ended.id);
+    }
+    client.quit_all()
 }
 
 fn lifecycle() -> io::Result<()> {
@@ -1071,7 +1101,14 @@ fn conversations() -> io::Result<()> {
             &log,
             r#"{{"type":"message","message":{{"role":"user","content":"Next"}}}}"#
         )?;
-        wait_for(client, |rows| rows[0].session.id == session.id)
+        wait_for(client, |rows| {
+            rows.iter()
+                .max_by_key(|row| row.updated)
+                .unwrap()
+                .session
+                .id
+                == session.id
+        })
     };
     let view = client.viewing(shell.id)?;
     let before = client.sidebar()?.rows[0].updated;
@@ -1095,11 +1132,14 @@ fn conversations() -> io::Result<()> {
     assert_eq!(alert.status, Status::Done);
     send(&client)?;
     let view = client.viewing(session.id)?;
-    assert_eq!(client.sidebar()?.rows[1].status, Status::Done);
+    assert_eq!(client.sidebar()?.rows[0].status, Status::Done);
     drop(view);
     let view = client.viewing(shell.id)?;
-    assert_eq!(client.sidebar()?.rows[1].status, Status::None);
+    let reading = client.sidebar()?;
+    assert_eq!(reading.rows[0].session.id, shell.id);
+    assert_eq!(reading.rows[0].status, Status::None);
     drop(view);
+    wait_for(&client, |rows| rows[0].session.id == session.id)?;
     let acknowledged = client.sidebar()?;
     drop(daemon);
     daemon = start(home, &env::current_exe()?)?;
@@ -1133,7 +1173,7 @@ fn conversations() -> io::Result<()> {
     );
     let provisional =
         client.create_agent(client.add_workspace(home)?.id, gsp_agents::DEFAULT.kind())?;
-    let titles = |client: &Client| -> io::Result<Vec<_>> {
+    let titles = |client: &Client| -> io::Result<std::collections::BTreeMap<_, _>> {
         Ok(client
             .sidebar()?
             .rows
@@ -1190,8 +1230,13 @@ fn conversations() -> io::Result<()> {
                 && r.session.agent.as_ref().and_then(|a| a.title.as_deref()) == Some("Recovered")
         })
     })?;
-    assert_eq!(client.sidebar()?.rows[0].session.id, provisional.id);
-    let ended = client.sidebar()?.rows.remove(0);
+    let sidebar = client.sidebar()?;
+    assert_eq!(sidebar.rows[0].session.id, recovered.id);
+    let ended = sidebar
+        .rows
+        .iter()
+        .find(|r| r.session.id == provisional.id)
+        .unwrap();
     assert!(!ended.live && ended.session.agent.is_none());
     assert!(client.reopen(provisional.id)?.agent.is_none());
     client.quit_all()
