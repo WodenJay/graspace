@@ -317,5 +317,29 @@ pub fn check() -> io::Result<()> {
     assert!(files.trees(plain)?.is_empty());
     assert_eq!(files.list(plain, Path::new(""))?[0].status, None);
     drop(files);
+    let mut files = client.files()?;
+    files.create(plain, Path::new(""), "folder", true)?;
+    files.create(plain, Path::new("folder"), "new", false)?;
+    assert_eq!(fs::read(outside.join("folder/new"))?, b"");
+    for name in ["plain", "", "..", "../escape", "a/b", ".git"] {
+        assert!(files.create(plain, Path::new(""), name, false).is_err());
+    }
+    assert_eq!(fs::read(outside.join("plain"))?, b"plain");
+    let folder = Path::new("folder");
+    assert!(files.rename(plain, folder, "plain").is_err());
+    assert!(files.rename(plain, folder, "../escape").is_err());
+    files.rename(plain, folder, "moved")?;
+    files.rename(plain, Path::new("moved/new"), "note")?;
+    assert!(outside.join("moved/note").exists());
+    assert!(files.delete(plain, Path::new("")).is_err());
+    assert!(files.delete(plain, Path::new("plain")).is_err());
+    assert_eq!(fs::read(outside.join("plain"))?, b"plain");
+    let bin = home.path().join("trash");
+    fs::create_dir(&bin)?;
+    assert!(files.delete(plain, Path::new("plain\0/name")).is_err());
+    assert_eq!(fs::read(outside.join("plain"))?, b"plain");
+    files.delete(plain, Path::new("moved"))?;
+    assert!(!outside.join("moved").exists());
+    assert!(bin.join("moved/note").exists());
     client.quit_all()
 }

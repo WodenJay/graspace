@@ -48,14 +48,25 @@ impl Desktop {
         let browser = &self.editor;
         let rows = uniform_list(
             "files",
-            browser.rows.len() + 1,
+            browser.rows.len()
+                + 1
+                + usize::from(browser.naming.as_ref().is_some_and(|n| !n.rename)),
             cx.processor(|this, range: std::ops::Range<usize>, w, cx| {
                 range
                     .map(|i| {
                         if i == 0 {
                             return div().w_full().child(this.item(0, w, cx)).into_any_element();
                         }
-                        this.entry_row(i - 1, w, cx).into_any_element()
+                        let mut row = i - 1;
+                        if let Some(n) = &this.editor.naming {
+                            if row == n.index {
+                                return this.name_field(n, cx).into_any_element();
+                            }
+                            if row > n.index && !n.rename {
+                                row -= 1;
+                            }
+                        }
+                        this.entry_row(row, w, cx).into_any_element()
                     })
                     .collect()
             }),
@@ -167,6 +178,19 @@ impl Desktop {
                     .into_any_element()
             })
             .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseUpEvent, w, cx| {
+                    this.editor.selected = i;
+                    this.editor.focus.focus(w, cx);
+                    let target = if root {
+                        super::super::menus::Target::Workspace(this.editor.rows[i].key.0)
+                    } else {
+                        super::super::menus::Target::File
+                    };
+                    this.open_menu(target, event.position, w, cx);
+                }),
+            )
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 this.editor.focus.focus(w, cx);
                 this.editor.selected = i;

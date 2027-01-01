@@ -1,4 +1,5 @@
 //! Each window holds one connection. Closing it also releases all watches.
+mod manage;
 mod save;
 mod search;
 pub(crate) mod tabs;
@@ -31,6 +32,8 @@ enum Query {
     Watch(Vec<Location>),
     Changed,
     Save(Location, Revision, Vec<u8>, bool),
+    Create(Location, String, bool),
+    Move(Location, String, Option<String>),
     Find(Vec<search::Scope>, String),
     Tabs,
     StoreTabs,
@@ -177,6 +180,18 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>, home: &Path) -> i
                 &mut stream,
                 file_path(loc, &trees)
                     .and_then(|path| save::replace(path, expected, bytes, automatic))
+                    .map_err(Failure::from),
+            )?,
+            Query::Create(loc, name, folder) => write(
+                &mut stream,
+                resolve(loc, &trees)
+                    .and_then(|dir| manage::create(dir, &name, folder))
+                    .map_err(Failure::from),
+            )?,
+            Query::Move(loc, name, to) => write(
+                &mut stream,
+                resolve(loc, &trees)
+                    .and_then(|dir| manage::move_entry(dir, &name, to))
                     .map_err(Failure::from),
             )?,
             Query::Watch(paths) => {

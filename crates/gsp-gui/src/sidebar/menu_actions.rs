@@ -64,7 +64,7 @@ fn offered(target: Target, pinned: impl Fn(u64) -> Option<bool>) -> Vec<MenuActi
         Target::Overview(PLAYGROUND) => return vec![ChangeFolder],
         Target::Workspace(id) => (vec![OpenOverview(id)], ListTarget::Workspace(id)),
         Target::Overview(id) => (vec![], ListTarget::Workspace(id)),
-        Target::Kinds(_) => return vec![],
+        Target::Kinds(_) | Target::File => return vec![],
     };
     actions.extend([Rename(subject), Archive(subject), Remove(subject)]);
     actions
