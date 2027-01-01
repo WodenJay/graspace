@@ -1,125 +1,75 @@
+use super::turn::Turn;
 use crate::{backend::Live, records::Records};
-use gsp_agents::Report;
-use gsp_core::{Agent, Launch, Notification, Session, Status};
+use gsp_agents::Identity;
+use gsp_core::{Agent, Launch, Notification, Session};
 use gsp_herdr_client::LiveTerminal;
-use std::{
-    sync::{Arc, Weak},
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-/// Held while a focused window shows the session.
-pub type View = Arc<()>;
+/// A report that came from the terminal's agent.
+pub enum Event {
+    /// Display text only, so nothing confirms it.
+    Title(Option<String>),
+    Clear {
+        pid: u32,
+    },
+    Conversation {
+        pid: u32,
+        identity: Identity,
+    },
+}
 
 /// Decides what one terminal's reports and state mean for its session.
 #[derive(Default)]
 pub struct Tracker {
     clear: Option<Instant>,
     child_seen: bool,
-    status: Status,
-    // The turn this terminal has shown as done since it was last seen working.
-    done: Option<u64>,
-    viewed: Weak<()>,
+    pub turn: Turn,
 }
 
 impl Tracker {
-    pub fn status(&self) -> Status {
-        self.status
-    }
-
-    pub fn view(&mut self) -> View {
-        if self.status == Status::Done {
-            self.status = Status::None;
-        }
-        let view = self.viewed.upgrade().unwrap_or_default();
-        self.viewed = Arc::downgrade(&view);
-        view
-    }
-
     /// Whether to check again even without a new report.
     pub fn due(&self, now: Instant) -> bool {
         self.clear.is_some_and(|at| at <= now)
     }
 
-    /// Reports must come from the terminal's foreground process. `sent` tells
-    /// whether the user sent a message in the session since the last check.
+    /// `sent` tells whether the user sent a message in the session since the last check.
     pub fn check(
         &mut self,
         records: &mut Records,
         terminal: &str,
-        reports: Vec<Report>,
+        events: Vec<Event>,
         live: &Live,
         now: Instant,
         sent: impl FnOnce(&Session) -> bool,
     ) -> Option<Notification> {
         let state = live.get(terminal);
         if let Some(state) = state {
-            for report in reports {
-                self.report(records, terminal, report, state, live, now);
+            for event in events {
+                self.report(records, terminal, event, state, live, now);
             }
         }
         self.foreground(records, terminal, state, now);
 
         // The terminal can belong to another row by now.
         let row = records.at(terminal)?.clone();
-        let previous = self.status;
-        let finished = self.update(records, &row, state);
-        if sent(&row) || finished {
+        let change = self.turn.update(records, &row, state);
+        if sent(&row) || change.finished {
             records.touch(row.id);
         }
-        let blocked = self.status == Status::Blocked && previous != Status::Blocked;
-        if self.is_viewed() || !(finished || blocked) {
-            return None;
-        }
+        let status = change.alert?;
         let title = records.label(row.id).name.or(row.agent?.title);
         Some(Notification {
             session: row.id,
             title: title.unwrap_or_else(|| "New session".into()),
-            status: self.status,
+            status,
         })
-    }
-
-    fn is_viewed(&self) -> bool {
-        self.viewed.strong_count() > 0
-    }
-
-    /// True if the agent finished a turn that was not known before.
-    fn update(
-        &mut self,
-        records: &mut Records,
-        row: &Session,
-        state: Option<&LiveTerminal>,
-    ) -> bool {
-        let status = state
-            .and_then(|state| state.status.as_deref())
-            .map_or(Status::None, |status| gsp_agents::DEFAULT.status(status));
-        let turn = state
-            .filter(|_| status == Status::Done)
-            .map(|state| state.turn);
-        let repeated = turn.is_some() && self.done == turn;
-        self.done = turn;
-        self.status = Status::None;
-        if row.running_agent().is_none() {
-            return false;
-        }
-        self.status = status;
-        let Some(turn) = turn else {
-            return false;
-        };
-        // A reattached viewer sees the current turn, not necessarily a new one.
-        // Neither does switching conversations finish it again.
-        let unread = !self.is_viewed() && !repeated;
-        let finished = records.finish_turn(row.id, turn, unread) && !repeated;
-        if !records.unread(row.id) {
-            self.status = Status::None;
-        }
-        finished
     }
 
     fn report(
         &mut self,
         records: &mut Records,
         terminal: &str,
-        report: Report,
+        event: Event,
         state: &LiveTerminal,
         live: &Live,
         now: Instant,
@@ -129,7 +79,7 @@ impl Tracker {
         if agent.is_none_or(|a| a.launch != Launch::Direct) && state.at_root != Some(false) {
             return;
         }
-        if let Report::Clear { pid, .. } = report {
+        if let Event::Clear { pid } = event {
             // Both /new and /quit clear the resume command. Let exit win.
             if agent.is_some_and(|a| a.reporter == Some(pid)) {
                 self.clear = Some(now + Duration::from_millis(900));
@@ -139,37 +89,30 @@ impl Tracker {
         let Some(agent) = records.start_reporting(terminal) else {
             return;
         };
-        match report {
-            Report::Title(name) => {
+        match event {
+            Event::Title(name) => {
                 if self.clear.is_none() && name.is_some() && agent.duplicate.is_none() {
                     agent.title = name;
                 }
             }
-            Report::Identity {
-                id,
-                title,
-                restricted,
-                resume_directory,
-                pid,
-                ..
-            } => {
+            Event::Conversation { pid, identity } => {
                 if agent.reporter.is_some_and(|previous| previous != pid) {
                     return;
                 }
                 self.clear = None;
                 let incoming = Agent {
-                    conversation: Some(id),
-                    title,
-                    restricted,
+                    conversation: Some(identity.id),
+                    title: identity.title,
+                    restricted: identity.restricted,
                     reporter: Some(pid),
                     launch: agent.launch,
                     duplicate: None,
                 };
-                records.identify(terminal, incoming, resume_directory, |other| {
+                records.identify(terminal, incoming, identity.directory, |other| {
                     live.contains_key(other)
                 });
             }
-            Report::Clear { .. } => unreachable!(),
+            Event::Clear { .. } => unreachable!(),
         }
     }
 
@@ -211,7 +154,7 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gsp_core::Organize::*;
+    use gsp_core::{Organize::*, Status};
 
     const PID: u32 = 30;
 
@@ -261,10 +204,10 @@ mod tests {
             self.live.insert(terminal.into(), state);
         }
 
-        fn check(&mut self, terminal: &str, reports: Vec<Report>) -> Option<Notification> {
+        fn check(&mut self, terminal: &str, events: Vec<Event>) -> Option<Notification> {
             let (records, now) = (&mut self.records, self.now);
             self.tracker
-                .check(records, terminal, reports, &self.live, now, |_| false)
+                .check(records, terminal, events, &self.live, now, |_| false)
         }
 
         fn ids(&self) -> Vec<u64> {
@@ -276,21 +219,20 @@ mod tests {
         }
     }
 
-    fn conversation(id: &str) -> Vec<Report> {
-        vec![Report::Identity {
-            id: id.into(),
-            title: Some(format!("About {id}")),
-            restricted: false,
-            argv: Vec::new(),
-            reported_cwd: "/w".into(),
-            resume_directory: "/w".into(),
+    fn conversation(id: &str) -> Vec<Event> {
+        vec![Event::Conversation {
             pid: PID,
-            time: 0,
+            identity: Identity {
+                id: id.into(),
+                title: Some(format!("About {id}")),
+                restricted: false,
+                directory: "/w".into(),
+            },
         }]
     }
 
-    fn clear() -> Vec<Report> {
-        vec![Report::Clear { pid: PID, time: 0 }]
+    fn clear() -> Vec<Event> {
+        vec![Event::Clear { pid: PID }]
     }
 
     #[test]
@@ -330,10 +272,10 @@ mod tests {
     #[test]
     fn a_viewed_turn_is_already_read() {
         let mut f = Fixture::new();
-        let view = f.tracker.view();
+        let view = f.tracker.turn.view();
         f.set("a", Some(false), "done", 1);
         assert!(f.check("a", conversation("x")).is_none());
-        assert_eq!(f.tracker.status(), Status::None);
+        assert_eq!(f.tracker.turn.status(), Status::None);
         drop(view);
         assert!(f.check("a", vec![]).is_none());
         f.set("a", Some(false), "blocked", 2);
@@ -369,7 +311,7 @@ mod tests {
         assert!(f.records.get(2).unwrap().running_agent().is_none());
 
         // The shell can echo a title, but only a new agent gets a row.
-        let title = || vec![Report::Title(Some("Next".into()))];
+        let title = || vec![Event::Title(Some("Next".into()))];
         f.check("b", title());
         assert_eq!(f.ids(), [1, 2]);
         f.set("b", Some(false), "idle", 0);
@@ -399,7 +341,7 @@ mod tests {
         f.records.organize(Select(2)).unwrap();
         f.set("b", Some(false), "done", 1);
         f.tracker = Tracker::default();
-        f.check("b", vec![Report::Title(Some("Draft".into()))]);
+        f.check("b", vec![Event::Title(Some("Draft".into()))]);
         assert!(f.records.unread(2));
 
         f.check("b", conversation("x"));

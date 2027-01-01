@@ -181,7 +181,7 @@ impl Desktop {
         ButtonGroup::new("overview-new")
             .flex_none()
             .primary()
-            .disabled(self.pending)
+            .disabled(self.pending())
             .child(
                 Button::new("overview-start")
                     .rounded(px(radius::CONTROL))

@@ -15,6 +15,7 @@ mod updates;
 pub use updates::install_update;
 pub mod upgrade;
 use backend::Backend;
+pub use backend::set_detached_size;
 use gsp_core::{Organize, Reply, Request, Response, Session, Sidebar};
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, Stream, prelude::*};
 use sessions::Sessions;
@@ -299,35 +300,6 @@ pub fn run(home: &Path) -> io::Result<()> {
     tray::run(home)
 }
 
-#[derive(Default)]
-struct Observation {
-    retry_at: Option<std::time::Instant>,
-    delayed: bool,
-}
-
-impl Observation {
-    fn tick(
-        &mut self,
-        now: std::time::Instant,
-        observe: impl FnOnce() -> io::Result<Vec<gsp_core::Notification>>,
-    ) -> Vec<gsp_core::Notification> {
-        if self.retry_at.is_some_and(|at| now < at) {
-            return Vec::new();
-        }
-        match observe() {
-            Ok(notifications) => {
-                *self = Self::default();
-                notifications
-            }
-            Err(_) => {
-                self.delayed = self.retry_at.is_some();
-                self.retry_at = Some(now + std::time::Duration::from_millis(500));
-                Vec::new()
-            }
-        }
-    }
-}
-
 fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
     let mut dir = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -347,7 +319,8 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         .create_sync()?;
     let mut settings = settings::load(home)?;
     let mut updates = updates::Checker::new(home);
-    let mut sessions = Sessions::start(home)?;
+    let conversations = gsp_agents::Conversations::from_env();
+    let mut sessions = Sessions::start(home, conversations.clone())?;
     save(
         &home.join("daemon.addr"),
         postcard::to_stdvec(&(&address, sessions.socket())).map_err(io::Error::other)?,
@@ -373,16 +346,15 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         fs::write(home.join("adopted-core"), [])?;
         return Err(io::Error::other("fixture failed after core handoff"));
     }
-    let history = history::History::start(home);
+    let history = history::History::start(home, conversations);
     let mut activation = None;
     let mut notifications = VecDeque::new();
-    let mut observation = Observation::default();
     sessions.resume()?;
 
     cleanup::start();
     loop {
         updates.tick();
-        notifications.extend(observation.tick(std::time::Instant::now(), || sessions.observe()));
+        notifications.extend(sessions.observe(std::time::Instant::now()));
         if !settings.notifications {
             notifications.clear();
         }
@@ -436,11 +408,7 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
                 settings = next;
                 Ok(Reply::Updated)
             }
-            Request::Sidebar => {
-                let mut sidebar = sessions.sidebar()?;
-                sidebar.updates_delayed = observation.delayed;
-                Ok(Reply::Sidebar(sidebar))
-            }
+            Request::Sidebar => Ok(Reply::Sidebar(sessions.sidebar()?)),
             Request::ArchiveWorkspace { id, confirmed } => Ok(
                 if sessions.archive(gsp_core::ListTarget::Workspace(id), confirmed)? {
                     Reply::Updated
@@ -536,42 +504,6 @@ mod tests {
         let session = unsafe { getsid(pid) };
         child.wait()?;
         assert_eq!(session, pid);
-        Ok(())
-    }
-
-    #[test]
-    fn background_save_failure_does_not_end_service() -> io::Result<()> {
-        let home = tempfile::tempdir()?;
-        let mut records = records::Store::load(home.path())?;
-        let path = home.path().join("sessions");
-        fs::create_dir(&path)?;
-        let mut report = Some(home.path().to_owned());
-        let mut observe = || -> io::Result<Vec<gsp_core::Notification>> {
-            if let Some(path) = report.take() {
-                records.observe(|r| {
-                    r.add_workspace(path).unwrap();
-                });
-            }
-            records.flush()?;
-            Ok(Vec::new())
-        };
-        let mut observation = Observation::default();
-        let now = std::time::Instant::now();
-        let interval = std::time::Duration::from_millis(500);
-        observation.tick(now, &mut observe);
-        assert!(!observation.delayed);
-        observation.tick(now, || panic!("immediate retry"));
-        observation.tick(now + interval, &mut observe);
-        assert!(observation.delayed);
-        fs::remove_dir(path)?;
-        observation.tick(now + interval * 2, observe);
-        assert!(!observation.delayed);
-        assert!(
-            records::Store::load(home.path())?
-                .workspaces()
-                .iter()
-                .any(|w| w.directory == home.path())
-        );
         Ok(())
     }
 

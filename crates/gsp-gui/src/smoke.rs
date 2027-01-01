@@ -577,23 +577,23 @@ pub async fn drive(
                 loop {
                     let (error, screen) = cx.update(|cx| {
                         let desktop = desktop.read(cx);
-                        if desktop.pending {
+                        if desktop.pending() {
                             return (None, String::new());
                         }
                         let Some(pane) = &desktop.pane else {
-                            return (desktop.error.clone(), desktop.ended().to_owned());
+                            return (desktop.error(), desktop.ended().to_owned());
                         };
                         let pane = pane.read(cx);
                         if !pane.live {
                             if pane.error.is_some() {
-                                return (desktop.error.clone(), "No saved output".to_owned());
+                                return (desktop.error(), "No saved output".to_owned());
                             }
                             if value == "Session ended" && !pane.frame.rows.is_empty() {
-                                return (desktop.error.clone(), desktop.ended().to_owned());
+                                return (desktop.error(), desktop.ended().to_owned());
                             }
                         }
                         (
-                            desktop.error.clone().or_else(|| pane.error.clone()),
+                            desktop.error().or_else(|| pane.error.clone()),
                             pane.frame
                                 .rows
                                 .iter()

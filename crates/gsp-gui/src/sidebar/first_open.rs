@@ -132,9 +132,8 @@ impl Desktop {
             }
             "enter" => {
                 if let Some(&i) = picker.hits.get(picker.selected) {
-                    let _ = self
-                        .commands
-                        .send(Command::AddWorkspace(picker.folders[i].directory.clone()));
+                    let directory = picker.folders[i].directory.clone();
+                    self.send(Command::AddWorkspace(directory), cx);
                 }
                 return true;
             }
@@ -307,8 +306,8 @@ impl Desktop {
                                 .tooltip(move |w, cx| {
                                     component::tooltip::Tooltip::new(full_path.clone()).build(w, cx)
                                 })
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    let _ = this.commands.send(Command::AddWorkspace(path.clone()));
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.send(Command::AddWorkspace(path.clone()), cx);
                                 })),
                         )
                     })

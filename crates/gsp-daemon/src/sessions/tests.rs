@@ -1,42 +1,110 @@
 use super::*;
-use crate::backend::Live;
-use std::fs;
+use crate::backend::{Feed, Live};
+use gsp_agents::Conversations;
+use gsp_core::{Organize, Status};
+use gsp_herdr_client::{Accepted, LiveTerminal};
+use serde_json::{Value, json};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
+    fs,
+    io::Write,
+    rc::Rc,
+};
 
+const AGENT: u32 = 30;
+
+type Printed = Rc<RefCell<VecDeque<io::Result<Vec<u8>>>>>;
+
+#[derive(Default)]
 struct Fake {
     screens: PathBuf,
     reject: bool,
+    launched: Cell<u32>,
+    live: RefCell<Live>,
+    printed: RefCell<HashMap<String, Printed>>,
+    // By terminal, like herdr-core's file.
+    registry: RefCell<serde_json::Map<String, Value>>,
 }
 
 impl Terminals for Fake {
     fn live(&self) -> io::Result<Live> {
-        Ok(Live::new())
+        Ok(self.live.borrow().clone())
     }
 
-    fn launch(&self, _: &Session, _: Option<&Path>) -> io::Result<String> {
+    fn launch(&self, session: &Session, _: Option<&Path>) -> io::Result<String> {
         if self.reject {
             return Err(io::Error::other("launch rejected"));
         }
-        Ok("next".into())
+        self.launched.set(self.launched.get() + 1);
+        let terminal = format!("t{}", self.launched.get());
+        let state = LiveTerminal {
+            size: (80, 24),
+            command: None,
+            at_root: Some(session.agent.is_none()),
+            foreground_pid: Some(AGENT),
+            status: None,
+            since_ms: Some(1),
+            kind: None,
+            message: None,
+            turn: 0,
+        };
+        self.live.borrow_mut().insert(terminal.clone(), state);
+        Ok(terminal)
     }
 
-    fn observe(&self, _: &mut Observers, _: &str) -> io::Result<()> {
-        Ok(())
+    fn follow(&self, terminal: &str) -> io::Result<Feed> {
+        if !self.live.borrow().contains_key(terminal) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let printed = Printed::default();
+        let feed = printed.clone();
+        self.printed.borrow_mut().insert(terminal.into(), printed);
+        Ok(Box::new(move || feed.borrow_mut().pop_front().transpose()))
+    }
+
+    fn accepted(&self) -> Accepted {
+        serde_json::from_value(json!({"terminals":*self.registry.borrow()})).unwrap()
+    }
+
+    fn runs_under(&self, pid: u32, ancestor: u32) -> bool {
+        pid == ancestor
     }
 
     fn stop_session(&self, row: &Session, _: bool) -> io::Result<bool> {
+        self.live.borrow_mut().remove(&row.terminal);
         fs::write(
             self.screens.join(format!("{}.snap", row.terminal)),
             b"final",
         )?;
         Ok(true)
     }
+
+    fn stop(&mut self, _: &[Session]) -> io::Result<()> {
+        self.live.borrow_mut().clear();
+        Ok(())
+    }
+}
+
+fn open(home: &Path, backend: Fake) -> io::Result<Sessions<Fake>> {
+    Ok(Sessions {
+        records: Store::load(home)?,
+        output: Output::new(home, Some(backend.screens.clone())),
+        backend,
+        observers: Observers::new(Conversations::in_agent_directory(home.join("adapter"))),
+        retry: Retry::default(),
+    })
 }
 
 fn fixture(home: &Path) -> io::Result<Sessions<Fake>> {
     let screens = home.join("screens");
     fs::create_dir(&screens)?;
-    let mut records = Store::load(home)?;
-    records.change(|r| {
+    let backend = Fake {
+        screens,
+        ..Default::default()
+    };
+    let mut sessions = open(home, backend)?;
+    sessions.records.change(|r| {
         r.launched(Session {
             id: 1,
             workspace_id: gsp_core::PLAYGROUND,
@@ -45,15 +113,7 @@ fn fixture(home: &Path) -> io::Result<Sessions<Fake>> {
             agent: None,
         })
     })?;
-    Ok(Sessions {
-        records,
-        output: Output::new(home, Some(screens.clone())),
-        backend: Fake {
-            screens,
-            reject: false,
-        },
-        observers: Observers::default(),
-    })
+    Ok(sessions)
 }
 
 #[test]
@@ -103,5 +163,411 @@ fn archive_keeps_the_snapshot_published_by_stop() -> io::Result<()> {
     assert!(sessions.archive(ListTarget::Session(1), true)?);
     assert!(sessions.sidebar()?.archived[0].session.is_dormant());
     assert_eq!(crate::saved_output(home.path(), 1)?, b"final");
+    Ok(())
+}
+
+/// Drives sessions the way the daemon loop does, half a second at a time.
+struct Desk {
+    home: tempfile::TempDir,
+    sessions: Sessions<Fake>,
+    workspace: gsp_core::Workspace,
+    now: Instant,
+    offset: u64,
+}
+
+impl Desk {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let work = home.path().join("work");
+        fs::create_dir(&work).unwrap();
+        fs::create_dir(home.path().join("screens")).unwrap();
+        let backend = Fake {
+            screens: home.path().join("screens"),
+            ..Default::default()
+        };
+        let mut sessions = open(home.path(), backend).unwrap();
+        let workspace = sessions.add_workspace(work).unwrap();
+        Self {
+            home,
+            sessions,
+            workspace,
+            now: Instant::now(),
+            offset: 0,
+        }
+    }
+
+    fn start(&mut self, agent: bool) -> Session {
+        self.sessions
+            .create(self.workspace.id, agent, None)
+            .unwrap()
+    }
+
+    fn tick(&mut self) -> Vec<Notification> {
+        self.now += Duration::from_millis(500);
+        self.sessions.observe(self.now)
+    }
+
+    fn set(&self, terminal: &str, edit: impl FnOnce(&mut LiveTerminal)) {
+        edit(
+            self.sessions
+                .backend
+                .live
+                .borrow_mut()
+                .get_mut(terminal)
+                .unwrap(),
+        );
+    }
+
+    fn status(&self, terminal: &str, status: &str, turn: u64) {
+        self.set(terminal, |t| {
+            t.status = Some(status.into());
+            t.turn = turn;
+        });
+    }
+
+    fn print(&self, terminal: &str, text: &str) {
+        let printed = &self.sessions.backend.printed.borrow()[terminal];
+        printed.borrow_mut().push_back(Ok(text.into()));
+    }
+
+    /// herdr-core confirms the report printed last.
+    fn accept(&mut self, terminal: &str, report: &Wire) {
+        self.offset += 1;
+        let record = (!report.args.is_empty())
+            .then(|| json!({"owner":{"pid":AGENT},"argv":report.args,"reported_cwd":report.cwd}));
+        let word = json!({"time":report.time,"offset":self.offset,"record":record});
+        self.sessions.backend.registry.borrow_mut().insert(
+            terminal[1..].into(),
+            json!({"address":terminal,"state":"live","resume":{"words":{"30":word}}}),
+        );
+    }
+
+    fn report(&mut self, terminal: &str, report: &Wire) {
+        self.print(terminal, &report.text(AGENT));
+        self.accept(terminal, report);
+        self.tick();
+    }
+
+    fn resume(&self, id: &str) -> Wire {
+        Wire::new(&self.workspace.directory, &["pi", "--session", id])
+    }
+
+    fn save(&self, cwd: &Path, id: &str, prompt: &str) -> PathBuf {
+        save(&folder(self.home.path(), cwd), cwd, id, prompt)
+    }
+
+    fn rows(&mut self) -> Vec<SessionRow> {
+        self.sessions.sidebar().unwrap().rows
+    }
+
+    fn row(&mut self, id: u64) -> SessionRow {
+        self.rows()
+            .into_iter()
+            .find(|row| row.session.id == id)
+            .unwrap()
+    }
+}
+
+fn folder(home: &Path, cwd: &Path) -> PathBuf {
+    let cwd = cwd.to_str().unwrap().trim_start_matches(['/', '\\']);
+    let name = cwd.replace(['/', '\\', ':'], "-");
+    home.join("adapter/sessions").join(format!("--{name}--"))
+}
+
+fn save(folder: &Path, cwd: &Path, id: &str, prompt: &str) -> PathBuf {
+    fs::create_dir_all(folder).unwrap();
+    let path = folder.join(format!("2026-12-30_{id}.jsonl"));
+    let header = json!({"type":"session","id":id,"cwd":cwd,"timestamp":"2026-12-30T09:00:00Z"});
+    fs::write(&path, format!("{header}\n")).unwrap();
+    say(&path, json!({"role":"user","content":prompt}));
+    path
+}
+
+fn say(path: &Path, message: Value) {
+    let mut log = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(log, "{}", json!({"type":"message","message":message})).unwrap();
+}
+
+/// What pi prints about its conversation. No arguments means it has none.
+struct Wire {
+    args: Vec<String>,
+    cwd: PathBuf,
+    time: u64,
+}
+
+impl Wire {
+    fn new(cwd: &Path, args: &[&str]) -> Self {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        Self {
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            cwd: cwd.to_owned(),
+            time: now.unwrap().as_secs(),
+        }
+    }
+
+    fn clear() -> Self {
+        Self::new(Path::new(""), &[])
+    }
+
+    fn text(&self, pid: u32) -> String {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let body = if self.args.is_empty() {
+            "clear=1".into()
+        } else {
+            let args: Vec<_> = self.args.iter().map(|a| STANDARD.encode(a)).collect();
+            let cwd = STANDARD.encode(self.cwd.to_str().unwrap());
+            format!("argv={}:cwd={cwd}", args.join(","))
+        };
+        let (time, mac) = (self.time, "af".repeat(32));
+        format!("\x1b]7577;pid={pid}:time={time}:{body}:mac={mac}\x1b\\")
+    }
+}
+
+fn conversation(row: &SessionRow) -> Option<&str> {
+    row.session.agent.as_ref()?.conversation.as_deref()
+}
+
+#[test]
+fn a_report_counts_only_once_herdr_core_and_the_foreground_confirm_it() {
+    let mut desk = Desk::new();
+    let id = desk.start(true).id;
+    for name in ["abc", "def"] {
+        let work = desk.workspace.directory.clone();
+        desk.save(&work, name, name);
+    }
+    let (abc, def) = (desk.resume("abc"), desk.resume("def"));
+
+    // Any program can print a well-formed report about a real conversation.
+    desk.print("t1", &abc.text(AGENT));
+    desk.tick();
+    assert_eq!(conversation(&desk.row(id)), None);
+    // herdr-core can write its registry after the output arrives.
+    desk.accept("t1", &abc);
+    desk.tick();
+    assert_eq!(conversation(&desk.row(id)), Some("abc"));
+    assert_eq!(desk.row(id).title(), "abc");
+
+    // Neither a replay nor an unconfirmed report changes that.
+    for forged in [&abc, &def, &Wire::clear()] {
+        desk.print("t1", &forged.text(AGENT));
+        for _ in 0..4 {
+            desk.tick();
+        }
+    }
+    // A confirmed report from a background process doesn't either.
+    desk.set("t1", |t| t.foreground_pid = Some(8));
+    desk.report("t1", &def);
+    desk.tick();
+    assert_eq!(desk.rows().len(), 1);
+    assert_eq!(conversation(&desk.row(id)), Some("abc"));
+}
+
+#[test]
+fn a_session_is_followed_again_after_its_viewer_breaks() {
+    let mut desk = Desk::new();
+    let id = desk.start(true).id;
+    desk.status("t1", "working", 0);
+    desk.tick();
+    desk.sessions.backend.printed.borrow()["t1"]
+        .borrow_mut()
+        .push_back(Err(io::ErrorKind::BrokenPipe.into()));
+    desk.tick();
+    desk.tick();
+    assert_eq!(desk.row(id).status, Status::Working);
+    assert!(desk.sessions.view(id).is_ok());
+    desk.print("t1", "\x1b]0;π - Review - work\x07");
+    desk.tick();
+    assert_eq!(desk.row(id).title(), "Review");
+    desk.status("t1", "done", 1);
+    assert_eq!(desk.tick()[0].status, Status::Done);
+}
+
+#[test]
+fn a_finished_turn_stays_read_in_the_next_daemon() {
+    let mut desk = Desk::new();
+    let id = desk.start(true).id;
+    desk.status("t1", "done", 1);
+    assert_eq!(desk.tick()[0].session, id);
+    assert_eq!(desk.row(id).status, Status::Done);
+    drop(desk.sessions.view(id).unwrap());
+    let read = desk.row(id);
+    assert_eq!(read.status, Status::None);
+    assert!(read.activity.since_ms > Some(1), "idle since it was read");
+
+    let backend = std::mem::take(&mut desk.sessions.backend);
+    desk.sessions = open(desk.home.path(), backend).unwrap();
+    desk.sessions.resume().unwrap();
+    assert!(desk.tick().is_empty());
+    assert_eq!(desk.row(id), read);
+    desk.status("t1", "done", 2);
+    assert_eq!(desk.tick().len(), 1);
+}
+
+#[test]
+fn sent_messages_order_sessions_and_replies_describe_them() {
+    let mut desk = Desk::new();
+    let work = desk.workspace.directory.clone();
+    let log = desk.save(&work, "abc", "Earlier");
+    let (other, agent) = (desk.start(false).id, desk.start(true).id);
+    let abc = desk.resume("abc");
+    desk.report("t2", &abc);
+    desk.sessions.line_submitted(other).unwrap();
+    desk.sessions.line_submitted(agent).unwrap();
+    assert_eq!(desk.rows()[0].session.id, other, "Enter is not a message");
+
+    desk.status("t2", "working", 0);
+    desk.set("t2", |t| t.message = Some("Checking files".into()));
+    say(&log, json!({"role":"assistant","content":[]}));
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, other);
+    assert_eq!(
+        desk.row(agent).activity.detail.as_deref(),
+        Some("Checking files")
+    );
+
+    // pi can still be writing the line.
+    let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    write!(file, r#"{{"type":"message","message":{{"role":"user","#).unwrap();
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, other);
+    writeln!(file, r#""content":"sent"}}}}"#).unwrap();
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, agent);
+
+    let call = json!({"type":"toolCall","id":"1","name":"read","arguments":{"path":"plan.md"}});
+    say(&log, json!({"role":"assistant","content":[call]}));
+    desk.tick();
+    assert_eq!(
+        desk.row(agent).activity.detail.as_deref(),
+        Some("read plan.md")
+    );
+    say(&log, json!({"role":"toolResult","toolCallId":"1"}));
+    desk.tick();
+    assert_eq!(
+        desk.row(agent).activity.detail.as_deref(),
+        Some("Checking files"),
+        "the tool has finished"
+    );
+    let groups = desk.sessions.sidebar().unwrap();
+    let groups = groups.overview(desk.workspace.id);
+    let groups: Vec<_> = groups
+        .iter()
+        .map(|(s, rows)| (*s, rows[0].session.id))
+        .collect();
+    assert_eq!(groups, [(Status::Working, agent), (Status::None, other)]);
+
+    let thought = json!({"type":"thinking","thinking":"private"});
+    let text = "First\nSecond\n**Third**\n```rust\nsecret\n```\n[Fourth](url)\nShip `it`?";
+    let text = json!({"type":"text","text":text});
+    say(&log, json!({"role":"assistant","content":[thought,text]}));
+    desk.status("t2", "blocked", 0);
+    desk.tick();
+    assert_eq!(
+        desk.row(agent).activity.detail.as_deref(),
+        Some("Third\nFourth\nShip it?")
+    );
+}
+
+#[test]
+fn a_conversation_in_another_folder_keeps_the_workspace() {
+    let mut desk = Desk::new();
+    let first = desk.start(false);
+    desk.set("t1", |t| t.at_root = Some(false));
+    let other = desk.home.path().join("other");
+    fs::create_dir_all(other.join(".pi")).unwrap();
+    fs::write(
+        other.join(".pi/settings.json"),
+        r#"{"sessionDir":"custom"}"#,
+    )
+    .unwrap();
+    let custom = other.join("custom");
+    let agent = desk.home.path().join("adapter");
+    save(&custom, &other, "xyz", "Check other");
+    let args = [
+        "pi",
+        "--agent-dir",
+        agent.to_str().unwrap(),
+        "--session-dir",
+        custom.to_str().unwrap(),
+        "--session",
+        "xyz",
+    ];
+    desk.report("t1", &Wire::new(&other, &args));
+    let row = desk.row(first.id);
+    assert_eq!(row.title(), "Check other");
+    assert_eq!(row.session.workspace, other);
+    assert_eq!(row.session.workspace_id, first.workspace_id);
+    assert!(!row.session.agent.unwrap().restricted);
+
+    let work = desk.workspace.directory.clone();
+    desk.save(&work, "abc", "Limited");
+    let limited = Wire::new(&work, &["pi", "--session", "abc", "--no-tools"]);
+    desk.report("t1", &limited);
+    let row = desk.rows().remove(0);
+    assert_eq!(row.title(), "Limited");
+    assert_eq!(row.session.workspace, work);
+    // Reopening drops --no-tools, so it must ask first.
+    desk.sessions.backend.live.borrow_mut().clear();
+    let id = row.session.id;
+    assert!(desk.sessions.reopen(id, false, None).unwrap().is_none());
+    assert!(desk.sessions.reopen(id, true, None).unwrap().is_some());
+}
+
+#[test]
+fn a_new_conversation_leaves_the_old_one_ended() {
+    let mut desk = Desk::new();
+    let work = desk.workspace.directory.clone();
+    desk.save(&work, "abc", "Earlier");
+    let old = desk.start(true).id;
+    let abc = desk.resume("abc");
+    desk.report("t1", &abc);
+    let rename = Organize::Rename(old, "Mine".into());
+    desk.sessions.organize(rename).unwrap();
+    desk.report("t1", &Wire::clear());
+    desk.tick();
+    desk.tick();
+    let rows = desk.rows();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (rows[0].title().as_ref(), rows[0].live),
+        ("New session", true)
+    );
+    assert_eq!((rows[1].title().as_ref(), rows[1].live), ("Mine", false));
+
+    // Going back to it restores the row, archived or not.
+    desk.sessions
+        .archive(ListTarget::Session(old), true)
+        .unwrap();
+    desk.report("t1", &abc);
+    let rows = desk.rows();
+    assert_eq!(rows.len(), 1, "an unnamed conversation leaves no row");
+    assert_eq!((rows[0].session.id, rows[0].live), (old, true));
+}
+
+#[test]
+fn a_failed_save_delays_updates_without_losing_them() -> io::Result<()> {
+    let mut desk = Desk::new();
+    let id = desk.start(true).id;
+    let file = desk.home.path().join("sessions");
+    let saved = desk.home.path().join("saved");
+    fs::rename(&file, &saved)?;
+    fs::create_dir(&file)?;
+    desk.print("t1", "\x1b]0;π - Review - work\x07");
+    desk.status("t1", "done", 1);
+    assert!(desk.tick().is_empty());
+    assert!(!desk.sessions.sidebar()?.updates_delayed);
+    let soon = desk.now + Duration::from_millis(20);
+    assert!(desk.sessions.observe(soon).is_empty());
+    assert!(!desk.sessions.sidebar()?.updates_delayed, "retried at once");
+    desk.tick();
+    assert!(desk.sessions.sidebar()?.updates_delayed);
+    assert_eq!(desk.row(id).title(), "Review");
+
+    fs::remove_dir(&file)?;
+    assert_eq!(desk.tick()[0].title, "Review");
+    assert!(!desk.sessions.sidebar()?.updates_delayed);
+    let records = Store::load(desk.home.path())?;
+    let agent = records.get(id)?.agent.as_ref().unwrap();
+    assert_eq!(agent.title.as_deref(), Some("Review"));
     Ok(())
 }

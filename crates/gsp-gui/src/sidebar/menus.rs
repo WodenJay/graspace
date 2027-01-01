@@ -1,4 +1,4 @@
-use super::{Action, Desktop, ListTarget};
+use super::{Action, Desktop, ListTarget, Page};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
@@ -87,16 +87,13 @@ fn command(label: &'static str, icon: &'static str, shortcut: &'static str) -> P
 
 impl Desktop {
     pub(super) fn pane_focus(&self, cx: &App) -> FocusHandle {
-        if let Some(page) = &self.sidebar.browser {
-            return page.input.focus_handle(cx);
+        match self.sidebar.content() {
+            Page::Browse => self.sidebar.browser().map(|p| p.input.focus_handle(cx)),
+            Page::FirstOpen => self.picker_input().map(|input| input.focus_handle(cx)),
+            Page::Session => self.pane.as_ref().map(|pane| pane.read(cx).focus.clone()),
+            _ => None,
         }
-        if let Some(input) = self.picker_input() {
-            return input.focus_handle(cx);
-        }
-        self.pane
-            .as_ref()
-            .map_or(&self.focus, |p| &p.read(cx).focus)
-            .clone()
+        .unwrap_or_else(|| self.focus.clone())
     }
 
     // A refresh may replace the pane while a menu or search owns focus.
@@ -125,11 +122,10 @@ impl Desktop {
             if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
                 && this
                     .sidebar
-                    .rename
-                    .as_ref()
+                    .rename()
                     .is_some_and(|(_, active)| active == input)
             {
-                this.sidebar.rename = None;
+                this.sidebar.close_rename();
                 let text = input.read(cx).value();
                 if !text.trim().is_empty()
                     && this
@@ -138,7 +134,7 @@ impl Desktop {
                         .iter()
                         .any(|r| r.session.id == id && r.title() != text.trim())
                 {
-                    this.organize(Organize::Rename(id, text.to_string()));
+                    this.organize(Organize::Rename(id, text.to_string()), cx);
                 }
                 if !matches!(event, InputEvent::Blur) {
                     this.focus_session(id, w, cx);
@@ -147,7 +143,7 @@ impl Desktop {
             }
         })
         .detach();
-        self.sidebar.rename = Some((id, input));
+        self.sidebar.open_rename(id, input);
         cx.notify();
     }
 
@@ -161,7 +157,7 @@ impl Desktop {
         let first = Cell::new(true);
         let view = cx.weak_entity();
         // The menu still owns focus until its item callback returns.
-        if let Some(menu) = &self.sidebar.menu {
+        if let Some(menu) = self.sidebar.menu() {
             self.restore_focus(&menu.restore, w, cx);
         } else {
             self.restore_focus(&self.return_focus(w, cx), w, cx);
@@ -192,7 +188,7 @@ impl Desktop {
                     return false;
                 }
                 let change = Organize::RenameWorkspace(id, name);
-                let _ = view.update(cx, |this, _| this.organize(change));
+                let _ = view.update(cx, |this, cx| this.organize(change, cx));
                 true
             })
         });
@@ -219,7 +215,9 @@ impl Desktop {
                         "P",
                     )
                     .on_click(
-                        cx.listener(move |this, _, _, _| this.organize(Organize::Pin(id, pin))),
+                        cx.listener(move |this, _, _, cx| {
+                            this.organize(Organize::Pin(id, pin), cx)
+                        }),
                     ),
                 );
                 entries.push(
@@ -241,7 +239,7 @@ impl Desktop {
                 ] {
                     entries.push(
                         item(label, icon).on_click(cx.listener(move |this, _, _, cx| {
-                            this.start(super::Command::Create(id, kind), cx);
+                            this.send(super::Command::Create(id, kind), cx);
                         })),
                     );
                 }
@@ -252,14 +250,14 @@ impl Desktop {
         let actions = target.list_target().map(|subject| {
             (
                 command("Archive", "archive", "A").on_click(
-                    cx.listener(move |this, _, _, _| this.manage(Action::Archive(subject))),
+                    cx.listener(move |this, _, _, cx| this.manage(Action::Archive(subject), cx)),
                 ),
                 // Only a native item honors danger(), including its keyboard highlight.
                 item("Remove", "trash")
                     .action(Box::new(RemoveItem))
                     .danger()
                     .on_click(
-                        cx.listener(move |this, _, _, _| this.manage(Action::Remove(subject))),
+                        cx.listener(move |this, _, _, cx| this.manage(Action::Remove(subject), cx)),
                     ),
             )
         });
@@ -275,13 +273,8 @@ impl Desktop {
             }
         });
         cx.subscribe_in(&popup, w, |this, popup, _: &DismissEvent, w, cx| {
-            if this
-                .sidebar
-                .menu
-                .as_ref()
-                .is_some_and(|m| m.popup == *popup)
-            {
-                this.leaving_menu = this.sidebar.menu.take();
+            if this.sidebar.menu().is_some_and(|m| m.popup == *popup) {
+                this.leaving_menu = this.sidebar.close_menu();
                 if popup.focus_handle(cx).contains_focused(w, cx) {
                     this.pane_focus(cx).focus(w, cx);
                 }
@@ -290,7 +283,7 @@ impl Desktop {
         })
         .detach();
         popup.focus_handle(cx).focus(w, cx);
-        self.sidebar.menu = Some(Menu {
+        self.sidebar.open_menu(Menu {
             target,
             position,
             popup,
@@ -303,7 +296,7 @@ impl Desktop {
         if key.modifiers != Modifiers::default() {
             return;
         }
-        if let Some(menu) = &self.sidebar.menu {
+        if let Some(menu) = self.sidebar.menu() {
             let target = menu.target;
             match (&target, key.key.as_str()) {
                 (Target::Session(_), "p")
@@ -311,25 +304,25 @@ impl Desktop {
                 _ => return,
             }
             self.restore_focus(&menu.restore, w, cx);
-            self.leaving_menu = self.sidebar.menu.take();
+            self.leaving_menu = self.sidebar.close_menu();
             match target {
                 Target::Session(id) if key.key == "p" => {
                     if let Some(r) = self.sidebar.rows.iter().find(|r| r.session.id == id) {
-                        self.organize(Organize::Pin(id, !r.label.pinned));
+                        self.organize(Organize::Pin(id, !r.label.pinned), cx);
                     }
                 }
                 target if key.key == "a" => {
-                    self.manage(Action::Archive(target.list_target().unwrap()))
+                    self.manage(Action::Archive(target.list_target().unwrap()), cx)
                 }
                 target if key.key == "d" => {
-                    self.manage(Action::Remove(target.list_target().unwrap()))
+                    self.manage(Action::Remove(target.list_target().unwrap()), cx)
                 }
                 Target::Session(id) => self.rename(id, w, cx),
                 Target::Workspace(id) => self.rename_workspace(id, w, cx),
                 Target::Kinds(_) => return,
             }
         } else if key.key == "escape"
-            && let Some((id, _)) = self.sidebar.rename.take()
+            && let Some(id) = self.sidebar.close_rename()
         {
             self.focus_session(id, w, cx);
         } else {

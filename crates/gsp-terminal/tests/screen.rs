@@ -90,6 +90,35 @@ fn resizing_reflows_without_resetting_the_shell_screen() {
 }
 
 #[test]
+fn resizing_a_redrawing_program_skips_the_reflowed_screen() {
+    let mut screen = Screen::new(12, 3).unwrap();
+    screen.write(b"------------");
+    screen.expect_redraws();
+    screen.frame().unwrap();
+
+    screen.resize(6, 3, 8, 21).unwrap();
+    assert!(screen.frame().unwrap().is_none());
+    screen.write(b"\x1b[?2026h\x1b[2J\x1b[H---");
+    assert!(screen.frame().unwrap().is_none());
+    screen.write(b"---\x1b[?2026l");
+    let frame = screen.frame().unwrap().unwrap();
+    assert_eq!(frame.rows[0][5].text, "-");
+    assert!(frame.rows[1][0].text.is_empty());
+
+    // A program that stops redrawing must not keep a stale frame on screen.
+    screen.resize(3, 3, 8, 21).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1050));
+    assert_eq!(screen.frame().unwrap().unwrap().rows[1][0].text, "-");
+    screen.resize(2, 3, 8, 21).unwrap();
+    assert!(screen.frame().unwrap().is_some());
+
+    screen.write(b"\x1b[?2026h-\x1b[?2026l");
+    screen.frame().unwrap();
+    screen.resize(4, 3, 8, 21).unwrap();
+    assert!(screen.frame().unwrap().is_none());
+}
+
+#[test]
 fn synchronized_output_publishes_only_complete_updates() {
     let mut screen = Screen::new(12, 3).unwrap();
     screen.write(b"A\x1b[?2026hB");

@@ -1,9 +1,10 @@
 mod history;
 mod preview;
-pub use history::{Conversation, Event, HistoryRoots, Messages};
+pub use history::{Conversation, Conversations, Event, HistoryRoots, Identity, Messages};
 mod resume;
 use super::{Adapter, Report};
 use gsp_core::Failure;
+pub use resume::Resume;
 use std::{env, io, path::PathBuf};
 
 pub struct Pi;
@@ -48,12 +49,6 @@ impl Adapter for Pi {
     }
     fn name(&self) -> &'static str {
         "pi"
-    }
-    fn resume<'a>(&self, workspace: &std::path::Path, id: &'a str) -> io::Result<[&'a str; 2]> {
-        if !resume::valid(id) || history::open(workspace, id).is_none() {
-            return Err(Failure::ConversationNotFound.into());
-        }
-        Ok(["--session", id])
     }
     fn launcher(&self) -> io::Result<PathBuf> {
         #[cfg(windows)]

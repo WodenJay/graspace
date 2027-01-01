@@ -1,5 +1,6 @@
-use gsp_core::Failure;
-use gsp_herdr_client::{Accepted, Connection, LiveTerminal, Viewer};
+use gsp_agents::Conversations;
+use gsp_core::{Failure, Session};
+use gsp_herdr_client::{Accepted, Connection, LiveTerminal, Output};
 use std::{
     collections::HashMap,
     env, fs, io,
@@ -10,14 +11,35 @@ use std::{
 
 pub type Live = HashMap<String, LiveTerminal>;
 
+/// What a terminal printed since the last call, if anything. Fails once it
+/// cannot print more, either because it ended or because the connection broke.
+pub type Feed = Box<dyn FnMut() -> io::Result<Option<Vec<u8>>>>;
+
+/// Runs terminals and tells facts about them. Whether to believe what they
+/// print is up to the caller.
+pub trait Terminals {
+    fn live(&self) -> io::Result<Live>;
+    fn launch(&self, session: &Session, shell: Option<&Path>) -> io::Result<String>;
+    fn follow(&self, terminal: &str) -> io::Result<Feed>;
+    /// The agent reports that were genuine.
+    fn accepted(&self) -> Accepted;
+    /// Whether a process is the other one or was started under it. The shell may
+    /// name a launcher as its foreground process rather than the agent itself.
+    fn runs_under(&self, pid: u32, ancestor: u32) -> bool;
+    /// False if it has ongoing work and the user has yet to confirm.
+    fn stop_session(&self, session: &Session, confirmed: bool) -> io::Result<bool>;
+    fn stop(&mut self, sessions: &[Session]) -> io::Result<()>;
+}
+
 pub struct Backend {
+    conversations: Conversations,
     socket: PathBuf,
     instance: String,
     pid: u32,
     child: Option<Child>,
 }
 
-fn busy(session: &gsp_core::Session, live: &LiveTerminal) -> bool {
+pub fn busy(session: &Session, live: &LiveTerminal) -> bool {
     if session.running_agent().is_some() {
         live.status.as_deref().is_some_and(|state| {
             matches!(
@@ -30,9 +52,23 @@ fn busy(session: &gsp_core::Session, live: &LiveTerminal) -> bool {
     }
 }
 
+const CONFIG: &str = "core-config";
+const SETTINGS: &str = "history_mb = 20\n";
+
+/// The size for terminals no pane is showing. herdr-core rereads its config for each use.
+pub fn set_detached_size(home: &Path, (cols, rows): (u16, u16)) -> io::Result<()> {
+    let file = home.join(CONFIG).join("herdr-core/config.toml");
+    let text = format!("{SETTINGS}headless = \"{cols}x{rows}\"\n");
+    if fs::read_to_string(&file).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    super::save(&file, text.into_bytes())
+}
+
 impl Backend {
     pub fn start(
         home: &Path,
+        conversations: Conversations,
         before_fresh_start: impl FnOnce(Option<&str>) -> io::Result<()>,
     ) -> io::Result<Self> {
         let owner = home.join("owner");
@@ -43,9 +79,10 @@ impl Backend {
                 match Connection::connect(&socket) {
                     Ok(mut connection) => {
                         if connection.restart_if_changed(pid)? {
-                            return Self::serve(&owner, socket, &session, None);
+                            return Self::serve(&owner, socket, &session, None, conversations);
                         }
                         return Ok(Self {
+                            conversations,
                             socket,
                             instance: session,
                             pid,
@@ -77,7 +114,7 @@ impl Backend {
         let socket = Path::new(r"\\.\pipe").join(session);
         #[cfg(unix)]
         let socket = home.join("hc.sock");
-        Self::serve(&owner, socket, session, None)
+        Self::serve(&owner, socket, session, None, conversations)
     }
 
     /// If server.restart finished but its successor never came up, an old
@@ -92,7 +129,13 @@ impl Backend {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             )
         {
-            Self::serve(&owner, socket, &session, Some(previous))?;
+            Self::serve(
+                &owner,
+                socket,
+                &session,
+                Some(previous),
+                Conversations::default(),
+            )?;
         }
         Ok(())
     }
@@ -102,6 +145,7 @@ impl Backend {
         socket: PathBuf,
         session: &str,
         previous: Option<&Path>,
+        conversations: Conversations,
     ) -> io::Result<Self> {
         let binary = match env::var_os("GSP_HERDR") {
             Some(file) => PathBuf::from(file),
@@ -110,10 +154,19 @@ impl Backend {
                 .with_file_name("herdr")
                 .join(format!("herdr-core{}", env::consts::EXE_SUFFIX)),
         };
-        let config = owner.with_file_name("core-config");
+        let config = owner.with_file_name(CONFIG);
         let dir = config.join("herdr-core");
         fs::create_dir_all(&dir)?;
-        super::save(&dir.join("config.toml"), b"history_mb = 20\n".to_vec())?;
+        let file = dir.join("config.toml");
+        // Terminals kept across a core restart are still sized for the last window.
+        let size = fs::read_to_string(&file).ok().and_then(|text| {
+            let line = text.lines().find(|line| line.starts_with("headless"))?;
+            Some(format!("{line}\n"))
+        });
+        super::save(
+            &file,
+            format!("{SETTINGS}{}", size.unwrap_or_default()).into_bytes(),
+        )?;
         let mut command = super::background_command(&binary);
         command.env(gsp_herdr_client::config_variable(), config);
         // A launchd handoff would replace the PID we check before adopting or stopping the server.
@@ -161,6 +214,7 @@ impl Backend {
             return Err(e);
         }
         Ok(Self {
+            conversations,
             socket,
             instance: session.to_owned(),
             pid,
@@ -168,12 +222,53 @@ impl Backend {
         })
     }
 
-    pub fn create(
+    /// Clients attach their panes directly to this server.
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    pub fn instance(&self) -> &str {
+        &self.instance
+    }
+
+    fn control(&self) -> io::Result<Connection> {
+        let mut rpc = Connection::connect(&self.socket)?;
+        if rpc.pid()? != self.pid {
+            return Err(io::Error::other("foreign herdr-core"));
+        }
+        Ok(rpc)
+    }
+
+    // terminal.send pastes and submits text. pi needs two separate key events
+    // so it can flush its conversation and leave the alternate screen.
+    fn interrupt_agents<'a>(
         &self,
-        workspace: &Path,
-        agent: Option<&gsp_core::Agent>,
-        selected: Option<&Path>,
-    ) -> io::Result<String> {
+        agents: impl IntoIterator<Item = (&'a String, &'a LiveTerminal)>,
+    ) {
+        let mut keyboards: Vec<_> = agents
+            .into_iter()
+            .filter_map(|(terminal, live)| self.control().ok()?.keyboard(terminal, live.size).ok())
+            .collect();
+        if keyboards.is_empty() {
+            return;
+        }
+        for viewer in &mut keyboards {
+            let _ = viewer.input(b"\x03");
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        for viewer in &mut keyboards {
+            let _ = viewer.input(b"\x03");
+        }
+    }
+}
+
+impl Terminals for Backend {
+    fn live(&self) -> io::Result<Live> {
+        Connection::connect(&self.socket)?.live_terminals()
+    }
+
+    fn launch(&self, session: &Session, selected: Option<&Path>) -> io::Result<String> {
+        let workspace = session.workspace.as_path();
         if !workspace.is_absolute() || !workspace.is_dir() {
             return Err(Failure::WorkspaceNotFound(workspace.to_owned()).into());
         }
@@ -191,14 +286,18 @@ impl Backend {
                 workspace,
             );
         }
-        if let Some(agent) = agent {
+        if let Some(agent) = &session.agent {
             let adapter = gsp_agents::DEFAULT;
             let program = adapter.launcher()?;
             if agent.restricted {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             if let Some(id) = &agent.conversation {
-                return rpc.run_with_args(&program, &adapter.resume(workspace, id)?, workspace);
+                return rpc.run_with_args(
+                    &program,
+                    &self.conversations.resume(workspace, id)?,
+                    workspace,
+                );
             }
             return rpc.run(&program, workspace);
         }
@@ -211,44 +310,40 @@ impl Backend {
         rpc.run(&program, workspace)
     }
 
-    /// Clients attach their panes directly to this server.
-    pub fn socket(&self) -> &Path {
-        &self.socket
+    fn follow(&self, terminal: &str) -> io::Result<Feed> {
+        let mut viewer = Connection::connect(&self.socket)?.observe(terminal)?;
+        Ok(Box::new(move || match viewer.poll()? {
+            Some(Output::Bytes(data)) => Ok(Some(data)),
+            Some(Output::Closed) => Err(io::ErrorKind::UnexpectedEof.into()),
+            None => Ok(None),
+        }))
     }
 
-    pub fn live(&self) -> io::Result<Live> {
-        Connection::connect(&self.socket)?.live_terminals()
-    }
-
-    pub fn observe(&self, terminal: &str) -> io::Result<Viewer> {
-        Connection::connect(&self.socket)?.observe(terminal)
-    }
-
-    pub fn instance(&self) -> &str {
-        &self.instance
-    }
-
-    pub fn accepted(&self) -> Accepted {
+    fn accepted(&self) -> Accepted {
         Accepted::read(&self.instance).unwrap_or_default()
     }
 
-    pub fn running(&self, sessions: &[gsp_core::Session]) -> io::Result<usize> {
-        let live = self.live()?;
-        Ok(sessions
-            .iter()
-            .filter(|s| live.get(&s.terminal).is_some_and(|t| busy(s, t)))
-            .count())
-    }
-
-    fn control(&self) -> io::Result<Connection> {
-        let mut rpc = Connection::connect(&self.socket)?;
-        if rpc.pid()? != self.pid {
-            return Err(io::Error::other("foreign herdr-core"));
+    fn runs_under(&self, pid: u32, ancestor: u32) -> bool {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        if pid == ancestor {
+            return true;
         }
-        Ok(rpc)
+        let mut system = System::new();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
+        let mut current = Pid::from_u32(pid);
+        for _ in 0..32 {
+            let Some(parent) = system.process(current).and_then(|p| p.parent()) else {
+                return false;
+            };
+            if parent.as_u32() == ancestor {
+                return true;
+            }
+            current = parent;
+        }
+        false
     }
 
-    pub fn stop_session(&self, session: &gsp_core::Session, confirmed: bool) -> io::Result<bool> {
+    fn stop_session(&self, session: &Session, confirmed: bool) -> io::Result<bool> {
         let terminal = &session.terminal;
         let mut rpc = self.control()?;
         let Some(live) = rpc.live_terminals()?.remove(terminal) else {
@@ -285,29 +380,7 @@ impl Backend {
         Ok(true)
     }
 
-    // terminal.send pastes and submits text. pi needs two separate key events
-    // so it can flush its conversation and leave the alternate screen.
-    fn interrupt_agents<'a>(
-        &self,
-        agents: impl IntoIterator<Item = (&'a String, &'a LiveTerminal)>,
-    ) {
-        let mut keyboards: Vec<_> = agents
-            .into_iter()
-            .filter_map(|(terminal, live)| self.control().ok()?.keyboard(terminal, live.size).ok())
-            .collect();
-        if keyboards.is_empty() {
-            return;
-        }
-        for viewer in &mut keyboards {
-            let _ = viewer.input(b"\x03");
-        }
-        std::thread::sleep(Duration::from_millis(150));
-        for viewer in &mut keyboards {
-            let _ = viewer.input(b"\x03");
-        }
-    }
-
-    pub fn stop(&mut self, sessions: &[gsp_core::Session]) -> io::Result<()> {
+    fn stop(&mut self, sessions: &[Session]) -> io::Result<()> {
         let mut rpc = self.control()?;
         // Give all agents the same grace period, even with hundreds of rows.
         let live = rpc.live_terminals()?;

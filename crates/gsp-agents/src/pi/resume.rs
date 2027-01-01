@@ -1,9 +1,32 @@
-use super::{Report, history};
+use super::Report;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
-    path::Path,
+    path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// How pi says its conversation can be resumed.
+#[derive(Clone)]
+pub struct Resume {
+    pub argv: Vec<String>,
+    pub cwd: PathBuf,
+}
+
+impl Resume {
+    fn checked(argv: Vec<String>, cwd: PathBuf) -> Option<Self> {
+        let mut flags = argv.iter().enumerate().filter(|(_, a)| *a == "--session");
+        let (flag, _) = flags.next()?;
+        if flags.next().is_some() || argv.len() > 64 || argv[0] != "pi" {
+            return None;
+        }
+        valid(argv.get(flag + 1)?).then_some(Self { argv, cwd })
+    }
+
+    pub fn id(&self) -> &str {
+        let flag = self.argv.iter().position(|a| a == "--session").unwrap();
+        &self.argv[flag + 1]
+    }
+}
 
 pub fn valid(id: &str) -> bool {
     let edge = |b: &u8| b.is_ascii_alphanumeric();
@@ -42,55 +65,40 @@ pub fn parse(payload: &str) -> Option<Report> {
         return Some(Report::Clear { pid, time });
     }
     let (argv, cwd) = body.strip_prefix("argv=")?.split_once(":cwd=")?;
-    let cwd = std::path::PathBuf::from(decode(cwd)?);
-    let args = argv.split(',').map(decode).collect::<Option<Vec<_>>>()?;
-    if args.len() > 64
-        || args.first()? != "pi"
-        || args.iter().filter(|a| *a == "--session").count() != 1
-    {
-        return None;
-    }
-    let pos = args.iter().position(|a| a == "--session")?;
-    let id = args.get(pos + 1)?;
-    if !valid(id) {
-        return None;
-    }
-    Some(Report::Identity {
-        id: id.clone(),
-        title: None,
-        restricted: true,
-        argv: args,
-        reported_cwd: cwd,
-        resume_directory: Default::default(),
-        pid,
-        time,
-    })
+    let argv = argv.split(',').map(decode).collect::<Option<_>>()?;
+    let resume = Resume::checked(argv, decode(cwd)?.into())?;
+    Some(Report::Resume { pid, time, resume })
 }
 
-impl Report {
-    // Called only after the registry and foreground process confirm the report.
-    // Parsing terminal bytes alone must never trigger project settings reads.
-    pub fn validate(&mut self, workspace: &Path) -> bool {
-        let Self::Identity {
-            id,
-            title,
-            restricted,
-            argv,
-            reported_cwd,
-            resume_directory,
-            ..
-        } = self
-        else {
-            return true;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_complete_recent_reports_are_read() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let (now, mac) = (now.as_secs(), "af".repeat(32));
+        let wire = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|a| STANDARD.encode(a)).collect();
+            let (args, cwd) = (args.join(","), STANDARD.encode("/w"));
+            format!("pid=3:time={now}:argv={args}:cwd={cwd}:mac={mac}")
         };
-        let Some((name, folder, limited)) =
-            history::lookup(workspace, reported_cwd, id, &argv[1..])
-        else {
-            return false;
+        let good = wire(&["pi", "--session", "abc"]);
+        let Some(Report::Resume { pid: 3, resume, .. }) = parse(&good) else {
+            panic!("rejected {good}");
         };
-        *restricted = limited;
-        *resume_directory = folder;
-        *title = name;
-        true
+        assert_eq!(resume.id(), "abc");
+        for bad in [
+            wire(&["sh", "--session", "abc"]),
+            wire(&["pi", "--session"]),
+            wire(&["pi", "--session", "../abc"]),
+            wire(&["pi", "--session", "abc", "--session", "def"]),
+            wire(&["pi", "--session", "abc", "a\nb"]),
+            good.replace("pid=3", "pid=0"),
+            good.replace("mac=", "mac=bad-"),
+            good.replace(&now.to_string(), &(now - 61).to_string()),
+        ] {
+            assert!(parse(&bad).is_none(), "{bad}");
+        }
     }
 }

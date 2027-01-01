@@ -8,5 +8,5 @@ Graspace needs to know which conversation is active in a pane and whether the ag
 
 ## Consequences
 
-- Each agent needs its own adapter, and some report less than others. On Windows, Codex does not reliably say which conversation is active.
+- Each agent needs its own adapter, and some report less than others. On Windows we start Codex with `--no-daemon`, because its shared daemon hides which conversation a terminal shows. We start OpenCode with tabs off, so one terminal shows one conversation. When we can't tell which conversation is active, we leave it unknown instead of guessing.
 - A new pi conversation has no id until its first message, so its row stays provisional until then.

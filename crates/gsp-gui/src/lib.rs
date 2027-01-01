@@ -2,6 +2,7 @@
 mod fonts;
 mod images;
 mod input;
+mod keys;
 mod mac_menu;
 mod pane;
 mod pane_input;

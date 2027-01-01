@@ -18,14 +18,42 @@ pub(super) struct Page {
     scroll: ScrollHandle,
     archived: bool,
     sort: Sort,
-    pub(super) workspace: Option<u64>,
 }
 
 pub(super) struct Quick {
     restore: Option<FocusHandle>,
     input: Entity<InputState>,
-    index: usize,
+    highlight: Highlight,
     scroll: ScrollHandle,
+}
+
+/// The result that Enter opens. Results re-sort while sessions work, so it
+/// stays with its session instead of its position.
+#[derive(Default)]
+struct Highlight(Option<u64>);
+
+impl Highlight {
+    fn first(hits: &[&SessionRow]) -> Self {
+        Self(hits.first().map(|row| row.session.id))
+    }
+
+    fn index(&self, hits: &[&SessionRow]) -> usize {
+        hits.iter()
+            .position(|row| Some(row.session.id) == self.0)
+            .unwrap_or_default()
+    }
+
+    /// Returns the new position.
+    fn step(&mut self, hits: &[&SessionRow], up: bool) -> usize {
+        let index = self.index(hits);
+        let next = if up {
+            index.saturating_sub(1)
+        } else {
+            (index + 1).min(hits.len().saturating_sub(1))
+        };
+        self.0 = hits.get(next).map(|row| row.session.id);
+        next
+    }
 }
 
 fn symbol(row: &SessionRow) -> &'static str {
@@ -48,9 +76,8 @@ fn subtitle(row: &SessionRow) -> String {
 }
 
 impl Desktop {
-    pub(super) fn manage(&mut self, action: Action) {
-        self.error = None;
-        let _ = self.commands.send(Command::Manage(action, false));
+    pub(super) fn manage(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.send(Command::Manage(action, false), cx);
     }
 
     pub(super) fn confirm_action(&self, pending: Action, w: &mut Window, cx: &mut Context<Self>) {
@@ -134,12 +161,7 @@ impl Desktop {
                 .ok_text(action)
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| {
-                        let command = Command::Manage(pending, true);
-                        if matches!(pending, Action::Resume(_)) {
-                            this.start(command, cx);
-                        } else {
-                            let _ = this.commands.send(command);
-                        }
+                        this.send(Command::Manage(pending, true), cx);
                     });
                     true
                 })
@@ -156,9 +178,11 @@ impl Desktop {
         input.update(cx, |input, cx| input.focus(w, cx));
         cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                if let Some(q) = &mut this.sidebar.quick {
-                    q.index = 0;
+                if let Some(q) = this.sidebar.quick() {
+                    let hits = this.sidebar.search(&q.input.read(cx).value());
+                    let highlight = Highlight::first(&hits);
                     q.scroll.scroll_to_item(0);
+                    this.sidebar.quick_mut().unwrap().highlight = highlight;
                 }
                 cx.notify();
             }
@@ -168,35 +192,36 @@ impl Desktop {
     }
 
     pub(super) fn open_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar.browser = Some(Page {
+        let page = Page {
             input: self.search_input("Search active sessions", w, cx),
             scroll: ScrollHandle::new(),
             archived: false,
             sort: Sort::Updated,
-            workspace: None,
-        });
+        };
+        self.sidebar.browse(page);
         cx.notify();
     }
 
     fn open_row(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
-        self.leaving_quick = self.sidebar.quick.take();
+        self.leaving_quick = self.sidebar.close_quick();
         if !self.open(id, w, cx) {
-            self.start(Command::Restore(id), cx);
+            self.send(Command::Restore(id), cx);
         }
     }
 
     pub(super) fn open_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar.quick = Some(Quick {
+        let quick = Quick {
             restore: self.return_focus(w, cx),
             input: self.search_input("Search sessions and workspaces", w, cx),
-            index: 0,
+            highlight: Highlight::first(&self.sidebar.search("")),
             scroll: Default::default(),
-        });
+        };
+        self.sidebar.open_quick(quick);
         cx.notify();
     }
 
     fn close_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(quick) = self.sidebar.quick.take() {
+        if let Some(quick) = self.sidebar.close_quick() {
             self.restore_focus(&quick.restore, w, cx);
             self.leaving_quick = Some(quick);
         }
@@ -204,26 +229,21 @@ impl Desktop {
     }
 
     pub(super) fn quick_key(&mut self, key: &Keystroke, w: &mut Window, cx: &mut Context<Self>) {
-        let q = self.sidebar.quick.as_ref().unwrap();
+        let q = self.sidebar.quick().unwrap();
         let hits = self.sidebar.search(&q.input.read(cx).value());
-        let last = hits.len().saturating_sub(1);
-        let index = q.index.min(last);
         match key.key.as_str() {
             "escape" => self.close_quick(w, cx),
             "tab" => (),
             "enter" => {
-                if let Some(row) = hits.get(index) {
+                if let Some(row) = hits.get(q.highlight.index(&hits)) {
                     self.open_row(row.session.id, w, cx);
                 }
             }
             "up" | "down" => {
-                let q = self.sidebar.quick.as_mut().unwrap();
-                q.index = if key.key == "up" {
-                    index.saturating_sub(1)
-                } else {
-                    (index + 1).min(last)
-                };
-                q.scroll.scroll_to_item(q.index);
+                let mut highlight = Highlight(q.highlight.0);
+                q.scroll
+                    .scroll_to_item(highlight.step(&hits, key.key == "up"));
+                self.sidebar.quick_mut().unwrap().highlight = highlight;
             }
             _ => return,
         }
@@ -246,7 +266,7 @@ impl Desktop {
             space::SEARCH_TOP
         };
         let hits = self.sidebar.search(&q.input.read(cx).value());
-        let selected = q.index.min(hits.len().saturating_sub(1));
+        let selected = q.highlight.index(&hits);
         let mut results = div()
             .id("results")
             .track_scroll(&q.scroll)
@@ -328,7 +348,7 @@ impl Desktop {
                         cx,
                     )),
             )
-            .when(self.sidebar.quick.is_none(), |el| {
+            .when(self.sidebar.quick().is_none(), |el| {
                 el.child(div().absolute().inset_0().occlude())
             })
     }
@@ -354,7 +374,7 @@ impl Desktop {
                     .rounded(px(radius::CONTROL))
                     .when(page.archived == archived, |el| el.bg(rgb(colors.selected)))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        let page = this.sidebar.browser.as_mut().unwrap();
+                        let page = this.sidebar.browser_mut().unwrap();
                         page.archived = archived;
                         page.input.update(cx, |input, cx| {
                             input.set_placeholder(
@@ -390,7 +410,7 @@ impl Desktop {
                     menu = menu.item(PopupMenuItem::new(label).checked(current == sort).on_click(
                         move |_, _, cx| {
                             let _ = view.update(cx, |this, cx| {
-                                if let Some(page) = &mut this.sidebar.browser {
+                                if let Some(page) = this.sidebar.browser_mut() {
                                     page.sort = sort;
                                     cx.notify();
                                 }
@@ -401,7 +421,7 @@ impl Desktop {
                 menu
             },
         );
-        let current = page.workspace;
+        let current = self.sidebar.filter();
         let mut workspaces = self.sidebar.workspaces.clone();
         workspaces.extend(self.sidebar.archived_workspaces.iter().cloned());
         let label = current.map_or_else(
@@ -425,10 +445,8 @@ impl Desktop {
                             .checked(current == workspace)
                             .on_click(move |_, _, cx| {
                                 let _ = view.update(cx, |this, cx| {
-                                    if let Some(page) = &mut this.sidebar.browser {
-                                        page.workspace = workspace;
-                                        cx.notify();
-                                    }
+                                    this.sidebar.set_filter(workspace);
+                                    cx.notify();
                                 });
                             }),
                     );
@@ -467,7 +485,7 @@ impl Desktop {
             archived,
             &page.input.read(cx).value(),
             page.sort,
-            page.workspace,
+            self.sidebar.filter(),
         );
         let padding = px(if compact { space::MD } else { space::PAGE_X });
         let column = || {
@@ -554,9 +572,9 @@ impl Desktop {
                                     // Archiving or restoring removes the focused row.
                                     this.pane_focus(cx).focus(w, cx);
                                     if archived {
-                                        this.organize(Organize::Unarchive(id));
+                                        this.organize(Organize::Unarchive(id), cx);
                                     } else {
-                                        this.manage(Action::Archive(ListTarget::Session(id)));
+                                        this.manage(Action::Archive(ListTarget::Session(id)), cx);
                                     }
                                 })),
                         )
@@ -567,7 +585,7 @@ impl Desktop {
                                     .on_click(cx.listener(move |this, _, w, cx| {
                                         cx.stop_propagation();
                                         this.pane_focus(cx).focus(w, cx);
-                                        this.manage(Action::Remove(ListTarget::Session(id)));
+                                        this.manage(Action::Remove(ListTarget::Session(id)), cx);
                                     })),
                             )
                         })
@@ -598,7 +616,7 @@ impl Desktop {
                     .child("Sessions"),
             )
             .child(column().child(self.filters(page, compact, cx)))
-            .when_some(self.error.clone(), |el, message| el.child(message))
+            .when_some(self.error(), |el, message| el.child(message))
             .child(focus_scroll(
                 "browse-scroll",
                 &page.scroll,
@@ -620,4 +638,28 @@ impl Desktop {
                 cx,
             ))
     }
+}
+
+#[::core::prelude::v1::test]
+fn the_highlight_follows_its_session_when_results_reorder() {
+    let list = |rows| crate::sidebar::tests::list(rows);
+    let id = |sidebar: &gsp_core::Sidebar, highlight: &Highlight| {
+        let hits = sidebar.search("");
+        hits[highlight.index(&hits)].session.id
+    };
+    let mut sidebar = list(&[(1, "a"), (2, "b"), (3, "c")]);
+    let mut highlight = Highlight::first(&sidebar.search(""));
+    assert_eq!(id(&sidebar, &highlight), 3);
+    sidebar.rows[0].updated = 4;
+    assert_eq!(id(&sidebar, &highlight), 3);
+    highlight.step(&sidebar.search(""), false);
+    assert_eq!(id(&sidebar, &highlight), 2);
+    sidebar.rows[1].updated = 5;
+    assert_eq!(id(&sidebar, &highlight), 2);
+    assert_eq!(
+        highlight.step(&sidebar.search(""), true),
+        0,
+        "already first"
+    );
+    assert_eq!(id(&list(&[(7, "a"), (8, "b")]), &highlight), 8, "gone");
 }

@@ -1,31 +1,7 @@
 //! Keep output while the old terminal address is still valid.
 use super::*;
 use crate::backend::Live;
-
-pub(crate) trait Terminals {
-    fn live(&self) -> io::Result<Live>;
-    fn launch(&self, row: &Session, shell: Option<&Path>) -> io::Result<String>;
-    fn observe(&self, observers: &mut Observers, terminal: &str) -> io::Result<()>;
-    fn stop_session(&self, row: &Session, confirmed: bool) -> io::Result<bool>;
-}
-
-impl Terminals for Backend {
-    fn live(&self) -> io::Result<Live> {
-        self.live()
-    }
-
-    fn launch(&self, row: &Session, shell: Option<&Path>) -> io::Result<String> {
-        self.create(&row.workspace, row.agent.as_ref(), shell)
-    }
-
-    fn observe(&self, observers: &mut Observers, terminal: &str) -> io::Result<()> {
-        observers.attach(self, terminal)
-    }
-
-    fn stop_session(&self, row: &Session, confirmed: bool) -> io::Result<bool> {
-        self.stop_session(row, confirmed)
-    }
-}
+use gsp_agents::Conversations;
 
 fn screens(instance: &str) -> Option<PathBuf> {
     gsp_herdr_client::Accepted::directory(instance).map(|dir| dir.join("screens"))
@@ -39,9 +15,9 @@ fn retire(records: &mut Store, output: &mut Output) -> io::Result<()> {
 }
 
 impl Sessions {
-    pub fn start(home: &Path) -> io::Result<Self> {
+    pub fn start(home: &Path, conversations: Conversations) -> io::Result<Self> {
         let mut records = Store::load(home)?;
-        let backend = Backend::start(home, |previous| {
+        let backend = Backend::start(home, conversations.clone(), |previous| {
             // The daemon may have been offline when the old core exited.
             retire(
                 &mut records,
@@ -59,18 +35,19 @@ impl Sessions {
             output: Output::new(home, screens(backend.instance())),
             backend,
             records,
-            observers: Observers::default(),
+            observers: Observers::new(conversations),
+            retry: Retry::default(),
         })
     }
+}
 
+impl<B: Terminals> Sessions<B> {
     pub fn stop(&mut self) -> io::Result<()> {
         self.records.change(|r| r.expire())?;
         self.backend.stop(self.records.rows())?;
         retire(&mut self.records, &mut self.output)
     }
-}
 
-impl<B: Terminals> Sessions<B> {
     pub(super) fn keep_ended(&mut self) {
         self.output
             .tick(self.records.rows(), || self.backend.live());
@@ -133,10 +110,10 @@ impl<B: Terminals> Sessions<B> {
         }
         let terminal = self.backend.launch(&session, shell)?;
         relaunch(&mut session, terminal);
-        let recorded = self
-            .backend
-            .observe(&mut self.observers, &session.terminal)
-            .and_then(|()| self.records.change(|r| r.launched(session.clone())));
+        let recorded = self.backend.follow(&session.terminal).and_then(|feed| {
+            self.observers.attach(&session.terminal, Some(feed));
+            self.records.change(|r| r.launched(session.clone()))
+        });
         if let Err(error) = recorded {
             // Nothing would ever show or stop a terminal without a row.
             self.backend.stop_session(&session, true)?;

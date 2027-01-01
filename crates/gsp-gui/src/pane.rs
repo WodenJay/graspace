@@ -25,7 +25,7 @@ pub struct Pane {
     pub(super) family: SharedString,
     images: render::Textures,
     pub(crate) composition: input::Composition,
-    pub(crate) pending_chars: usize,
+    pub(crate) draft: crate::keys::Draft,
     blink_on: bool,
 }
 #[::core::prelude::v1::test]
@@ -252,7 +252,7 @@ impl Pane {
                 ..Default::default()
             }),
             composition: Default::default(),
-            pending_chars: 0,
+            draft: Default::default(),
             blink_on: true,
             error: None,
         }

@@ -1,46 +1,11 @@
-use crate::{pane::Pane, pane_input::PaneInput, shell::Input};
+use crate::{
+    keys::{self, Act, Pasted},
+    pane::Pane,
+    pane_input::PaneInput,
+    shell::Input,
+};
 use gpui_kit::*;
-use gsp_terminal::KeyPress;
 use std::ops::Range;
-
-pub(crate) fn command(mods: Modifiers) -> bool {
-    command_for(mods, cfg!(target_os = "macos"))
-}
-
-pub(crate) fn shortcut_modifiers(key: &Keystroke, macos: bool) -> bool {
-    // macOS reserves Command+Tab for switching apps.
-    let use_command = macos && !key.key.eq_ignore_ascii_case("tab");
-    command_for(key.modifiers, use_command) && !key.modifiers.alt
-}
-
-fn command_for(mods: Modifiers, use_command: bool) -> bool {
-    if use_command {
-        mods.platform && !mods.control
-    } else {
-        mods.control && !mods.platform
-    }
-}
-
-fn native_text(key: &Keystroke, mac_layout: Option<&str>) -> bool {
-    if key.modifiers.control {
-        return false;
-    }
-    if key.modifiers.alt {
-        // US layouts conventionally use Option as Alt (e.g. Alt+B, not ∫).
-        // Other layouts need native Option translations, including dead keys.
-        return !matches!(
-            mac_layout,
-            None | Some(
-                "com.apple.keylayout.US"
-                    | "com.apple.keylayout.USInternational"
-                    | "com.apple.keylayout.ABC"
-            )
-        ) && key.key_char.as_deref().is_some_and(|text| {
-            text != key.key && !text.is_empty() && !text.contains(char::is_control)
-        });
-    }
-    key.key_char.is_some() || key.key == "space" || key.key.chars().count() == 1
-}
 
 pub fn init(cx: &mut App) {
     cx.bind_keys(bindings(cfg!(target_os = "macos")));
@@ -111,9 +76,7 @@ impl Pane {
         el.on_action(cx.listener(|this, _: &Copy, _, _| this.copy_or_interrupt()))
             .on_action(cx.listener(|this, _: &SelectAll, _, _| this.select_all()))
             .on_action(cx.listener(|this, _: &Paste, window, cx| {
-                if this.live && this.composition.text.is_empty() {
-                    this.paste_clipboard(window, cx);
-                }
+                this.paste_clipboard(window, cx);
             }))
     }
 
@@ -123,58 +86,40 @@ impl Pane {
         }
     }
 
+    fn state(&self) -> keys::State {
+        keys::State {
+            live: self.live,
+            finding: self.reading.query.is_some(),
+            composing: !self.composition.text.is_empty(),
+            running_agent: self.running_agent,
+        }
+    }
+
     pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus.is_focused(window)
-            || event.prefer_character_input
-            || !self.composition.text.is_empty()
-        {
+        if !self.focus.is_focused(window) {
             return;
         }
-        if self.reading_key(event, cx) {
-            cx.stop_propagation();
-            return;
-        }
-        if !self.live {
-            return;
-        }
-        let key = &event.keystroke;
-        let name = key.key.as_str();
-        let mods = key.modifiers;
-        if shortcut_modifiers(key, cfg!(target_os = "macos")) {
-            match name {
-                "v" if !mods.shift => {
-                    self.paste_clipboard(window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                "tab" | "+" | "-" | "=" => return,
-                "n" | "p" | "f" | "b" if mods.shift => return,
-                _ => (),
+        let layout = keys::layout(cx);
+        match keys::key(event, self.state(), keys::Platform::current(&layout)) {
+            Act::Pass => return,
+            Act::Ignore => (),
+            Act::Copy => self.copy_or_interrupt(),
+            Act::Paste => self.paste_clipboard(window, cx),
+            Act::Zoom(delta) => self.zoom(delta, cx),
+            Act::OpenFind => self.set_query(Some(String::new()), cx),
+            Act::CloseFind => self.set_query(None, cx),
+            Act::EraseFind => {
+                let mut query = self.reading.query.clone();
+                query.as_mut().map(String::pop);
+                self.set_query(query, cx);
             }
-        }
-        // Printable text has one owner: native text input, including dead keys and AltGr.
-        let layout = cfg!(target_os = "macos").then(|| cx.keyboard_layout().id());
-        if mods.platform || native_text(key, layout) {
-            return;
-        }
-        // Track edits without retaining terminal input. Empty returns and
-        // selection keys should not move a session in the activity list.
-        let submit = name == "enter" && mods == Modifiers::default();
-        let submitted = submit && std::mem::take(&mut self.pending_chars) > 0;
-        match name {
-            "escape" => self.pending_chars = 0,
-            "c" | "u" if mods.control => self.pending_chars = 0,
-            "backspace" | "delete" => self.pending_chars = self.pending_chars.saturating_sub(1),
-            _ => {}
-        }
-        let sent = self.tx.send(Input::Key(KeyPress {
-            key: name.into(),
-            shift: mods.shift,
-            control: mods.control,
-            alt: mods.alt,
-        }));
-        if submitted && sent.is_ok() {
-            cx.emit(crate::pane::Submitted);
+            Act::StepFind { back } => self.find(back, cx),
+            Act::Send(key) => {
+                let submitted = self.draft.key(&key);
+                if self.tx.send(Input::Key(key)).is_ok() && submitted {
+                    cx.emit(crate::pane::Submitted);
+                }
+            }
         }
         cx.stop_propagation();
     }
@@ -221,24 +166,19 @@ impl Pane {
 
 impl EntityInputHandler for Pane {
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
-        if self.reading.query.is_some() {
-            if let Some(text) = item.text() {
+        match keys::paste(&item, self.state()) {
+            Pasted::Find(text) => {
                 self.find_text(&text, cx);
             }
-            return;
-        }
-        // Spreadsheets can include a bitmap alongside the copied cells.
-        if let Some(text) = item.text().filter(|text| !text.is_empty()) {
-            self.pending_chars += text.trim().chars().count();
-            let _ = self.tx.send(Input::Paste(text));
-        } else if self.running_agent
-            && item
-                .entries()
-                .iter()
-                .any(|e| matches!(e, ClipboardEntry::Image(_)))
-        {
-            self.pending_chars += 1;
-            let _ = self.tx.send(Input::Bytes(vec![0x16]));
+            Pasted::Text(text) => {
+                self.draft.text(&text);
+                let _ = self.tx.send(Input::Paste(text));
+            }
+            Pasted::Image => {
+                self.draft.image();
+                let _ = self.tx.send(Input::Bytes(vec![0x16]));
+            }
+            Pasted::Nothing => (),
         }
     }
 
@@ -251,7 +191,7 @@ impl EntityInputHandler for Pane {
     ) {
         self.unmark_text(window, cx);
         if self.focus.is_focused(window) && !text.is_empty() && !self.find_text(text, cx) {
-            self.pending_chars += text.trim().chars().count();
+            self.draft.text(text);
             let _ = self.tx.send(Input::Bytes(text.as_bytes().to_vec()));
         }
     }
@@ -345,7 +285,7 @@ impl EntityInputHandler for Pane {
 
 #[cfg(test)]
 mod tests {
-    use super::{Keystroke, Modifiers, native_text, shortcut_modifiers};
+    use super::Keystroke;
 
     #[test]
     fn mac_window_shortcuts_work_with_terminal_focus() {
@@ -376,55 +316,5 @@ mod tests {
                 "{key} should invoke {title}"
             );
         }
-    }
-
-    #[test]
-    fn session_switching_uses_control_even_on_macos() {
-        let shortcut = |keys, macos| shortcut_modifiers(&Keystroke::parse(keys).unwrap(), macos);
-        for macos in [true, false] {
-            assert!(shortcut("ctrl-tab", macos));
-            assert!(shortcut("ctrl-shift-tab", macos));
-            for keys in [
-                "tab",
-                "shift-tab",
-                "cmd-tab",
-                "cmd-shift-tab",
-                "ctrl-alt-tab",
-                "ctrl-cmd-tab",
-            ] {
-                assert!(!shortcut(keys, macos), "{keys}");
-            }
-            assert_eq!(shortcut("cmd-shift-n", macos), macos);
-            assert_eq!(shortcut("ctrl-shift-n", macos), !macos);
-        }
-    }
-
-    #[test]
-    fn option_types_layout_characters_without_losing_alt_shortcuts() {
-        let mut key = Keystroke {
-            modifiers: Modifiers::alt(),
-            ..Default::default()
-        };
-        // GPUI folds Shift+7 into "/" on German keyboards.
-        for (name, text) in [
-            ("l", "@"),
-            ("5", "["),
-            ("8", "{"),
-            ("7", "|"),
-            ("/", "\\"),
-            ("e", "€"),
-        ] {
-            key.key = name.into();
-            key.key_char = Some(text.into());
-            assert!(native_text(&key, Some("com.apple.keylayout.German")));
-            assert!(!native_text(&key, None));
-        }
-        key.key = "b".into();
-        key.key_char = Some("∫".into());
-        assert!(!native_text(&key, Some("com.apple.keylayout.US")));
-        assert!(!native_text(&key, Some("com.apple.keylayout.ABC")));
-        key.key = "left".into();
-        key.key_char = None;
-        assert!(!native_text(&key, Some("com.apple.keylayout.German")));
     }
 }
