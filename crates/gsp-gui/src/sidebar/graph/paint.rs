@@ -30,6 +30,7 @@ pub fn connector(color: u32) -> impl IntoElement {
 
 pub fn graph(row: &Row, c: Colors, width: f32) -> impl IntoElement {
     let node = row.node;
+    let through = row.through.clone();
     let above = row.above.clone();
     let below = row.below.clone();
     let label = row
@@ -54,7 +55,11 @@ pub fn graph(row: &Row, c: Colors, width: f32) -> impl IntoElement {
                     );
                 }
             }
-            for (lines, other, sign) in [(&above, &below, -1.), (&below, &above, 1.)] {
+            for (lines, sign, end) in [
+                (&through, -1., HEIGHT / 2.),
+                (&above, -1., 0.),
+                (&below, 1., 0.),
+            ] {
                 for line in lines {
                     let mut path = PathBuilder::stroke(px(2.));
                     if line.dashed {
@@ -62,8 +67,8 @@ pub fn graph(row: &Row, c: Colors, width: f32) -> impl IntoElement {
                     }
                     let left = x(line.lane);
                     path.move_to(at(left, sign * HEIGHT / 2.));
-                    if left == center || other.iter().any(|l| l.lane == line.lane) {
-                        path.line_to(at(left, 0.));
+                    if end != 0. || left == center {
+                        path.line_to(at(left, end));
                     } else {
                         path.line_to(at(left, sign * 7.));
                         path.curve_to(at(left + (center - left).signum() * 7., 0.), at(left, 0.));

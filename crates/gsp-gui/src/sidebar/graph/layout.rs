@@ -27,6 +27,7 @@ pub struct Row {
     pub date: u64,
     pub base: bool,
     pub node: Line,
+    pub through: Vec<Line>,
     pub above: Vec<Line>,
     pub below: Vec<Line>,
 }
@@ -83,7 +84,7 @@ pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Ro
             color,
             dashed: true,
         };
-        let above = tracks.iter().map(|t| t.line).collect();
+        let through = tracks.iter().map(|t| t.line).collect();
         if !tree.head.is_empty() {
             tracks.push(Track {
                 target: &tree.head,
@@ -103,8 +104,13 @@ pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Ro
             date: changes.changed_ms / 1000,
             base: false,
             node,
-            above,
-            below: tracks.iter().map(|t| t.line).collect(),
+            through,
+            above: vec![],
+            below: if tree.head.is_empty() {
+                vec![]
+            } else {
+                vec![node]
+            },
         });
     }
     if let Some(base) = base
@@ -137,12 +143,16 @@ pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Ro
             }
             Some((name, color))
         };
-        let above = tracks.iter().map(|t| t.line).collect();
-        let inherited = tracks
+        // A lane can terminate here and be reused by a different parent below.
+        let above: Vec<_> = tracks
             .iter()
             .filter(|t| t.target == id)
-            .min_by_key(|t| (t.line.dashed, t.line.lane))
-            .map(|t| t.line);
+            .map(|t| t.line)
+            .collect();
+        let inherited = above
+            .iter()
+            .copied()
+            .min_by_key(|line| (line.dashed, line.lane));
         let mut node = if Some(id) == spine {
             spine = commit.parents.first().map(String::as_str);
             Line {
@@ -159,6 +169,7 @@ pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Ro
         };
         node.dashed = false;
         tracks.retain(|t| t.target != id);
+        let through: Vec<_> = tracks.iter().map(|t| t.line).collect();
         for (i, parent) in commit.parents.iter().enumerate() {
             let line = if i == 0 {
                 node
@@ -185,7 +196,8 @@ pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Ro
             base: on_base,
             node,
             above,
-            below: tracks.iter().map(|t| t.line).collect(),
+            below: tracks[through.len()..].iter().map(|t| t.line).collect(),
+            through,
         });
     }
     let lanes = rows
