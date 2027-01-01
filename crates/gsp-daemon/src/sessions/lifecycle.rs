@@ -17,7 +17,7 @@ fn retire(records: &mut Store, output: &mut Output) -> io::Result<()> {
 impl Sessions {
     pub fn start(home: &Path, conversations: Conversations) -> io::Result<Self> {
         let mut records = Store::load(home)?;
-        let backend = Backend::start(home, conversations.clone(), |previous| {
+        let backend = Backend::start(home, |previous| {
             // The daemon may have been offline when the old core exited.
             retire(
                 &mut records,
@@ -108,7 +108,8 @@ impl<B: Terminals> Sessions<B> {
         if session.workspace_id == gsp_core::PLAYGROUND {
             std::fs::create_dir_all(&session.workspace)?;
         }
-        let terminal = self.backend.launch(&session, shell)?;
+        let args = self.observers.conversations.arguments(&session)?;
+        let terminal = self.backend.launch(&session, shell, &args)?;
         relaunch(&mut session, terminal);
         let recorded = self.backend.follow(&session.terminal).and_then(|feed| {
             self.observers.attach(&session.terminal, Some(feed));

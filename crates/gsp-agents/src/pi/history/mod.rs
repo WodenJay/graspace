@@ -7,26 +7,27 @@ use std::{
 };
 
 mod record;
-pub use record::{Conversation, Event};
+use crate::Conversation;
 
 mod storage;
 use storage::Storage;
 pub use storage::{Conversations, HistoryRoots};
 
-/// A confirmed report's conversation, as found on disk.
-pub struct Identity {
-    pub id: String,
-    pub title: Option<String>,
-    /// Resuming would drop options the agent was started with.
-    pub restricted: bool,
-    pub directory: PathBuf,
-}
-
-impl Conversations {
+use crate::Identity;
+impl crate::History for Conversations {
+    fn scan(&self, directories: &[PathBuf]) -> Box<dyn crate::Scan> {
+        Box::new(self.roots(directories.to_vec()))
+    }
+    fn messages(&self) -> Box<dyn crate::Messages> {
+        Box::new(Messages {
+            conversations: self.clone(),
+            ..Default::default()
+        })
+    }
     /// Call only once herdr-core and the foreground process confirm the report.
     /// Terminal bytes alone must never trigger project settings reads.
-    pub fn identify(&self, workspace: &Path, resume: &super::Resume) -> Option<Identity> {
-        let (cwd, id) = (&resume.cwd, resume.id());
+    fn identify(&self, workspace: &Path, resume: &super::Resume) -> Option<Identity> {
+        let (cwd, id) = (&resume.cwd, resume.id.as_str());
         let (reader, directory, storage) = self.find(workspace, Some(cwd), id)?;
         Some(Identity {
             id: id.to_owned(),
@@ -37,13 +38,15 @@ impl Conversations {
     }
 
     /// The arguments that resume a conversation.
-    pub fn resume<'a>(&self, workspace: &Path, id: &'a str) -> std::io::Result<[&'a str; 2]> {
+    fn resume<'a>(&self, workspace: &Path, id: &'a str) -> std::io::Result<Vec<&'a str>> {
         if !super::resume::valid(id) || self.open(workspace, id).is_none() {
             return Err(gsp_core::Failure::ConversationNotFound.into());
         }
-        Ok(["--session", id])
+        Ok(vec!["--session", id])
     }
+}
 
+impl Conversations {
     // Never open a path supplied by terminal output. Confirm the exact local id
     // before allowing a resume (the CLI also accepts ambiguous id prefixes).
     fn open(&self, workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
@@ -118,6 +121,18 @@ fn lookup_title(reader: impl BufRead) -> Option<String> {
     record::scan(reader, |_, _| {}).ok().flatten()
 }
 
+impl crate::Scan for HistoryRoots {
+    fn read(&self, path: &Path, nested: bool) -> std::io::Result<Option<Conversation>> {
+        record::read(path, nested)
+    }
+    fn resumable(&self, path: &Path, record: &Conversation) -> bool {
+        record::resumable_at(record, path, self)
+    }
+    fn visit(&self, add: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {
+        self.visit(add);
+    }
+}
+
 impl HistoryRoots {
     /// Calls `add` once per history file, with whether a subagent wrote it.
     pub fn visit(&self, mut add: impl FnMut(PathBuf, SystemTime, u64, bool)) {
@@ -182,7 +197,8 @@ struct Message<'a> {
 
 // The first user message is persisted *before* the first identity report.
 // Later messages append to that same file, even while no GUI is attached.
-pub struct Messages {
+struct Messages {
+    conversations: Conversations,
     since: SystemTime,
     preview: super::preview::Preview,
     current: Option<(String, BufReader<fs::File>)>,
@@ -192,14 +208,15 @@ impl Default for Messages {
     fn default() -> Self {
         Self {
             since: SystemTime::now(),
+            conversations: Conversations::default(),
             preview: Default::default(),
             current: None,
         }
     }
 }
 
-impl Messages {
-    pub fn detail(&self, status: gsp_core::Status, message: Option<&str>) -> Option<String> {
+impl crate::Messages for Messages {
+    fn detail(&self, status: gsp_core::Status, message: Option<&str>) -> Option<String> {
         if let Some(detail) = self.preview.detail(status) {
             return Some(detail.to_owned());
         }
@@ -212,7 +229,7 @@ impl Messages {
         }
     }
 
-    pub fn sent(&mut self, conversations: &Conversations, row: &gsp_core::Session) -> bool {
+    fn sent(&mut self, row: &gsp_core::Session) -> bool {
         let Some(id) = row
             .running_agent()
             .filter(|a| a.duplicate.is_none())
@@ -228,7 +245,7 @@ impl Messages {
         if initial {
             self.current = None;
             self.preview = Default::default();
-            let Some(mut reader) = conversations.open(&row.workspace, id) else {
+            let Some(mut reader) = self.conversations.open(&row.workspace, id) else {
                 return false;
             };
             // Bound the initial read when resuming, then follow only appended records.

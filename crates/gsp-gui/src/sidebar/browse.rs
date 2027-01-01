@@ -93,8 +93,9 @@ impl Desktop {
             Action::Remove(ListTarget::Workspace(id)) => (
                 "Remove this workspace?",
                 format!(
-                    "This stops any running sessions in “{}” and removes all sessions, including archived ones, and their saved output. Your files and pi conversations stay on disk.",
-                    self.sidebar.workspace(id).name
+                    "This stops any running sessions in “{}” and removes all sessions, including archived ones, and their saved output. Your files and {} conversations stay on disk.",
+                    self.sidebar.workspace(id).name,
+                    gsp_agents::DEFAULT.name(),
                 ),
                 "Remove workspace",
             ),
@@ -129,7 +130,8 @@ impl Desktop {
                     Action::Remove(_) if row.live => (
                         "Remove this session?",
                         format!(
-                            "“{name}” will stop and its saved output will be deleted. Your files and pi conversations stay on disk."
+                            "“{name}” will stop and its saved output will be deleted. Your files and {} conversations stay on disk.",
+                            gsp_agents::DEFAULT.name()
                         ),
                         "Stop and remove",
                     ),

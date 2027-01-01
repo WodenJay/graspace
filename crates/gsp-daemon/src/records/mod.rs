@@ -215,7 +215,9 @@ impl Records {
         self.rows.iter().chain(self.pending()).map(|s| s.id)
     }
 
-    pub fn removed_conversations(&self) -> &std::collections::BTreeSet<String> {
+    pub fn removed_conversations(
+        &self,
+    ) -> &std::collections::BTreeSet<(gsp_core::AgentKind, String)> {
         &self.organization.removed
     }
 
@@ -235,8 +237,8 @@ impl Records {
         else {
             return Err(io::ErrorKind::NotFound.into());
         };
-        if let Some(key) = row.agent.as_ref().and_then(|a| a.conversation.as_ref()) {
-            self.organization.removed.remove(key);
+        if let Some(key) = row.agent.as_ref().and_then(|a| a.key()) {
+            self.organization.removed.remove(&key);
         }
         self.rows.push(row);
         self.rows.sort_by_key(|r| self.organization.updated(r.id));
@@ -327,13 +329,25 @@ impl Records {
 
     /// Records that an agent reports from a terminal. One that starts after an
     /// earlier agent exited to its shell gets a row of its own.
-    pub fn start_reporting(&mut self, terminal: &str) -> Option<&mut Agent> {
+    pub fn start_reporting(
+        &mut self,
+        terminal: &str,
+        kind: gsp_core::AgentKind,
+    ) -> Option<&mut Agent> {
         let row = self.at(terminal)?;
         if row.agent.is_some() && row.running_agent().is_none() {
-            self.new_conversation(terminal, Agent::default(), None);
+            self.new_conversation(
+                terminal,
+                Agent {
+                    kind,
+                    ..Default::default()
+                },
+                None,
+            );
         }
         let row = self.rows.iter_mut().find(|row| row.terminal == terminal)?;
         Some(row.agent.get_or_insert_with(|| Agent {
+            kind,
             launch: Launch::InShell,
             ..Default::default()
         }))
@@ -395,19 +409,19 @@ impl Records {
         let target = find(&|row| {
             row.agent
                 .as_ref()
-                .is_some_and(|a| a.conversation == incoming.conversation)
+                .is_some_and(|a| a.kind == incoming.kind && a.conversation == incoming.conversation)
         });
         let Some(current) = &mut self.rows[source].agent else {
             return;
         };
-        if let Some(key) = &incoming.conversation {
-            self.organization.removed.remove(key);
+        if let Some(key) = incoming.key() {
+            self.organization.removed.remove(&key);
             if self
                 .organization
                 .pending
                 .as_ref()
                 .and_then(|s| s.row.agent.as_ref())
-                .and_then(|a| a.conversation.as_ref())
+                .and_then(|a| a.key())
                 == Some(key)
                 && let Some(pending) = self.organization.pending.take()
             {

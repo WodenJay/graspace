@@ -32,6 +32,7 @@ pub struct Workspace {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PastConversation {
+    pub kind: crate::AgentKind,
     pub id: String,
     pub title: String,
     pub last_used: i64,

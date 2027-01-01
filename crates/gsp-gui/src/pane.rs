@@ -14,7 +14,7 @@ use std::{
 
 pub struct Pane {
     pub live: bool,
-    pub(crate) running_agent: bool,
+    pub(crate) running_agent: Option<gsp_core::AgentKind>,
     pub frame: Arc<Frame>,
     pub focus: FocusHandle,
     pub error: Option<String>,
@@ -178,7 +178,7 @@ impl Pane {
         let family = settings.font.clone().into();
         let metrics = Metrics::new(&family, settings.font_size.into(), cx);
         let live = shell.live;
-        let running_agent = shell.session.running_agent().is_some();
+        let running_agent = shell.session.running_agent().map(|a| a.kind);
         // Attach before the first layout. The measured terminal surface takes over below.
         let viewport = window.viewport_size();
         let grid = cells(

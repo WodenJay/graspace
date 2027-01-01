@@ -384,7 +384,7 @@ fn playground_resume() -> io::Result<()> {
     }
     let mut daemon = Daemon(command.spawn()?);
     let client = connect(home)?;
-    let session = client.create_agent(PLAYGROUND)?;
+    let session = client.create_agent(PLAYGROUND, gsp_agents::DEFAULT.kind())?;
     let original = &session.workspace;
     assert_eq!(original, &alias.join("graspace-playground"));
     // Resolve the entire path, including short ancestors like RUNNER~1 on CI.
@@ -923,7 +923,8 @@ fn conversations() -> io::Result<()> {
     let program = stub_pi(home)?;
     let mut daemon = start(home, &env::current_exe()?)?;
     let client = connect(home)?;
-    let session = client.create_agent(client.add_workspace(home)?.id)?;
+    let session =
+        client.create_agent(client.add_workspace(home)?.id, gsp_agents::DEFAULT.kind())?;
     let rows = client.sidebar()?.rows;
     assert_eq!(rows[0].session, session);
     assert_eq!(rows[0].title(), "New session");
@@ -1052,7 +1053,8 @@ fn conversations() -> io::Result<()> {
         std::fs::read(home.join("argv"))?,
         serde_json::to_vec(&serde_json::json!([program, "--session", "abc"]))?
     );
-    let provisional = client.create_agent(client.add_workspace(home)?.id)?;
+    let provisional =
+        client.create_agent(client.add_workspace(home)?.id, gsp_agents::DEFAULT.kind())?;
     let titles = |client: &Client| -> io::Result<Vec<_>> {
         Ok(client
             .sidebar()?

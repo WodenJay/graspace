@@ -277,10 +277,10 @@ impl Desktop {
                 if remember {
                     self.remember_selection();
                 }
-                // pi can start or exit without replacing the terminal pane.
+                // An agent can start or exit without replacing the terminal pane.
                 if !close && let (Some(pane), Some(row)) = (&self.pane, self.sidebar.current()) {
                     pane.update(cx, |pane, _| {
-                        pane.running_agent = row.session.running_agent().is_some()
+                        pane.running_agent = row.session.running_agent().map(|a| a.kind)
                     });
                 }
                 if close && self.pane.take().is_some() {

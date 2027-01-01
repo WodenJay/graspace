@@ -1,36 +1,12 @@
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize, Deserialize)]
-pub struct Conversation {
-    pub id: String,
-    pub directory: PathBuf,
-    pub started: i64,
-    pub last_used: i64,
-    pub subagent: bool,
-    pub title: String,
-    pub events: Vec<Event>,
-}
-
-// Keep entry identity, not just per-file totals: forks copy (id, timestamp)
-// pairs. Usage can count these once without losing abandoned branches or
-// subagent costs. Turns are counted only for non-subagent conversations.
-#[derive(Serialize, Deserialize)]
-pub struct Event {
-    pub id: String,
-    pub timestamp: i64,
-    pub turn: bool,
-    pub model: Option<String>,
-    pub provider: Option<String>,
-    pub tokens: u64,
-    pub cost: f64,
-}
-
+use crate::{Conversation, Event};
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Usage {
@@ -127,74 +103,73 @@ pub(super) fn local(path: &Path) -> bool {
     path.is_absolute()
 }
 
-impl Conversation {
-    // pi names the folder and writes the header from the same cwd, so its
-    // spelling must match here. Opening a known workspace also resolves links.
-    pub fn resumable_at(&self, path: &Path, roots: &super::HistoryRoots) -> bool {
-        !self.subagent
-            && super::super::resume::valid(&self.id)
-            && roots
-                .directory(&self.directory)
-                .is_some_and(|dir| path.parent() == Some(&dir))
+// pi names the folder and writes the header from the same cwd, so its
+// spelling must match here. Opening a known workspace also resolves links.
+pub fn resumable_at(record: &Conversation, path: &Path, roots: &super::HistoryRoots) -> bool {
+    !record.subagent
+        && super::super::resume::valid(&record.id)
+        && roots
+            .directory(&record.directory)
+            .is_some_and(|dir| path.parent() == Some(&dir))
+}
+
+pub fn read(path: &Path, subagent: bool) -> io::Result<Option<Conversation>> {
+    let reader = BufReader::with_capacity(128 * 1024, File::open(path)?);
+    parse(reader, subagent)
+}
+
+fn parse(mut reader: impl BufRead, subagent: bool) -> io::Result<Option<Conversation>> {
+    let Some(header) = header(&mut reader)? else {
+        return Ok(None);
+    };
+    // A damaged header must not make the background scan contact a UNC share.
+    if !local(&header.cwd) {
+        return Ok(None);
     }
 
-    pub fn read(path: &Path, subagent: bool) -> io::Result<Option<Self>> {
-        let reader = BufReader::with_capacity(128 * 1024, File::open(path)?);
-        Self::parse(reader, subagent)
-    }
-
-    fn parse(mut reader: impl BufRead, subagent: bool) -> io::Result<Option<Self>> {
-        let Some(header) = header(&mut reader)? else {
-            return Ok(None);
+    let Ok(start) = header.timestamp.unwrap_or_default().parse::<Timestamp>() else {
+        return Ok(None);
+    };
+    let mut record = Conversation {
+        kind: crate::Adapter::kind(&crate::pi::Pi),
+        id: header.id,
+        directory: header.cwd,
+        started: start.as_millisecond(),
+        last_used: start.as_millisecond(),
+        subagent,
+        title: String::new(),
+        events: Vec::new(),
+    };
+    record.title = scan(reader, |entry, turn| {
+        let Ok(time) = entry.timestamp.unwrap_or_default().parse::<Timestamp>() else {
+            return;
         };
-        // A damaged header must not make the background scan contact a UNC share.
-        if !local(&header.cwd) {
-            return Ok(None);
+        let timestamp = time.as_millisecond();
+        record.last_used = record.last_used.max(timestamp);
+        let message = entry.message.unwrap_or_default();
+        let usage = message.usage.or(entry.usage);
+        if !turn && usage.is_none() {
+            return;
         }
-
-        let Ok(start) = header.timestamp.unwrap_or_default().parse::<Timestamp>() else {
-            return Ok(None);
-        };
-        let mut record = Self {
-            id: header.id,
-            directory: header.cwd,
-            started: start.as_millisecond(),
-            last_used: start.as_millisecond(),
-            subagent,
-            title: String::new(),
-            events: Vec::new(),
-        };
-        record.title = scan(reader, |entry, turn| {
-            let Ok(time) = entry.timestamp.unwrap_or_default().parse::<Timestamp>() else {
-                return;
-            };
-            let timestamp = time.as_millisecond();
-            record.last_used = record.last_used.max(timestamp);
-            let message = entry.message.unwrap_or_default();
-            let usage = message.usage.or(entry.usage);
-            if !turn && usage.is_none() {
-                return;
-            }
-            let usage = usage.unwrap_or_default();
-            // pi already includes reasoning in output.
-            let tokens = usage
-                .input
-                .saturating_add(usage.output)
-                .saturating_add(usage.cache_read)
-                .saturating_add(usage.cache_write);
-            record.events.push(Event {
-                id: entry.id.unwrap_or_default(),
-                timestamp,
-                turn,
-                model: message.model.or(entry.model),
-                provider: message.provider.or(entry.provider),
-                tokens,
-                cost: usage.cost.map_or(0., |c| c.total),
-            });
-        })?
-        .unwrap_or_else(|| "Untitled".into());
-        Ok(Some(record))
-    }
+        let usage = usage.unwrap_or_default();
+        // pi already includes reasoning in output.
+        let tokens = usage
+            .input
+            .saturating_add(usage.output)
+            .saturating_add(usage.cache_read)
+            .saturating_add(usage.cache_write);
+        record.events.push(Event {
+            id: entry.id.unwrap_or_default(),
+            timestamp,
+            turn,
+            model: message.model.or(entry.model),
+            provider: message.provider.or(entry.provider),
+            tokens,
+            cost: usage.cost.map_or(0., |c| c.total),
+        });
+    })?
+    .unwrap_or_else(|| "Untitled".into());
+    Ok(Some(record))
 }
 
 #[cfg(test)]
@@ -207,7 +182,7 @@ mod tests {
     fn discovery_skips_network_workspaces() {
         let header = serde_json::json!({"type":"session","id":"one","cwd":r"\\server\work","timestamp":"2026-01-01T00:00:00Z"});
         assert!(
-            Conversation::parse(header.to_string().as_bytes(), false)
+            parse(header.to_string().as_bytes(), false)
                 .unwrap()
                 .is_none()
         );
@@ -228,7 +203,7 @@ mod tests {
             "{}",
             serde_json::json!({"type":"message","id":"a","timestamp":"2026-01-02T00:02:00Z","message":{"role":"assistant","model":"test","usage":{"input":1,"output":10,"reasoning":8,"cacheRead":20,"cacheWrite":30,"cost":{"total":0}}}})
         )?;
-        let entry = Conversation::parse(file.as_slice(), true)?.unwrap();
+        let entry = parse(file.as_slice(), true)?.unwrap();
         assert_eq!(entry.title, "Find tests");
         assert_eq!(entry.events.len(), 2);
         assert_eq!(entry.events[0].id, "q");

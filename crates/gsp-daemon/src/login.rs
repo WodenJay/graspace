@@ -54,9 +54,14 @@ fn capture(shell: &mut Command) -> std::io::Result<Vec<u8>> {
     // Login Bash can skip .bashrc entirely, including nvm's PATH setup.
     let mut script = String::new();
     if std::path::Path::new(shell.get_program()).ends_with("bash") {
-        script.push_str(
-            r#"if [[ -r ~/.bashrc ]] && ! type -P pi node >/dev/null; then . ~/.bashrc; fi; "#,
-        );
+        let commands = gsp_agents::ALL
+            .iter()
+            .flat_map(|a| a.required_commands().iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ");
+        script.push_str(&format!(
+            "if [[ -r ~/.bashrc ]] && ! type -P {commands} >/dev/null; then . ~/.bashrc; fi; "
+        ));
     }
     script.push_str(r"printf '\000GSP\000'; exec /usr/bin/env -0");
     let mut child = shell

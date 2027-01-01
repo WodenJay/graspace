@@ -14,6 +14,7 @@ impl Past {
         self.0.entry(key.to_owned()).or_default().push((
             record.directory.clone(),
             PastConversation {
+                kind: record.kind,
                 id: record.id.clone(),
                 title: record.title.clone(),
                 last_used: record.last_used,
@@ -29,7 +30,12 @@ impl Past {
 }
 
 impl History {
-    pub fn find(&self, key: &Path, id: &str) -> Option<(PathBuf, PastConversation)> {
+    pub fn find(
+        &self,
+        key: &Path,
+        kind: gsp_core::AgentKind,
+        id: &str,
+    ) -> Option<(PathBuf, PastConversation)> {
         let snapshot = self.snapshot.lock().unwrap();
         snapshot
             .as_ref()?
@@ -37,7 +43,7 @@ impl History {
             .0
             .get(key)?
             .iter()
-            .find(|(_, row)| row.id == id)
+            .find(|(_, row)| row.kind == kind && row.id == id)
             .cloned()
     }
 
@@ -45,7 +51,7 @@ impl History {
         &self,
         directories: Vec<PathBuf>,
         directory: &Path,
-        removed: &BTreeSet<String>,
+        removed: &BTreeSet<(gsp_core::AgentKind, String)>,
     ) -> Option<Vec<PastConversation>> {
         let _ = self.refresh.try_send(directories);
         let Ok(key) = crate::records::directory_key(directory) else {
@@ -56,7 +62,7 @@ impl History {
         Some(
             rows.into_iter()
                 .flatten()
-                .filter(|(_, row)| !removed.contains(&row.id))
+                .filter(|(_, row)| !removed.contains(&(row.kind, row.id.clone())))
                 .map(|(_, row)| row.clone())
                 .collect(),
         )

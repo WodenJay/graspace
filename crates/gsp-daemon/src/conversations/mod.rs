@@ -17,22 +17,24 @@ use std::{
 use tracker::{Event, Tracker};
 pub use turn::View;
 
+type Tagged = (gsp_core::AgentKind, Report);
+
 struct Observer {
     /// None until the terminal can be followed again.
     feed: Option<Feed>,
     recent: u32,
     parser: Parser,
     inbox: Inbox,
-    messages: Messages,
+    messages: Option<(gsp_core::AgentKind, Box<dyn Messages>)>,
     tracker: Tracker,
 }
 
 pub struct Observers {
-    conversations: Conversations,
+    pub(crate) conversations: Conversations,
     terminals: HashMap<String, Observer>,
     check_at: Option<Instant>,
     // The feeds have moved past these, so both outlive a failed check.
-    due: Vec<(String, Vec<Report>)>,
+    due: Vec<(String, Vec<Tagged>)>,
     notifications: Vec<Notification>,
 }
 
@@ -67,8 +69,14 @@ impl Observers {
                 tracker, messages, ..
             }) => {
                 let status = tracker.turn.status();
-                let since = tracker.turn.since(records, session.id, state);
-                (status, since, messages.detail(status, message))
+                let since = tracker.turn.since(records, session, state);
+                (
+                    status,
+                    since,
+                    messages
+                        .as_ref()
+                        .and_then(|(_, m)| m.detail(status, message)),
+                )
             }
             None => (Status::None, state.since_ms, None),
         };
@@ -133,7 +141,10 @@ impl Observers {
             .into_iter()
             .map(|(terminal, reports)| {
                 let row = records.at(&terminal);
-                let trust = |report| self.trust(terminals, row?, &live, report);
+                let trust = |(kind, report)| {
+                    self.trust(terminals, row?, &live, kind, report)
+                        .map(|event| (kind, event))
+                };
                 let events: Vec<_> = reports.into_iter().filter_map(trust).collect();
                 (terminal, events)
             })
@@ -149,7 +160,14 @@ impl Observers {
                         events,
                         &live,
                         now,
-                        |row| messages.sent(&self.conversations, row),
+                        |row| {
+                            let kind = row.running_agent().map(|a| a.kind);
+                            if messages.as_ref().map(|m| m.0) != kind {
+                                *messages = kind
+                                    .and_then(|k| Some((k, self.conversations.get(k)?.messages())));
+                            }
+                            messages.as_mut().is_some_and(|(_, m)| m.sent(row))
+                        },
                     ));
                 }
             });
@@ -203,6 +221,7 @@ impl Observers {
         terminals: &impl Terminals,
         row: &Session,
         live: &Live,
+        kind: gsp_core::AgentKind,
         report: Report,
     ) -> Option<Event> {
         let in_foreground = |pid| {
@@ -217,7 +236,10 @@ impl Observers {
                 if !in_foreground(pid) {
                     return None;
                 }
-                let identity = self.conversations.identify(&row.workspace, &resume)?;
+                let identity = self
+                    .conversations
+                    .get(kind)?
+                    .identify(&row.workspace, &resume)?;
                 Some(Event::Conversation { pid, identity })
             }
         }
@@ -225,7 +247,7 @@ impl Observers {
 }
 
 impl Observer {
-    fn poll(&mut self, row: &Session, output: &crate::output::Output) -> Vec<Report> {
+    fn poll(&mut self, row: &Session, output: &crate::output::Output) -> Vec<Tagged> {
         let mut reports = Vec::new();
         let Some(feed) = &mut self.feed else {
             return reports;
@@ -260,7 +282,7 @@ impl Observer {
 /// Reports that herdr-core has yet to confirm.
 #[derive(Default)]
 struct Inbox {
-    pending: Vec<(Instant, Report)>,
+    pending: Vec<(Instant, Tagged)>,
     offset: u64,
 }
 
@@ -270,11 +292,11 @@ impl Inbox {
     /// blocking other terminals or the GUI.
     fn confirm(
         &mut self,
-        events: Vec<Report>,
+        events: Vec<Tagged>,
         retry: bool,
         now: Instant,
         mut offset: impl FnMut(&Report) -> Option<u64>,
-    ) -> Vec<Report> {
+    ) -> Vec<Tagged> {
         let mut reports = Vec::new();
         if events.is_empty() && !retry {
             return reports;
@@ -282,9 +304,9 @@ impl Inbox {
         let pending = std::mem::take(&mut self.pending);
         let events = events.into_iter().map(|event| (now, event));
         for (since, event) in pending.into_iter().chain(events) {
-            if matches!(event, Report::Title(_)) {
+            if matches!(event.1, Report::Title(_)) {
                 reports.push(event);
-            } else if let Some(offset) = offset(&event) {
+            } else if let Some(offset) = offset(&event.1) {
                 if offset > self.offset {
                     self.offset = offset;
                     reports.push(event);
@@ -317,7 +339,12 @@ mod tests {
 
     #[test]
     fn waits_briefly_for_herdr_core_to_confirm_a_report_once() {
-        let clear = || vec![Report::Clear { pid: 1, time: 0 }];
+        let clear = || {
+            vec![(
+                gsp_agents::DEFAULT.kind(),
+                Report::Clear { pid: 1, time: 0 },
+            )]
+        };
         let start = Instant::now();
         let mut inbox = Inbox::default();
         let mut confirm = |events, after, offset: Option<u64>| {

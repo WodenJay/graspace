@@ -5,27 +5,20 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-/// How pi says its conversation can be resumed.
-#[derive(Clone)]
-pub struct Resume {
-    pub argv: Vec<String>,
-    pub cwd: PathBuf,
-}
+use crate::Resume;
 
-impl Resume {
-    fn checked(argv: Vec<String>, cwd: PathBuf) -> Option<Self> {
-        let mut flags = argv.iter().enumerate().filter(|(_, a)| *a == "--session");
-        let (flag, _) = flags.next()?;
-        if flags.next().is_some() || argv.len() > 64 || argv[0] != "pi" {
-            return None;
-        }
-        valid(argv.get(flag + 1)?).then_some(Self { argv, cwd })
+fn checked(argv: Vec<String>, cwd: PathBuf) -> Option<Resume> {
+    let mut flags = argv.iter().enumerate().filter(|(_, a)| *a == "--session");
+    let (flag, _) = flags.next()?;
+    if flags.next().is_some() || argv.len() > 64 || argv[0] != "pi" {
+        return None;
     }
-
-    pub fn id(&self) -> &str {
-        let flag = self.argv.iter().position(|a| a == "--session").unwrap();
-        &self.argv[flag + 1]
-    }
+    let id = argv.get(flag + 1)?;
+    valid(id).then(|| Resume {
+        id: argv[flag + 1].clone(),
+        argv,
+        cwd,
+    })
 }
 
 pub fn valid(id: &str) -> bool {
@@ -66,7 +59,7 @@ pub fn parse(payload: &str) -> Option<Report> {
     }
     let (argv, cwd) = body.strip_prefix("argv=")?.split_once(":cwd=")?;
     let argv = argv.split(',').map(decode).collect::<Option<_>>()?;
-    let resume = Resume::checked(argv, decode(cwd)?.into())?;
+    let resume = checked(argv, decode(cwd)?.into())?;
     Some(Report::Resume { pid, time, resume })
 }
 
@@ -87,7 +80,7 @@ mod tests {
         let Some(Report::Resume { pid: 3, resume, .. }) = parse(&good) else {
             panic!("rejected {good}");
         };
-        assert_eq!(resume.id(), "abc");
+        assert_eq!(resume.id, "abc");
         for bad in [
             wire(&["sh", "--session", "abc"]),
             wire(&["pi", "--session"]),

@@ -11,7 +11,7 @@ struct File {
 
 pub(super) struct Index {
     cache: PathBuf,
-    files: HashMap<PathBuf, File>,
+    files: HashMap<(gsp_core::AgentKind, PathBuf), File>,
 }
 
 impl Index {
@@ -28,39 +28,44 @@ impl Index {
     }
 
     pub fn resumable(&self, roots: &HistoryRoots) -> impl Iterator<Item = &Conversation> {
-        self.files
-            .iter()
-            .filter_map(|(path, file)| file.record.as_ref().filter(|c| c.resumable_at(path, roots)))
+        self.files.iter().filter_map(|((kind, path), file)| {
+            file.record
+                .as_ref()
+                .filter(|c| roots.get(kind).is_some_and(|scan| scan.resumable(path, c)))
+        })
     }
 
     pub fn refresh(&mut self, roots: &HistoryRoots, mut progress: impl FnMut(usize)) -> bool {
         let mut old = std::mem::take(&mut self.files);
         let mut changed = false;
-        roots.visit(|path, modified, size, nested| {
-            progress(self.files.len());
-            let entry = match old.remove(&path) {
-                Some(file)
-                    if file.modified == modified
-                        && file.size == size
-                        && file.record.as_ref().is_none_or(|r| r.subagent == nested) =>
-                {
-                    file
-                }
-                _ => {
-                    changed = true;
-                    // Retry transient open/read failures on the next pass.
-                    let Ok(record) = Conversation::read(&path, nested) else {
-                        return;
-                    };
-                    File {
-                        modified,
-                        size,
-                        record,
+        for (&kind, scan) in roots {
+            scan.visit(&mut |path, modified, size, nested| {
+                let key = (kind, path);
+                progress(self.files.len());
+                let entry = match old.remove(&key) {
+                    Some(file)
+                        if file.modified == modified
+                            && file.size == size
+                            && file.record.as_ref().is_none_or(|r| r.subagent == nested) =>
+                    {
+                        file
                     }
-                }
-            };
-            self.files.insert(path, entry);
-        });
+                    _ => {
+                        changed = true;
+                        // Retry transient open/read failures on the next pass.
+                        let Ok(record) = scan.read(&key.1, nested) else {
+                            return;
+                        };
+                        File {
+                            modified,
+                            size,
+                            record,
+                        }
+                    }
+                };
+                self.files.insert(key, entry);
+            });
+        }
         changed |= !old.is_empty();
         if changed && let Ok(bytes) = postcard::to_stdvec(&self.files) {
             let _ = crate::save(&self.cache, bytes);

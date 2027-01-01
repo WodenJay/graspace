@@ -1,9 +1,18 @@
+mod history;
 mod pi;
-pub use pi::{Conversation, Conversations, Event, HistoryRoots, Identity, Messages, Resume};
+pub use history::*;
 use std::{
     io,
     path::{Path, PathBuf},
 };
+
+/// A resume command to verify against herdr-core, never to execute.
+#[derive(Clone)]
+pub struct Resume {
+    pub argv: Vec<String>,
+    pub cwd: PathBuf,
+    pub id: String,
+}
 
 /// What terminal output claims about its agent. Anything running in the
 /// terminal can print these bytes.
@@ -19,7 +28,12 @@ pub struct Parser {
     bytes: Vec<u8>,
 }
 impl Parser {
-    pub fn feed(&mut self, data: &[u8], workspace: &Path, mut report: impl FnMut(Report)) {
+    pub fn feed(
+        &mut self,
+        data: &[u8],
+        workspace: &Path,
+        mut report: impl FnMut((gsp_core::AgentKind, Report)),
+    ) {
         for &b in data {
             if b == 7 || (b == b'\\' && self.bytes.last() == Some(&27)) {
                 if b != 7 {
@@ -27,7 +41,9 @@ impl Parser {
                 }
                 if let Some(osc) = self.bytes.strip_prefix(b"\x1b]")
                     && let Ok(text) = str::from_utf8(osc)
-                    && let Some(event) = DEFAULT.parse(text, workspace)
+                    && let Some(event) = ALL
+                        .iter()
+                        .find_map(|a| a.parse(text, workspace).map(|report| (a.kind(), report)))
                 {
                     report(event);
                 }
@@ -44,12 +60,35 @@ impl Parser {
     }
 }
 
+pub fn reported(row: &gsp_core::Session, state: Option<&str>) -> gsp_core::Status {
+    row.running_agent()
+        .and_then(|agent| adapter(agent.kind).ok())
+        .zip(state)
+        .map_or(gsp_core::Status::None, |(adapter, status)| {
+            adapter.status(status)
+        })
+}
+
 pub trait Adapter {
+    fn stop_keys(&self) -> &'static [&'static [u8]];
+    fn paste_image(&self) -> Option<&'static [u8]>;
+    fn required_commands(&self) -> &'static [&'static str];
+    fn history(&self, directory: Option<PathBuf>) -> Box<dyn History>;
+    fn kind(&self) -> gsp_core::AgentKind;
     fn parse(&self, osc: &str, workspace: &Path) -> Option<Report>;
     fn status(&self, state: &str) -> gsp_core::Status;
     fn logo(&self) -> &'static [u8];
     fn name(&self) -> &'static str;
     fn launcher(&self) -> io::Result<PathBuf>;
+}
+
+pub const ALL: &[&dyn Adapter] = &[DEFAULT];
+
+pub fn adapter(kind: gsp_core::AgentKind) -> io::Result<&'static dyn Adapter> {
+    ALL.iter()
+        .copied()
+        .find(|a| a.kind() == kind)
+        .ok_or_else(|| gsp_core::Failure::AgentNotFound.into())
 }
 
 pub const DEFAULT: &dyn Adapter = &pi::Pi;

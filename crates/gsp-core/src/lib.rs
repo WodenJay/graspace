@@ -9,6 +9,12 @@ use std::path::PathBuf;
 pub use themes::Palette;
 pub use workspaces::*;
 
+/// Stable wire and storage tag assigned by the adapter.
+#[derive(
+    Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Default,
+)]
+pub struct AgentKind(pub u8);
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
@@ -50,6 +56,7 @@ pub enum Status {
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Default)]
 pub struct Agent {
+    pub kind: AgentKind,
     pub title: Option<String>,
     pub launch: Launch,
     pub duplicate: Option<u64>,
@@ -64,6 +71,12 @@ pub enum Launch {
     Direct,
     InShell,
     Returned,
+}
+
+impl Agent {
+    pub fn key(&self) -> Option<(AgentKind, String)> {
+        Some((self.kind, self.conversation.clone()?))
+    }
 }
 
 impl Session {
@@ -158,7 +171,7 @@ pub enum Request {
     Settings,
     SetSettings(Settings),
     Shells,
-    CreateAgent(u64),
+    CreateAgent(u64, AgentKind),
     Organize(Organize),
     Viewing(u64),
     Archive { id: u64, confirmed: bool },
@@ -176,7 +189,7 @@ pub enum Request {
     UndoRemove(u64),
     HistoryFolders,
     Conversations(u64),
-    OpenConversation(u64, String),
+    OpenConversation(u64, AgentKind, String),
     Usage,
 }
 
@@ -211,6 +224,7 @@ pub enum Usage {
 /// Local hourly totals. No conversation identity, titles or directory names.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UsageRow {
+    pub kind: AgentKind,
     pub date: (i16, i8, i8),
     pub hour: i8,
     pub workspace: Option<u64>,

@@ -15,7 +15,7 @@ pub(super) enum Action {
 pub(super) enum Command {
     AddWorkspace(PathBuf),
     Create(u64, NewButton),
-    Conversation(u64, String),
+    Conversation(u64, gsp_core::AgentKind, String),
     Manage(Action, bool),
     Restore(u64),
     Activity(u64),
@@ -158,10 +158,12 @@ impl Daemon for Connection {
                     Outcome::Updated
                 }
             }
-            Command::Conversation(workspace, id) => {
-                Outcome::Select(client.open_conversation(workspace, &id)?.id)
+            Command::Conversation(workspace, kind, id) => {
+                Outcome::Select(client.open_conversation(workspace, kind, &id)?.id)
             }
-            Command::Create(id, NewButton::Agent) => Outcome::Select(client.create_agent(id)?.id),
+            Command::Create(id, NewButton::Agent) => {
+                Outcome::Select(client.create_agent(id, gsp_agents::DEFAULT.kind())?.id)
+            }
             Command::Create(id, NewButton::Terminal) => Outcome::Select(client.create(id)?.id),
             Command::Manage(Action::Resume(id), confirmed) => {
                 match client.reopen_with_defaults(id, confirmed)? {

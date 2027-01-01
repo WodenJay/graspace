@@ -22,7 +22,7 @@ pub(super) struct Pending {
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Organization {
-    pub removed: BTreeSet<String>,
+    pub removed: BTreeSet<(gsp_core::AgentKind, String)>,
     pub pending: Option<Pending>,
     last_workspace: u64,
     pub last_session: u64,
@@ -122,7 +122,7 @@ impl Organization {
     }
 
     pub fn remove(&mut self, session: &Session, undo: Option<Instant>) {
-        if let Some(id) = session.agent.as_ref().and_then(|a| a.conversation.clone()) {
+        if let Some(id) = session.agent.as_ref().and_then(|a| a.key()) {
             self.removed.insert(id);
         }
         if self.selected == Some(session.id) {

@@ -23,11 +23,6 @@ pub struct Change {
     pub alert: Option<Status>,
 }
 
-fn reported(state: &LiveTerminal) -> Status {
-    let status = state.status.as_deref();
-    status.map_or(Status::None, |status| gsp_agents::DEFAULT.status(status))
-}
-
 impl Turn {
     pub fn status(&self) -> Status {
         self.status
@@ -48,9 +43,10 @@ impl Turn {
     }
 
     /// An agent is idle since the user read its turn, not since it finished.
-    pub fn since(&self, records: &Records, id: u64, state: &LiveTerminal) -> Option<u64> {
-        let read = self.status == Status::None && reported(state) == Status::Done;
-        read.then(|| records.read_at(id, state.turn))
+    pub fn since(&self, records: &Records, row: &Session, state: &LiveTerminal) -> Option<u64> {
+        let read = self.status == Status::None
+            && gsp_agents::reported(row, state.status.as_deref()) == Status::Done;
+        read.then(|| records.read_at(row.id, state.turn))
             .flatten()
             .or(state.since_ms)
     }
@@ -76,7 +72,7 @@ impl Turn {
         row: &Session,
         state: Option<&LiveTerminal>,
     ) -> bool {
-        let status = state.map_or(Status::None, reported);
+        let status = gsp_agents::reported(row, state.and_then(|s| s.status.as_deref()));
         let turn = state
             .filter(|_| status == Status::Done)
             .map(|state| state.turn);

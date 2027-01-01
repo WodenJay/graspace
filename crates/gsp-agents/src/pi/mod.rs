@@ -1,14 +1,32 @@
 mod history;
 mod preview;
-pub use history::{Conversation, Conversations, Event, HistoryRoots, Identity, Messages};
+
 mod resume;
 use super::{Adapter, Report};
+use crate::Resume;
 use gsp_core::Failure;
-pub use resume::Resume;
 use std::{env, io, path::PathBuf};
 
 pub struct Pi;
 impl Adapter for Pi {
+    fn stop_keys(&self) -> &'static [&'static [u8]] {
+        &[b"\x03", b"\x03"]
+    }
+    fn paste_image(&self) -> Option<&'static [u8]> {
+        Some(b"\x16")
+    }
+    fn required_commands(&self) -> &'static [&'static str] {
+        &["pi", "node"]
+    }
+    fn history(&self, directory: Option<PathBuf>) -> Box<dyn crate::History> {
+        Box::new(directory.map_or_else(
+            history::Conversations::from_env,
+            history::Conversations::in_agent_directory,
+        ))
+    }
+    fn kind(&self) -> gsp_core::AgentKind {
+        gsp_core::AgentKind(0)
+    }
     fn parse(&self, osc: &str, workspace: &std::path::Path) -> Option<super::Report> {
         if let Some(body) = osc.strip_prefix("7577;") {
             return resume::parse(body);

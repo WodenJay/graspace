@@ -94,11 +94,15 @@ impl Dashboard {
         let rows = match &self.data {
             None => return root.child("Couldn’t load usage. Retrying…"),
             Some(Usage::Scanning(n)) => {
-                return root.child(format!("Scanning pi history… {n} files checked"));
+                return root.child(format!(
+                    "Scanning {} history… {n} files checked",
+                    gsp_agents::DEFAULT.name()
+                ));
             }
-            Some(Usage::Ready(rows)) if rows.is_empty() => return root.child(
-                "No pi conversations yet. Usage will appear here after your first conversation.",
-            ),
+            Some(Usage::Ready(rows)) if rows.is_empty() => return root.child(format!(
+                "No {} conversations yet. Usage will appear here after your first conversation.",
+                gsp_agents::DEFAULT.name()
+            )),
             Some(Usage::Ready(rows)) => rows,
         };
         let report = Report::new(rows, self.date, self.period, self.measure);

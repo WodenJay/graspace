@@ -128,7 +128,7 @@ impl<B: Terminals> Sessions<B> {
     pub fn create(
         &mut self,
         workspace_id: u64,
-        agent: bool,
+        agent: Option<gsp_core::AgentKind>,
         shell: Option<&Path>,
     ) -> io::Result<Session> {
         let session = Session {
@@ -136,7 +136,10 @@ impl<B: Terminals> Sessions<B> {
             workspace_id,
             workspace: self.records.workspace(workspace_id)?.directory,
             terminal: String::new(),
-            agent: agent.then(Default::default),
+            agent: agent.map(|kind| gsp_core::Agent {
+                kind,
+                ..Default::default()
+            }),
         };
         self.launch(session, shell)
     }
@@ -145,12 +148,16 @@ impl<B: Terminals> Sessions<B> {
         &mut self,
         history: &crate::history::History,
         workspace_id: u64,
+        kind: gsp_core::AgentKind,
         id: String,
     ) -> io::Result<Session> {
         use crate::records::directory_key;
         use gsp_core::Failure::ConversationNotFound;
         if workspace_id == gsp_core::PLAYGROUND
-            || self.records.removed_conversations().contains(&id)
+            || self
+                .records
+                .removed_conversations()
+                .contains(&(kind, id.clone()))
         {
             return Err(ConversationNotFound.into());
         }
@@ -163,7 +170,9 @@ impl<B: Terminals> Sessions<B> {
             .find(|row| {
                 row.workspace_id == workspace_id
                     && row.agent.as_ref().is_some_and(|a| {
-                        a.duplicate.is_none() && a.conversation.as_ref() == Some(&id)
+                        a.kind == kind
+                            && a.duplicate.is_none()
+                            && a.conversation.as_ref() == Some(&id)
                     })
             })
             .cloned()
@@ -174,7 +183,7 @@ impl<B: Terminals> Sessions<B> {
 
         // Preserve the original directory spelling for the agent's resume lookup.
         let key = directory_key(&directory)?;
-        let (workspace, row) = history.find(&key, &id).ok_or(ConversationNotFound)?;
+        let (workspace, row) = history.find(&key, kind, &id).ok_or(ConversationNotFound)?;
         if directory_key(&workspace)? != key {
             return Err(ConversationNotFound.into());
         }
@@ -185,6 +194,7 @@ impl<B: Terminals> Sessions<B> {
                 workspace,
                 terminal: String::new(),
                 agent: Some(gsp_core::Agent {
+                    kind,
                     conversation: Some(id),
                     title: Some(row.title),
                     ..Default::default()

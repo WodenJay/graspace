@@ -554,7 +554,7 @@ pub async fn drive(
                                 .read(cx)
                                 .pane
                                 .as_ref()
-                                .is_some_and(|pane| pane.read(cx).running_agent)
+                                .is_some_and(|pane| pane.read(cx).running_agent.is_some())
                         })
                     };
                     if ready {

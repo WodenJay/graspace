@@ -37,7 +37,7 @@ impl Tracker {
         &mut self,
         records: &mut Records,
         terminal: &str,
-        events: Vec<Event>,
+        events: Vec<(gsp_core::AgentKind, Event)>,
         live: &Live,
         now: Instant,
         sent: impl FnOnce(&Session) -> bool,
@@ -69,7 +69,7 @@ impl Tracker {
         &mut self,
         records: &mut Records,
         terminal: &str,
-        event: Event,
+        (kind, event): (gsp_core::AgentKind, Event),
         state: &LiveTerminal,
         live: &Live,
         now: Instant,
@@ -79,6 +79,9 @@ impl Tracker {
         if agent.is_none_or(|a| a.launch != Launch::Direct) && state.at_root != Some(false) {
             return;
         }
+        if agent.is_some_and(|a| a.launch != Launch::Returned && a.kind != kind) {
+            return;
+        }
         if let Event::Clear { pid } = event {
             // Both /new and /quit clear the resume command. Let exit win.
             if agent.is_some_and(|a| a.reporter == Some(pid)) {
@@ -86,7 +89,7 @@ impl Tracker {
             }
             return;
         }
-        let Some(agent) = records.start_reporting(terminal) else {
+        let Some(agent) = records.start_reporting(terminal, kind) else {
             return;
         };
         match event {
@@ -101,6 +104,7 @@ impl Tracker {
                 }
                 self.clear = None;
                 let incoming = Agent {
+                    kind: agent.kind,
                     conversation: Some(identity.id),
                     title: identity.title,
                     restricted: identity.restricted,
@@ -127,6 +131,7 @@ impl Tracker {
             return;
         };
         let reporter = agent.reporter;
+        let kind = agent.kind;
         if agent.launch == Launch::InShell {
             match state.and_then(|t| t.at_root) {
                 Some(false) => self.child_seen = true,
@@ -142,6 +147,7 @@ impl Tracker {
             self.clear = None;
             if state.is_some() {
                 let agent = Agent {
+                    kind,
                     reporter,
                     ..Default::default()
                 };
@@ -206,8 +212,17 @@ mod tests {
 
         fn check(&mut self, terminal: &str, events: Vec<Event>) -> Option<Notification> {
             let (records, now) = (&mut self.records, self.now);
-            self.tracker
-                .check(records, terminal, events, &self.live, now, |_| false)
+            self.tracker.check(
+                records,
+                terminal,
+                events
+                    .into_iter()
+                    .map(|e| (gsp_agents::DEFAULT.kind(), e))
+                    .collect(),
+                &self.live,
+                now,
+                |_| false,
+            )
         }
 
         fn ids(&self) -> Vec<u64> {

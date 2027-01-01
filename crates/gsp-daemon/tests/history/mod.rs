@@ -72,6 +72,7 @@ fn usage() -> io::Result<()> {
     let client = connect(home.path())?;
     let workspace = client.add_workspace(&cwd)?;
     let rows = totals(&client)?;
+    assert!(rows.iter().all(|r| r.kind == gsp_agents::DEFAULT.kind()));
     assert_eq!(rows.iter().map(|r| r.tokens).sum::<u64>(), 148);
     assert_eq!(rows.iter().map(|r| r.cost).sum::<f64>(), 1.75);
     assert_eq!(rows.iter().map(|r| r.sessions).sum::<u64>(), 2);
@@ -147,6 +148,8 @@ pub fn check() -> io::Result<()> {
         ["one", "fork"]
     );
     assert_eq!(rows[0].title, "Untitled");
+    let kind = rows[0].kind;
+    assert_eq!(kind, gsp_agents::DEFAULT.kind());
     assert_eq!(fs::read_to_string(root.join("one.jsonl"))?, original);
     client.quit_all()?;
     daemon.0.wait()?;
@@ -200,26 +203,32 @@ pub fn check() -> io::Result<()> {
         thread::sleep(Duration::from_millis(50));
     }
     fs::write(&path, body.replace("external", "different"))?;
-    assert!(client.open_conversation(ws.id, "external").is_err());
+    assert!(client.open_conversation(ws.id, kind, "external").is_err());
     assert!(client.sessions()?.is_empty());
     fs::write(&path, body)?;
-    let session = client.open_conversation(ws.id, "external")?;
+    let session = client.open_conversation(ws.id, kind, "external")?;
     assert_eq!(session.workspace_id, ws.id);
+    assert_eq!(session.agent.as_ref().unwrap().kind, kind);
+    assert!(
+        client
+            .open_conversation(ws.id, gsp_core::AgentKind(255), "external")
+            .is_err()
+    );
     assert_eq!(session.workspace, old);
     assert_eq!(
         fs::read(home.path().join("argv"))?,
         serde_json::to_vec(&serde_json::json!([program, "--session", "external"]))?
     );
-    assert_eq!(client.open_conversation(ws.id, "external")?, session);
+    assert_eq!(client.open_conversation(ws.id, kind, "external")?, session);
     fs::write(home.path().join("exit"), [])?;
     client.archive(session.id, true)?;
-    let restored = client.open_conversation(ws.id, "external")?;
+    let restored = client.open_conversation(ws.id, kind, "external")?;
     assert_eq!(restored.id, session.id);
     assert!(restored.is_dormant());
     assert_eq!(client.sidebar()?.rows[0].session.id, session.id);
     client.remove(gsp_core::ListTarget::Session(session.id), true)?;
     assert_eq!(client.conversations(ws.id)?.unwrap().len(), 1);
-    assert!(client.open_conversation(ws.id, "external").is_err());
+    assert!(client.open_conversation(ws.id, kind, "external").is_err());
     client.quit_all()?;
     Ok(())
 }

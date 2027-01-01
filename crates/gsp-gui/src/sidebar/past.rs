@@ -20,7 +20,7 @@ pub(super) struct Past {
     pub rows: Vec<PastConversation>,
     hits: Vec<usize>,
     list: ListState,
-    focused: Option<(String, FocusHandle)>,
+    focused: Option<((gsp_core::AgentKind, String), FocusHandle)>,
     _poll: Option<Task<()>>,
 }
 
@@ -124,7 +124,8 @@ impl Desktop {
             past.list.scroll_to_reveal_item(next);
             let focus = cx.focus_handle().tab_index(0).tab_stop(true);
             focus.focus(w, cx);
-            past.focused = Some((past.rows[past.hits[next - 1]].id.clone(), focus));
+            let row = &past.rows[past.hits[next - 1]];
+            past.focused = Some(((row.kind, row.id.clone()), focus));
         }
         w.prevent_default();
         cx.stop_propagation();
@@ -159,7 +160,7 @@ impl Desktop {
                 let (label, stamp) = date(row, &today);
                 let first = index == 1 || date(&past.rows[past.hits[index - 2]], &today).0 != label;
                 let c = this.colors();
-                let key = row.id.clone();
+                let key = (row.kind, row.id.clone());
                 let item =
                     div()
                         .w_full()
@@ -177,7 +178,7 @@ impl Desktop {
                         .when(index == past.hits.len(), |el| el.pb(px(space::INDENT)))
                         .child(
                             div()
-                                .id(SharedString::from(format!("past-{key}")))
+                                .id(SharedString::from(format!("past-{}-{}", key.0.0, key.1)))
                                 .keyboard(c)
                                 .test_support()
                                 .when_some(
@@ -195,7 +196,7 @@ impl Desktop {
                                 .rounded(px(radius::ROW))
                                 .hover(move |el| el.bg(rgba(c.hover)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.send(Command::Conversation(id, key.clone()), cx)
+                                    this.send(Command::Conversation(id, key.0, key.1.clone()), cx)
                                 }))
                                 .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
                                 .child(

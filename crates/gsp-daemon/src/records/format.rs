@@ -1,7 +1,7 @@
 use super::Records;
 use std::io;
 
-pub(crate) const CURRENT: &str = "GSP9";
+pub(crate) const CURRENT: &str = "GSP10";
 
 pub fn encode(records: &Records) -> io::Result<Vec<u8>> {
     let bytes = postcard::to_stdvec(&(&records.rows, &records.organization));
