@@ -1,4 +1,3 @@
-use gsp_agents::Conversations;
 use gsp_core::{Failure, Session};
 use gsp_herdr_client::{Accepted, Connection, LiveTerminal, Output};
 use std::{
@@ -18,8 +17,12 @@ pub type Feed = Box<dyn FnMut() -> io::Result<Option<Vec<u8>>>>;
 /// Runs terminals and tells facts about them. Whether to believe what they
 /// print is up to the caller.
 pub trait Terminals {
+    fn query(
+        &self,
+        adapter: &dyn gsp_agents::Adapter,
+    ) -> io::Result<std::sync::mpsc::Receiver<Vec<u8>>>;
     fn live(&self) -> io::Result<Live>;
-    fn launch(&self, session: &Session, shell: Option<&Path>) -> io::Result<String>;
+    fn launch(&self, session: &Session, shell: Option<&Path>, args: &[&str]) -> io::Result<String>;
     fn follow(&self, terminal: &str) -> io::Result<Feed>;
     /// The agent reports that were genuine.
     fn accepted(&self) -> Accepted;
@@ -32,7 +35,6 @@ pub trait Terminals {
 }
 
 pub struct Backend {
-    conversations: Conversations,
     socket: PathBuf,
     instance: String,
     pid: u32,
@@ -41,12 +43,10 @@ pub struct Backend {
 
 pub fn busy(session: &Session, live: &LiveTerminal) -> bool {
     if session.running_agent().is_some() {
-        live.status.as_deref().is_some_and(|state| {
-            matches!(
-                gsp_agents::DEFAULT.status(state),
-                gsp_core::Status::Working | gsp_core::Status::Blocked
-            )
-        })
+        matches!(
+            gsp_agents::reported(session, live.status.as_deref()),
+            gsp_core::Status::Working | gsp_core::Status::Blocked
+        )
     } else {
         live.at_root == Some(false) || live.command.is_some()
     }
@@ -68,7 +68,6 @@ pub fn set_detached_size(home: &Path, (cols, rows): (u16, u16)) -> io::Result<()
 impl Backend {
     pub fn start(
         home: &Path,
-        conversations: Conversations,
         before_fresh_start: impl FnOnce(Option<&str>) -> io::Result<()>,
     ) -> io::Result<Self> {
         let owner = home.join("owner");
@@ -79,10 +78,9 @@ impl Backend {
                 match Connection::connect(&socket) {
                     Ok(mut connection) => {
                         if connection.restart_if_changed(pid)? {
-                            return Self::serve(&owner, socket, &session, None, conversations);
+                            return Self::serve(&owner, socket, &session, None);
                         }
                         return Ok(Self {
-                            conversations,
                             socket,
                             instance: session,
                             pid,
@@ -114,7 +112,7 @@ impl Backend {
         let socket = Path::new(r"\\.\pipe").join(session);
         #[cfg(unix)]
         let socket = home.join("hc.sock");
-        Self::serve(&owner, socket, session, None, conversations)
+        Self::serve(&owner, socket, session, None)
     }
 
     /// If server.restart finished but its successor never came up, an old
@@ -129,13 +127,7 @@ impl Backend {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             )
         {
-            Self::serve(
-                &owner,
-                socket,
-                &session,
-                Some(previous),
-                Conversations::default(),
-            )?;
+            Self::serve(&owner, socket, &session, Some(previous))?;
         }
         Ok(())
     }
@@ -145,7 +137,6 @@ impl Backend {
         socket: PathBuf,
         session: &str,
         previous: Option<&Path>,
-        conversations: Conversations,
     ) -> io::Result<Self> {
         let binary = match env::var_os("GSP_HERDR") {
             Some(file) => PathBuf::from(file),
@@ -214,7 +205,6 @@ impl Backend {
             return Err(e);
         }
         Ok(Self {
-            conversations,
             socket,
             instance: session.to_owned(),
             pid,
@@ -239,35 +229,101 @@ impl Backend {
         Ok(rpc)
     }
 
-    // terminal.send pastes and submits text. pi needs two separate key events
-    // so it can flush its conversation and leave the alternate screen.
+    // terminal.send submits text. Share delays between key events across terminals.
     fn interrupt_agents<'a>(
         &self,
-        agents: impl IntoIterator<Item = (&'a String, &'a LiveTerminal)>,
+        agents: impl IntoIterator<Item = (&'a Session, &'a LiveTerminal)>,
     ) {
         let mut keyboards: Vec<_> = agents
             .into_iter()
-            .filter_map(|(terminal, live)| self.control().ok()?.keyboard(terminal, live.size).ok())
+            .filter_map(|(row, live)| {
+                let keys = gsp_agents::adapter(row.running_agent()?.kind)
+                    .ok()?
+                    .stop_keys();
+                let keyboard = self
+                    .control()
+                    .ok()?
+                    .keyboard(&row.terminal, live.size)
+                    .ok()?;
+                Some((keyboard, keys))
+            })
             .collect();
-        if keyboards.is_empty() {
-            return;
-        }
-        for viewer in &mut keyboards {
-            let _ = viewer.input(b"\x03");
-        }
-        std::thread::sleep(Duration::from_millis(150));
-        for viewer in &mut keyboards {
-            let _ = viewer.input(b"\x03");
+        let rounds = keyboards
+            .iter()
+            .map(|(_, keys)| keys.len())
+            .max()
+            .unwrap_or(0);
+        for i in 0..rounds {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            for (viewer, keys) in &mut keyboards {
+                if let Some(key) = keys.get(i) {
+                    let _ = viewer.input(key);
+                }
+            }
         }
     }
 }
 
 impl Terminals for Backend {
+    fn query(
+        &self,
+        adapter: &dyn gsp_agents::Adapter,
+    ) -> io::Result<std::sync::mpsc::Receiver<Vec<u8>>> {
+        use std::{
+            io::{Read, Seek},
+            process::{Command, Stdio},
+            time::Instant,
+        };
+        if env::var_os("GSP_SMOKE").is_some() || env::var_os("GSP_TEST_ROOT").is_some() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let mut command = Command::new(adapter.launcher()?);
+        command
+            .args(adapter.query().ok_or(io::ErrorKind::Unsupported)?)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Never block the daemon on a CLI, including one stuck during startup.
+        std::thread::Builder::new().spawn(move || -> io::Result<()> {
+            let mut file = tempfile::tempfile()?;
+            let mut child = command.stdout(file.try_clone()?).spawn()?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) if status.success() => break,
+                    Ok(Some(_)) => return Ok(()),
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(25))
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok(());
+                    }
+                }
+            }
+            file.rewind()?;
+            let mut bytes = vec![];
+            file.take(4 * 1024 * 1024).read_to_end(&mut bytes)?;
+            let _ = tx.send(bytes);
+            Ok(())
+        })?;
+        Ok(rx)
+    }
     fn live(&self) -> io::Result<Live> {
         Connection::connect(&self.socket)?.live_terminals()
     }
 
-    fn launch(&self, session: &Session, selected: Option<&Path>) -> io::Result<String> {
+    fn launch(
+        &self,
+        session: &Session,
+        selected: Option<&Path>,
+        args: &[&str],
+    ) -> io::Result<String> {
         let workspace = session.workspace.as_path();
         if !workspace.is_absolute() || !workspace.is_dir() {
             return Err(Failure::WorkspaceNotFound(workspace.to_owned()).into());
@@ -287,19 +343,12 @@ impl Terminals for Backend {
             );
         }
         if let Some(agent) = &session.agent {
-            let adapter = gsp_agents::DEFAULT;
+            let adapter = gsp_agents::adapter(agent.kind)?;
             let program = adapter.launcher()?;
             if agent.restricted {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-            if let Some(id) = &agent.conversation {
-                return rpc.run_with_args(
-                    &program,
-                    &self.conversations.resume(workspace, id)?,
-                    workspace,
-                );
-            }
-            return rpc.run(&program, workspace);
+            return rpc.run_with_env(&program, args, workspace, &adapter.environment()?);
         }
         let program = selected.map_or_else(shell, |path| Ok(path.to_owned()))?;
         #[cfg(unix)]
@@ -354,7 +403,7 @@ impl Terminals for Backend {
         }
         if session.running_agent().is_some() {
             drop(rpc);
-            self.interrupt_agents([(terminal, &live)]);
+            self.interrupt_agents([(session, &live)]);
             rpc = self.control()?;
         } else if cfg!(windows) && live.at_root == Some(true) {
             // PowerShell can interpret Ctrl+D as command input instead of EOF.
@@ -391,16 +440,15 @@ impl Terminals for Backend {
         let agents: Vec<_> = sessions
             .iter()
             .filter(|s| s.running_agent().is_some() && live.contains_key(&s.terminal))
-            .map(|s| &s.terminal)
             .collect();
         if !agents.is_empty() {
             drop(rpc);
-            self.interrupt_agents(agents.iter().map(|&id| (id, &live[id])));
+            self.interrupt_agents(agents.iter().map(|&row| (row, &live[&row.terminal])));
             rpc = self.control()?;
             for _ in 0..120 {
                 std::thread::sleep(Duration::from_millis(25));
                 let live = rpc.live_terminals()?;
-                if agents.iter().all(|t| !live.contains_key(*t)) {
+                if agents.iter().all(|row| !live.contains_key(&row.terminal)) {
                     break;
                 }
             }

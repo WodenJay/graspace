@@ -182,7 +182,8 @@ impl HistoryRoots {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Conversation;
+    use crate::History;
+    use crate::Scan;
     use serde_json::json;
     use std::collections::BTreeMap;
 
@@ -203,8 +204,8 @@ mod tests {
         let roots = pi.roots(vec![cwd.to_owned()]);
         let mut found = BTreeMap::new();
         roots.visit(|path, _, _, subagent| {
-            let record = Conversation::read(&path, subagent).unwrap().unwrap();
-            let resumable = record.resumable_at(&path, &roots);
+            let record = roots.read(&path, subagent).unwrap().unwrap();
+            let resumable = roots.resumable(&path, &record);
             assert!(found.insert(record.id, resumable).is_none(), "{path:?}");
         });
         found
@@ -256,7 +257,11 @@ mod tests {
             assert_eq!(found.contains_key("nested"), searched, "{setting}");
             assert_ne!(found.get("misplaced"), Some(&true), "{setting}");
             for id in ["one", "child", "nested", "misplaced"] {
-                assert_eq!(pi.resume(&cwd, id).is_ok(), id == "one", "{setting} {id}");
+                assert_eq!(
+                    pi.resume(&mut cwd.clone(), id).is_ok(),
+                    id == "one",
+                    "{setting} {id}"
+                );
             }
         }
     }

@@ -22,6 +22,7 @@ pub(super) enum Target {
     Session(u64),
     Workspace(u64),
     Kinds(u64),
+    Default(u64),
 }
 
 impl Target {
@@ -29,7 +30,7 @@ impl Target {
         match self {
             Self::Session(id) => Some(ListTarget::Session(id)),
             Self::Workspace(id) => Some(ListTarget::Workspace(id)),
-            Self::Kinds(_) => None,
+            Self::Kinds(_) | Self::Default(_) => None,
         }
     }
 }
@@ -57,7 +58,7 @@ impl Menu {
     }
 }
 
-fn item(text: &'static str, icon: &'static str) -> PopupMenuItem {
+fn item(text: &'static str, icon: impl std::fmt::Display) -> PopupMenuItem {
     PopupMenuItem::new(text).icon(Icon::default().path(format!("icons/{icon}.svg")))
 }
 
@@ -232,13 +233,17 @@ impl Desktop {
                     ),
                 );
             }
-            Target::Kinds(id) => {
-                for (kind, label, icon) in [
-                    (super::Kind::Agent, gsp_agents::DEFAULT.name(), "agent"),
-                    (super::Kind::Terminal, "Terminal", "terminal"),
-                ] {
+            Target::Kinds(id) | Target::Default(id) => {
+                if matches!(target, Target::Kinds(_)) {
+                    self.installed = Self::installed_agents();
+                }
+                for (kind, label) in self.session_choices() {
+                    let icon = kind.map_or_else(|| "terminal".into(), super::view::agent_symbol);
                     entries.push(
                         item(label, icon).on_click(cx.listener(move |this, _, _, cx| {
+                            if matches!(target, Target::Default(_)) {
+                                this.save_default(kind, cx);
+                            }
                             this.send(super::Command::Create(id, kind), cx);
                         })),
                     );
@@ -262,6 +267,11 @@ impl Desktop {
             )
         });
         let popup = PopupMenu::build(w, cx, move |menu, _, _| {
+            let menu = if matches!(target, Target::Default(_)) {
+                menu.label("Default for new sessions")
+            } else {
+                menu
+            };
             let menu = entries.into_iter().fold(
                 menu.action_context(focus).min_w(px(210.)).scrollable(true),
                 PopupMenu::item,
@@ -319,7 +329,7 @@ impl Desktop {
                 }
                 Target::Session(id) => self.rename(id, w, cx),
                 Target::Workspace(id) => self.rename_workspace(id, w, cx),
-                Target::Kinds(_) => return,
+                Target::Kinds(_) | Target::Default(_) => return,
             }
         } else if key.key == "escape"
             && let Some(id) = self.sidebar.close_rename()

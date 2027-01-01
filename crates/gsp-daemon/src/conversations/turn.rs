@@ -11,6 +11,7 @@ pub type View = Arc<()>;
 #[derive(Default)]
 pub struct Turn {
     status: Status,
+    working: bool,
     // The turn this terminal has shown as done since it was last seen working.
     done: Option<u64>,
     viewed: Weak<()>,
@@ -23,12 +24,11 @@ pub struct Change {
     pub alert: Option<Status>,
 }
 
-fn reported(state: &LiveTerminal) -> Status {
-    let status = state.status.as_deref();
-    status.map_or(Status::None, |status| gsp_agents::DEFAULT.status(status))
-}
-
 impl Turn {
+    pub fn working(&mut self) {
+        self.working = true;
+    }
+
     pub fn status(&self) -> Status {
         self.status
     }
@@ -48,9 +48,10 @@ impl Turn {
     }
 
     /// An agent is idle since the user read its turn, not since it finished.
-    pub fn since(&self, records: &Records, id: u64, state: &LiveTerminal) -> Option<u64> {
-        let read = self.status == Status::None && reported(state) == Status::Done;
-        read.then(|| records.read_at(id, state.turn))
+    pub fn since(&self, records: &Records, row: &Session, state: &LiveTerminal) -> Option<u64> {
+        let read = self.status == Status::None
+            && gsp_agents::reported(row, state.status.as_deref()) == Status::Done;
+        read.then(|| records.read_at(row.id, state.turn))
             .flatten()
             .or(state.since_ms)
     }
@@ -76,7 +77,34 @@ impl Turn {
         row: &Session,
         state: Option<&LiveTerminal>,
     ) -> bool {
-        let status = state.map_or(Status::None, reported);
+        let status = gsp_agents::reported(row, state.and_then(|s| s.status.as_deref()));
+        if row
+            .running_agent()
+            .and_then(|a| gsp_agents::adapter(a.kind).ok())
+            .is_some_and(|a| a.finishes_on_idle())
+        {
+            self.working |= status == Status::Working;
+            if state.and_then(|s| s.status.as_deref()) == Some("idle") {
+                if std::mem::take(&mut self.working) {
+                    let turn = records.next_turn(row.id);
+                    records.finish_turn(row.id, turn, !self.is_viewed());
+                    self.status = if self.is_viewed() {
+                        Status::None
+                    } else {
+                        Status::Done
+                    };
+                    return true;
+                }
+                self.status = if records.unread(row.id) {
+                    Status::Done
+                } else {
+                    Status::None
+                };
+                return false;
+            }
+        } else {
+            self.working = false;
+        }
         let turn = state
             .filter(|_| status == Status::Done)
             .map(|state| state.turn);

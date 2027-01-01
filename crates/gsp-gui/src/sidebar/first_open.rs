@@ -199,7 +199,7 @@ impl Desktop {
             },
             false,
         )
-        .on_click(cx.listener(|this, _, _, cx| this.new_session(cx)));
+        .on_click(cx.listener(|this, _, w, cx| this.new_session(w, cx)));
         let controls = div()
             .flex()
             .gap(px(space::SM))
@@ -210,13 +210,13 @@ impl Desktop {
             .floor()
             .clamp(0., HistoryFolder::ACTIVITY_DAYS as f32) as usize;
         let subtitle = if picker.loading {
-            "Looking for pi conversations…"
+            "Looking for past conversations…"
         } else if empty {
-            "No pi conversations found on this computer. Choose the folder you want to work in."
+            "No past conversations found on this computer. Choose the folder you want to work in."
         } else if chart < 24 {
-            "Folders where you’ve used pi."
+            "Folders with past conversations."
         } else {
-            "Folders where you’ve used pi. Each mark is a conversation."
+            "Folders with past conversations. Each mark is a conversation."
         };
         let body = div()
             .w_full()

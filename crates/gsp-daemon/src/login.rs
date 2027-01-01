@@ -54,9 +54,14 @@ fn capture(shell: &mut Command) -> std::io::Result<Vec<u8>> {
     // Login Bash can skip .bashrc entirely, including nvm's PATH setup.
     let mut script = String::new();
     if std::path::Path::new(shell.get_program()).ends_with("bash") {
-        script.push_str(
-            r#"if [[ -r ~/.bashrc ]] && ! type -P pi node >/dev/null; then . ~/.bashrc; fi; "#,
-        );
+        let commands = gsp_agents::ALL
+            .iter()
+            .flat_map(|a| a.required_commands().iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ");
+        script.push_str(&format!(
+            "if [[ -r ~/.bashrc ]] && ! type -P {commands} >/dev/null; then . ~/.bashrc; fi; "
+        ));
     }
     script.push_str(r"printf '\000GSP\000'; exec /usr/bin/env -0");
     let mut child = shell
@@ -132,20 +137,31 @@ mod tests {
     use std::{env, fs};
 
     #[test]
-    fn desktop_launch_finds_pi_and_passes_shell_exports_to_children() {
+    fn desktop_launch_finds_agents_and_passes_shell_exports_to_children() {
         if env::var_os("GSP_LOGIN_TEST_CHILD").is_some() {
-            assert!(gsp_agents::DEFAULT.launcher().is_ok());
+            for a in gsp_agents::ALL {
+                assert!(a.launcher().is_ok(), "{}", a.name());
+            }
             assert!(env::var("PI_CODING_AGENT_DIR").as_deref() == Ok("a=b"));
             assert!(env::var("TEST_API_KEY").as_deref() == Ok("first\nsecond"));
             return;
         }
         let bin = tempfile::tempdir().unwrap();
-        let pi = bin.path().join(format!("pi{}", env::consts::EXE_SUFFIX));
-        fs::write(&pi, []).unwrap();
+        for a in gsp_agents::ALL {
+            let path = bin.path().join(format!(
+                "{}{}",
+                a.required_commands()[0],
+                env::consts::EXE_SUFFIX
+            ));
+            fs::write(&path, []).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&pi, fs::Permissions::from_mode(0o700)).unwrap();
             fs::write(bin.path().join(".bashrc"), r#"export PATH="$HOME:$PATH""#).unwrap();
         }
         let mut child = Command::new(env::current_exe().unwrap());
@@ -155,7 +171,7 @@ mod tests {
             .env_clear()
             .env("PATH", "")
             .env("GSP_LOGIN_TEST_CHILD", "1")
-            .arg("desktop_launch_finds_pi_and_passes_shell_exports_to_children");
+            .arg("desktop_launch_finds_agents_and_passes_shell_exports_to_children");
         #[cfg(windows)]
         let output = format!(
             "welcome\0GSP\0PATH={}\0PI_CODING_AGENT_DIR=a=b\0TEST_API_KEY=first\nsecond\0",

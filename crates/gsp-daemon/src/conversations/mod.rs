@@ -1,4 +1,5 @@
 //! Follows the agent conversations in running terminals.
+mod query;
 mod tracker;
 mod turn;
 
@@ -17,22 +18,25 @@ use std::{
 use tracker::{Event, Tracker};
 pub use turn::View;
 
+type Tagged = (gsp_core::AgentKind, Report);
+
 struct Observer {
     /// None until the terminal can be followed again.
     feed: Option<Feed>,
     recent: u32,
     parser: Parser,
     inbox: Inbox,
-    messages: Messages,
+    messages: Option<(gsp_core::AgentKind, Box<dyn Messages>)>,
     tracker: Tracker,
+    query: query::Query,
 }
 
 pub struct Observers {
-    conversations: Conversations,
+    pub(crate) conversations: Conversations,
     terminals: HashMap<String, Observer>,
     check_at: Option<Instant>,
     // The feeds have moved past these, so both outlive a failed check.
-    due: Vec<(String, Vec<Report>)>,
+    due: Vec<(String, Vec<Tagged>)>,
     notifications: Vec<Notification>,
 }
 
@@ -67,8 +71,14 @@ impl Observers {
                 tracker, messages, ..
             }) => {
                 let status = tracker.turn.status();
-                let since = tracker.turn.since(records, session.id, state);
-                (status, since, messages.detail(status, message))
+                let since = tracker.turn.since(records, session, state);
+                (
+                    status,
+                    since,
+                    messages
+                        .as_ref()
+                        .and_then(|(_, m)| m.detail(status, message)),
+                )
             }
             None => (Status::None, state.since_ms, None),
         };
@@ -88,6 +98,7 @@ impl Observers {
             inbox: Default::default(),
             messages: Default::default(),
             tracker: Default::default(),
+            query: query::Query::attached(),
         };
         self.terminals.insert(terminal.to_owned(), observer);
     }
@@ -133,8 +144,20 @@ impl Observers {
             .into_iter()
             .map(|(terminal, reports)| {
                 let row = records.at(&terminal);
-                let trust = |report| self.trust(terminals, row?, &live, report);
-                let events: Vec<_> = reports.into_iter().filter_map(trust).collect();
+                let trust = |(kind, report)| {
+                    self.trust(terminals, row?, &live, kind, report)
+                        .map(|event| (kind, event))
+                };
+                let mut events: Vec<_> = reports.into_iter().filter_map(trust).collect();
+                if periodic && let (Some(row), Some(state)) = (row, live.get(&terminal)) {
+                    self.terminals.get_mut(&terminal).unwrap().query.update(
+                        terminals,
+                        &self.conversations,
+                        row,
+                        state,
+                        &mut events,
+                    );
+                }
                 (terminal, events)
             })
             .collect();
@@ -149,7 +172,14 @@ impl Observers {
                         events,
                         &live,
                         now,
-                        |row| messages.sent(&self.conversations, row),
+                        |row| {
+                            let kind = row.running_agent().map(|a| a.kind);
+                            if messages.as_ref().map(|m| m.0) != kind {
+                                *messages = kind
+                                    .and_then(|k| Some((k, self.conversations.get(k)?.messages())));
+                            }
+                            messages.as_mut().is_some_and(|(_, m)| m.sent(row))
+                        },
                     ));
                 }
             });
@@ -162,7 +192,10 @@ impl Observers {
                     }
                     // The connection can break while the terminal runs on.
                     observer.parser = Parser::default();
-                    observer.feed = terminals.follow(terminal).ok();
+                    if let Ok(feed) = terminals.follow(terminal) {
+                        observer.query = query::Query::attached();
+                        observer.feed = Some(feed);
+                    }
                 }
                 true
             });
@@ -189,7 +222,9 @@ impl Observers {
                 let registry = accepted.get_or_insert_with(|| terminals.accepted());
                 accepted_offset(registry, terminal, report)
             });
-            if !reports.is_empty() || (periodic && row.agent.is_some()) || observer.tracker.due(now)
+            if !reports.is_empty()
+                || (periodic && (row.agent.is_some() || observer.query.due()))
+                || observer.tracker.due(now)
             {
                 self.due.push((terminal.clone(), reports));
             }
@@ -203,6 +238,7 @@ impl Observers {
         terminals: &impl Terminals,
         row: &Session,
         live: &Live,
+        kind: gsp_core::AgentKind,
         report: Report,
     ) -> Option<Event> {
         let in_foreground = |pid| {
@@ -212,12 +248,60 @@ impl Observers {
         };
         match report {
             Report::Title(name) => Some(Event::Title(name)),
+            // Direct launches have keyed titles. A window title may already
+            // describe a different, still idle conversation.
+            Report::ShellTitle(_)
+                if row
+                    .running_agent()
+                    .is_some_and(|a| a.launch == gsp_core::Launch::Direct) =>
+            {
+                None
+            }
+            Report::Activity { id, title, working } => {
+                let state = live.get(&row.terminal)?;
+                let command = gsp_agents::adapter(kind).ok()?.required_commands()[0];
+                if state.app.as_deref() != Some(command) {
+                    return None;
+                }
+                // A shell launch may have multiple tabs; only show its terminal title.
+                if row
+                    .running_agent()
+                    .is_none_or(|a| a.launch != gsp_core::Launch::Direct)
+                {
+                    return Some(Event::Activity {
+                        id: None,
+                        title: None,
+                        working,
+                    });
+                }
+                Some(Event::Activity { id, title, working })
+            }
+            Report::TerminalTitle(name) | Report::ShellTitle(name) => {
+                if row.running_agent().is_none() {
+                    let state = live.get(&row.terminal)?;
+                    let program = state
+                        .command
+                        .as_deref()
+                        .and_then(|s| std::path::Path::new(s).file_name()?.to_str())
+                        .unwrap_or_default();
+                    if !gsp_agents::adapter(kind)
+                        .ok()?
+                        .recognizes(program, state.app.as_deref())
+                    {
+                        return None;
+                    }
+                }
+                Some(Event::Title(Some(name)))
+            }
             Report::Clear { pid, .. } => in_foreground(pid).then_some(Event::Clear { pid }),
             Report::Resume { pid, resume, .. } => {
                 if !in_foreground(pid) {
                     return None;
                 }
-                let identity = self.conversations.identify(&row.workspace, &resume)?;
+                let identity = self
+                    .conversations
+                    .get(kind)?
+                    .identify(&row.workspace, &resume)?;
                 Some(Event::Conversation { pid, identity })
             }
         }
@@ -225,7 +309,7 @@ impl Observers {
 }
 
 impl Observer {
-    fn poll(&mut self, row: &Session, output: &crate::output::Output) -> Vec<Report> {
+    fn poll(&mut self, row: &Session, output: &crate::output::Output) -> Vec<Tagged> {
         let mut reports = Vec::new();
         let Some(feed) = &mut self.feed else {
             return reports;
@@ -233,6 +317,7 @@ impl Observer {
         for _ in 0..64 {
             match feed() {
                 Ok(Some(data)) => {
+                    self.query.changed = true;
                     // ED 3 erases saved lines, unlike ED 2 used by redraws.
                     // The sequence may straddle two observer frames.
                     if row.agent.is_none() {
@@ -243,8 +328,7 @@ impl Observer {
                             }
                         }
                     }
-                    self.parser
-                        .feed(&data, &row.workspace, |report| reports.push(report))
+                    self.parser.feed(&data, row, |report| reports.push(report))
                 }
                 Ok(None) => break,
                 Err(_) => {
@@ -260,7 +344,7 @@ impl Observer {
 /// Reports that herdr-core has yet to confirm.
 #[derive(Default)]
 struct Inbox {
-    pending: Vec<(Instant, Report)>,
+    pending: Vec<(Instant, Tagged)>,
     offset: u64,
 }
 
@@ -270,11 +354,11 @@ impl Inbox {
     /// blocking other terminals or the GUI.
     fn confirm(
         &mut self,
-        events: Vec<Report>,
+        events: Vec<Tagged>,
         retry: bool,
         now: Instant,
         mut offset: impl FnMut(&Report) -> Option<u64>,
-    ) -> Vec<Report> {
+    ) -> Vec<Tagged> {
         let mut reports = Vec::new();
         if events.is_empty() && !retry {
             return reports;
@@ -282,9 +366,15 @@ impl Inbox {
         let pending = std::mem::take(&mut self.pending);
         let events = events.into_iter().map(|event| (now, event));
         for (since, event) in pending.into_iter().chain(events) {
-            if matches!(event, Report::Title(_)) {
+            if matches!(
+                event.1,
+                Report::Title(_)
+                    | Report::TerminalTitle(_)
+                    | Report::ShellTitle(_)
+                    | Report::Activity { .. }
+            ) {
                 reports.push(event);
-            } else if let Some(offset) = offset(&event) {
+            } else if let Some(offset) = offset(&event.1) {
                 if offset > self.offset {
                     self.offset = offset;
                     reports.push(event);
@@ -306,7 +396,10 @@ fn accepted_offset(registry: &Accepted, terminal: &str, report: &Report) -> Opti
             (pid, time, Some((&resume.argv[..], resume.cwd.as_path())))
         }
         Report::Clear { pid, time } => (pid, time, None),
-        Report::Title(_) => return None,
+        Report::Title(_)
+        | Report::TerminalTitle(_)
+        | Report::ShellTitle(_)
+        | Report::Activity { .. } => return None,
     };
     registry.offset(terminal, *pid, *time, command)
 }
@@ -317,7 +410,12 @@ mod tests {
 
     #[test]
     fn waits_briefly_for_herdr_core_to_confirm_a_report_once() {
-        let clear = || vec![Report::Clear { pid: 1, time: 0 }];
+        let clear = || {
+            vec![(
+                gsp_agents::DEFAULT.kind(),
+                Report::Clear { pid: 1, time: 0 },
+            )]
+        };
         let start = Instant::now();
         let mut inbox = Inbox::default();
         let mut confirm = |events, after, offset: Option<u64>| {

@@ -91,7 +91,7 @@ impl Pane {
             live: self.live,
             finding: self.reading.query.is_some(),
             composing: !self.composition.text.is_empty(),
-            running_agent: self.running_agent,
+            running_agent: self.running_agent.is_some(),
         }
     }
 
@@ -175,8 +175,14 @@ impl EntityInputHandler for Pane {
                 let _ = self.tx.send(Input::Paste(text));
             }
             Pasted::Image => {
-                self.draft.image();
-                let _ = self.tx.send(Input::Bytes(vec![0x16]));
+                if let Some(keys) = self
+                    .running_agent
+                    .and_then(|kind| gsp_agents::adapter(kind).ok())
+                    .and_then(|a| a.paste_image())
+                {
+                    self.draft.image();
+                    let _ = self.tx.send(Input::Bytes(keys.to_vec()));
+                }
             }
             Pasted::Nothing => (),
         }

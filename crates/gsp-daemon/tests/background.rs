@@ -187,7 +187,7 @@ fn lifecycle() -> io::Result<()> {
     assert!(client.sessions()?.is_empty());
     let mut settings = client.settings()?;
     assert_eq!(settings.color_mode, gsp_core::ColorMode::System);
-    assert_eq!(settings.new_button, gsp_core::NewButton::Agent);
+    assert_eq!(settings.new_button, gsp_core::NewButton::Unset);
     assert!(settings.notifications);
     settings.notifications = false;
     settings.new_button = gsp_core::NewButton::Terminal;
@@ -384,7 +384,7 @@ fn playground_resume() -> io::Result<()> {
     }
     let mut daemon = Daemon(command.spawn()?);
     let client = connect(home)?;
-    let session = client.create_agent(PLAYGROUND)?;
+    let session = client.create_agent(PLAYGROUND, gsp_agents::DEFAULT.kind())?;
     let original = &session.workspace;
     assert_eq!(original, &alias.join("graspace-playground"));
     // Resolve the entire path, including short ancestors like RUNNER~1 on CI.
@@ -763,7 +763,8 @@ fn browse(client: &Client, home: &Path, first: u64) -> io::Result<()> {
     assert_eq!(rows.page(true, "NOTES", Updated, None).len(), 1);
     assert_eq!(rows.search("woRK")[0].session.id, first);
     assert_eq!(rows.search(&home.display().to_string()).len(), 2);
-    assert_eq!(rows.search("aLP")[0].session.id, other.id);
+    // A random temporary directory can match the same substring.
+    assert!(rows.search("aLP").iter().any(|r| r.session.id == other.id));
     Ok(())
 }
 
@@ -908,7 +909,14 @@ fn remove_agent() -> io::Result<()> {
 }
 
 fn stub_pi(home: &Path) -> io::Result<std::path::PathBuf> {
-    let program = home.join(if cfg!(windows) { "pi.cmd" } else { "pi" });
+    stub_agent(home, "pi")
+}
+
+fn stub_agent(home: &Path, name: &str) -> io::Result<std::path::PathBuf> {
+    let mut program = home.join(name);
+    if cfg!(windows) {
+        program.set_extension("cmd");
+    }
     std::fs::write(&program, [])?;
     #[cfg(unix)]
     {
@@ -925,7 +933,8 @@ fn conversations() -> io::Result<()> {
     let program = stub_pi(home)?;
     let mut daemon = start(home, &env::current_exe()?)?;
     let client = connect(home)?;
-    let session = client.create_agent(client.add_workspace(home)?.id)?;
+    let session =
+        client.create_agent(client.add_workspace(home)?.id, gsp_agents::DEFAULT.kind())?;
     let rows = client.sidebar()?.rows;
     assert_eq!(rows[0].session, session);
     assert_eq!(rows[0].title(), "New session");
@@ -1054,7 +1063,8 @@ fn conversations() -> io::Result<()> {
         std::fs::read(home.join("argv"))?,
         serde_json::to_vec(&serde_json::json!([program, "--session", "abc"]))?
     );
-    let provisional = client.create_agent(client.add_workspace(home)?.id)?;
+    let provisional =
+        client.create_agent(client.add_workspace(home)?.id, gsp_agents::DEFAULT.kind())?;
     let titles = |client: &Client| -> io::Result<Vec<_>> {
         Ok(client
             .sidebar()?

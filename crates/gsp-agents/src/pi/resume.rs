@@ -1,31 +1,20 @@
 use super::Report;
-use base64::{Engine, engine::general_purpose::STANDARD};
-use std::{
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::path::PathBuf;
 
-/// How pi says its conversation can be resumed.
-#[derive(Clone)]
-pub struct Resume {
-    pub argv: Vec<String>,
-    pub cwd: PathBuf,
-}
+use crate::Resume;
 
-impl Resume {
-    fn checked(argv: Vec<String>, cwd: PathBuf) -> Option<Self> {
-        let mut flags = argv.iter().enumerate().filter(|(_, a)| *a == "--session");
-        let (flag, _) = flags.next()?;
-        if flags.next().is_some() || argv.len() > 64 || argv[0] != "pi" {
-            return None;
-        }
-        valid(argv.get(flag + 1)?).then_some(Self { argv, cwd })
+fn checked(argv: Vec<String>, cwd: PathBuf) -> Option<Resume> {
+    let mut flags = argv.iter().enumerate().filter(|(_, a)| *a == "--session");
+    let (flag, _) = flags.next()?;
+    if flags.next().is_some() || argv.len() > 64 || argv[0] != "pi" {
+        return None;
     }
-
-    pub fn id(&self) -> &str {
-        let flag = self.argv.iter().position(|a| a == "--session").unwrap();
-        &self.argv[flag + 1]
-    }
+    let id = argv.get(flag + 1)?;
+    valid(id).then(|| Resume {
+        id: argv[flag + 1].clone(),
+        argv,
+        cwd,
+    })
 }
 
 pub fn valid(id: &str) -> bool {
@@ -37,42 +26,16 @@ pub fn valid(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
-fn decode(value: &str) -> Option<String> {
-    let value = String::from_utf8(STANDARD.decode(value).ok()?).ok()?;
-    (!value.chars().any(char::is_control)).then_some(value)
-}
 
 pub fn parse(payload: &str) -> Option<Report> {
-    let (pid, rest) = payload.strip_prefix("pid=")?.split_once(":time=")?;
-    let pid = pid.parse::<u32>().ok()?;
-    let (time, rest) = rest.split_once(':')?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-    let time = time.parse().ok()?;
-    if pid == 0 || now.abs_diff(time) > 60 {
-        return None;
-    }
-    // An observer gets bytes, not herdr-core's MAC verdict. Treat them as
-    // untrusted hints, even with correctly shaped framing and timestamp.
-    let (body, mac) = rest.split_once(":mac=")?;
-    if mac.len() != 64
-        || !mac
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return None;
-    }
-    if body == "clear=1" {
-        return Some(Report::Clear { pid, time });
-    }
-    let (argv, cwd) = body.strip_prefix("argv=")?.split_once(":cwd=")?;
-    let argv = argv.split(',').map(decode).collect::<Option<_>>()?;
-    let resume = Resume::checked(argv, decode(cwd)?.into())?;
-    Some(Report::Resume { pid, time, resume })
+    crate::resume::parse(payload, checked)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn only_complete_recent_reports_are_read() {
@@ -87,7 +50,7 @@ mod tests {
         let Some(Report::Resume { pid: 3, resume, .. }) = parse(&good) else {
             panic!("rejected {good}");
         };
-        assert_eq!(resume.id(), "abc");
+        assert_eq!(resume.id, "abc");
         for bad in [
             wire(&["sh", "--session", "abc"]),
             wire(&["pi", "--session"]),

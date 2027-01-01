@@ -1,17 +1,48 @@
+mod claude;
+mod codex;
+mod history;
+mod launcher;
+mod opencode;
 mod pi;
-pub use pi::{Conversation, Conversations, Event, HistoryRoots, Identity, Messages, Resume};
+mod pricing;
+mod resume;
+pub use history::*;
 use std::{
     io,
     path::{Path, PathBuf},
 };
+
+/// A resume command to verify against herdr-core, never to execute.
+#[derive(Clone)]
+pub struct Resume {
+    pub argv: Vec<String>,
+    pub cwd: PathBuf,
+    pub id: String,
+}
 
 /// What terminal output claims about its agent. Anything running in the
 /// terminal can print these bytes.
 #[derive(Clone)]
 pub enum Report {
     Title(Option<String>),
-    Clear { pid: u32, time: u64 },
-    Resume { pid: u32, time: u64, resume: Resume },
+    ShellTitle(String),
+    /// A keyed status identifies a conversation only on a single-conversation launch.
+    Activity {
+        id: Option<String>,
+        title: Option<String>,
+        working: bool,
+    },
+    /// Generic OSC 0 or 2, meaningful only for a recognized process.
+    TerminalTitle(String),
+    Clear {
+        pid: u32,
+        time: u64,
+    },
+    Resume {
+        pid: u32,
+        time: u64,
+        resume: Resume,
+    },
 }
 
 #[derive(Default)]
@@ -19,7 +50,12 @@ pub struct Parser {
     bytes: Vec<u8>,
 }
 impl Parser {
-    pub fn feed(&mut self, data: &[u8], workspace: &Path, mut report: impl FnMut(Report)) {
+    pub fn feed(
+        &mut self,
+        data: &[u8],
+        row: &gsp_core::Session,
+        mut report: impl FnMut((gsp_core::AgentKind, Report)),
+    ) {
         for &b in data {
             if b == 7 || (b == b'\\' && self.bytes.last() == Some(&27)) {
                 if b != 7 {
@@ -27,9 +63,16 @@ impl Parser {
                 }
                 if let Some(osc) = self.bytes.strip_prefix(b"\x1b]")
                     && let Ok(text) = str::from_utf8(osc)
-                    && let Some(event) = DEFAULT.parse(text, workspace)
                 {
-                    report(event);
+                    // Clear reports share a wire format. Titles can also overlap
+                    // until the foreground process tells us which agent sent one.
+                    for adapter in ALL {
+                        if row.running_agent().is_none_or(|a| a.kind == adapter.kind())
+                            && let Some(event) = adapter.parse(text, &row.workspace)
+                        {
+                            report((adapter.kind(), event));
+                        }
+                    }
                 }
                 self.bytes.clear();
             } else if b == 27 && !self.bytes.starts_with(b"\x1b]") {
@@ -44,12 +87,70 @@ impl Parser {
     }
 }
 
+pub fn reported(row: &gsp_core::Session, state: Option<&str>) -> gsp_core::Status {
+    row.running_agent()
+        .and_then(|agent| adapter(agent.kind).ok())
+        .zip(state)
+        .map_or(gsp_core::Status::None, |(adapter, status)| {
+            adapter.status(status)
+        })
+}
+
+pub fn command_matches(program: &str, name: &str) -> bool {
+    program.eq_ignore_ascii_case(name)
+        || program.split_once('.').is_some_and(|(stem, extension)| {
+            stem.eq_ignore_ascii_case(name) && extension.eq_ignore_ascii_case("exe")
+        })
+}
+
 pub trait Adapter {
+    fn finishes_on_idle(&self) -> bool {
+        false
+    }
+    fn environment(&self) -> io::Result<Vec<(&'static str, String)>> {
+        Ok(Vec::new())
+    }
+    fn stop_keys(&self) -> &'static [&'static [u8]];
+    fn paste_image(&self) -> Option<&'static [u8]>;
+    fn recognizes(&self, _command: &str, _app: Option<&str>) -> bool {
+        false
+    }
+    /// Query on output rather than spawning a CLI on every idle tick.
+    fn query(&self) -> Option<&'static [&'static str]> {
+        None
+    }
+    fn identities(&self, _: &[u8]) -> Vec<(u32, Identity)> {
+        Vec::new()
+    }
+    /// Desktop launches may lack PATH entries needed by a launcher or its shim.
+    fn required_commands(&self) -> &'static [&'static str];
+    fn history(&self, directory: Option<PathBuf>) -> Box<dyn History>;
+    fn kind(&self) -> gsp_core::AgentKind;
     fn parse(&self, osc: &str, workspace: &Path) -> Option<Report>;
-    fn status(&self, state: &str) -> gsp_core::Status;
+    fn status(&self, state: &str) -> gsp_core::Status {
+        use gsp_core::Status;
+        match state {
+            "working" => Status::Working,
+            "blocked" | "error" | "failed" => Status::Blocked,
+            "done" => Status::Done,
+            _ => Status::None,
+        }
+    }
+
     fn logo(&self) -> &'static [u8];
     fn name(&self) -> &'static str;
-    fn launcher(&self) -> io::Result<PathBuf>;
+    fn launcher(&self) -> io::Result<PathBuf> {
+        launcher::find(self.required_commands()[0])
+    }
+}
+
+pub const ALL: &[&dyn Adapter] = &[DEFAULT, &claude::Claude, &codex::Codex, &opencode::OpenCode];
+
+pub fn adapter(kind: gsp_core::AgentKind) -> io::Result<&'static dyn Adapter> {
+    ALL.iter()
+        .copied()
+        .find(|a| a.kind() == kind)
+        .ok_or_else(|| gsp_core::Failure::AgentNotFound.into())
 }
 
 pub const DEFAULT: &dyn Adapter = &pi::Pi;

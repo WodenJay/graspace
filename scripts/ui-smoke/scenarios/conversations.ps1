@@ -16,14 +16,19 @@ foreach ($i in 1..1000) {
     $name = @{ type = 'session_info'; name = $title; timestamp = $time }
     $session, $name | ForEach-Object { ConvertTo-Json $_ -Compress } | Set-Content "$root/test_trace-$i.jsonl"
 }
+$project = New-Item -ItemType Directory "$fixture/claude/projects/opaque" -Force
+$id = '11fe322d-455f-4c60-9aba-864ae3831372'
+@{ type = 'user'; sessionId = $id; cwd = $cwd; timestamp = $now.AddHours(-6).ToString('o')
+   message = @{ content = 'Review gateway timeouts' }
+} | ConvertTo-Json -Compress | Set-Content "$project/$id.jsonl"
 Invoke-Window @(
-    'settle 40', 'key enter', 'settle 30', 'expect-workspace api-gateway', 'capture past',
-    'drag-scrollbar down', 'settle', 'capture dragged', 'hover past-trace-1000',
+    'settle 40', 'key enter', 'settle 30', 'expect-workspace api-gateway', 'capture past', 'hover past-1-11fe322d-455f-4c60-9aba-864ae3831372',
+    'drag-scrollbar down', 'settle', 'capture dragged', 'hover past-0-trace-1000',
     'drag-scrollbar up', 'settle',
-    'scroll past-trace-2 -1450', 'settle', 'capture scrolled', 'scroll past-trace-39 2000', 'settle',
-    'click past-filter', 'key down', 'key end', 'settle', 'capture last', 'focused past-trace-1000',
-    'key home', 'settle', 'focused past-trace-1', 'key up', 'settle', 'type RETRY', 'settle', 'capture filtered',
-    'click past-trace-999', 'wait PS >', 'type Split-Path -Leaf $pwd', 'key enter', 'wait api-gateway',
+    'scroll past-0-trace-2 -1450', 'settle', 'capture scrolled', 'scroll past-0-trace-39 2000', 'settle',
+    'click past-filter', 'key down', 'key end', 'settle', 'capture last', 'focused past-0-trace-1000',
+    'key home', 'settle', 'focused past-0-trace-1', 'key up', 'settle', 'type RETRY', 'settle', 'capture filtered',
+    'click past-0-trace-999', 'wait PS >', 'type Split-Path -Leaf $pwd', 'key enter', 'wait api-gateway',
     'click workspace-1', 'settle 20', 'capture quiet', 'click past-filter', 'type retry', 'settle',
-    'click past-trace-999', 'wait api-gateway'
+    'click past-0-trace-999', 'wait api-gateway'
 )

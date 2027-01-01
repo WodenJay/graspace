@@ -1,3 +1,7 @@
+mod claude;
+mod codex;
+mod opencode;
+
 use super::*;
 use crate::backend::{Feed, Live};
 use gsp_agents::Conversations;
@@ -20,7 +24,10 @@ type Printed = Rc<RefCell<VecDeque<io::Result<Vec<u8>>>>>;
 struct Fake {
     screens: PathBuf,
     reject: bool,
+    listing: RefCell<Value>,
+    queries: Cell<u32>,
     launched: Cell<u32>,
+    args: RefCell<Vec<String>>,
     live: RefCell<Live>,
     printed: RefCell<HashMap<String, Printed>>,
     // By terminal, like herdr-core's file.
@@ -28,11 +35,24 @@ struct Fake {
 }
 
 impl Terminals for Fake {
+    fn query(
+        &self,
+        adapter: &dyn gsp_agents::Adapter,
+    ) -> io::Result<std::sync::mpsc::Receiver<Vec<u8>>> {
+        assert_eq!(adapter.query().unwrap(), ["agents", "--json"]);
+        self.queries.set(self.queries.get() + 1);
+        let (send, recv) = std::sync::mpsc::channel();
+        send.send(self.listing.borrow().to_string().into_bytes())
+            .unwrap();
+        Ok(recv)
+    }
     fn live(&self) -> io::Result<Live> {
         Ok(self.live.borrow().clone())
     }
 
-    fn launch(&self, session: &Session, _: Option<&Path>) -> io::Result<String> {
+    fn launch(&self, session: &Session, _: Option<&Path>, args: &[&str]) -> io::Result<String> {
+        self.args
+            .replace(args.iter().map(|s| s.to_string()).collect());
         if self.reject {
             return Err(io::Error::other("launch rejected"));
         }
@@ -41,6 +61,7 @@ impl Terminals for Fake {
         let state = LiveTerminal {
             size: (80, 24),
             command: None,
+            app: None,
             at_root: Some(session.agent.is_none()),
             foreground_pid: Some(AGENT),
             status: None,
@@ -198,7 +219,11 @@ impl Desk {
 
     fn start(&mut self, agent: bool) -> Session {
         self.sessions
-            .create(self.workspace.id, agent, None)
+            .create(
+                self.workspace.id,
+                agent.then(|| gsp_agents::DEFAULT.kind()),
+                None,
+            )
             .unwrap()
     }
 
@@ -328,6 +353,25 @@ fn conversation(row: &SessionRow) -> Option<&str> {
 }
 
 #[test]
+fn a_running_agent_supplies_its_stop_and_image_keys() {
+    let session = Desk::new().start(true);
+    let adapter = gsp_agents::adapter(session.running_agent().unwrap().kind).unwrap();
+    assert_eq!(adapter.stop_keys(), &[&b"\x03"[..], &b"\x03"[..]]);
+    assert_eq!(adapter.paste_image(), Some(&b"\x16"[..]));
+}
+
+#[test]
+fn an_unknown_kind_never_launches_the_default_agent() {
+    let mut desk = Desk::new();
+    assert!(
+        desk.sessions
+            .create(desk.workspace.id, Some(gsp_core::AgentKind(255)), None)
+            .is_err()
+    );
+    assert!(desk.rows().is_empty());
+}
+
+#[test]
 fn a_report_counts_only_once_herdr_core_and_the_foreground_confirm_it() {
     let mut desk = Desk::new();
     let id = desk.start(true).id;
@@ -392,6 +436,10 @@ fn a_finished_turn_stays_read_in_the_next_daemon() {
     drop(desk.sessions.view(id).unwrap());
     let read = desk.row(id);
     assert_eq!(read.status, Status::None);
+    assert_eq!(
+        read.session.running_agent().unwrap().kind,
+        gsp_agents::DEFAULT.kind()
+    );
     assert!(read.activity.since_ms > Some(1), "idle since it was read");
 
     let backend = std::mem::take(&mut desk.sessions.backend);
@@ -511,6 +559,23 @@ fn a_conversation_in_another_folder_keeps_the_workspace() {
     let id = row.session.id;
     assert!(desk.sessions.reopen(id, false, None).unwrap().is_none());
     assert!(desk.sessions.reopen(id, true, None).unwrap().is_some());
+}
+
+#[test]
+fn reopening_checks_the_reported_conversation_before_launch() {
+    let mut desk = Desk::new();
+    let log = desk.save(&desk.workspace.directory, "abc", "Original");
+    let first = desk.start(false);
+    desk.set("t1", |t| t.at_root = Some(false));
+    desk.report("t1", &desk.resume("abc"));
+    let agent = desk.row(first.id).session.agent.unwrap();
+    assert_eq!(agent.kind, gsp_agents::DEFAULT.kind());
+    desk.sessions.backend.live.borrow_mut().clear();
+    fs::remove_file(log).unwrap();
+    assert!(desk.sessions.reopen(first.id, true, None).is_err());
+    desk.save(&desk.workspace.directory, "abc", "Original");
+    desk.sessions.reopen(first.id, true, None).unwrap().unwrap();
+    assert_eq!(*desk.sessions.backend.args.borrow(), ["--session", "abc"]);
 }
 
 #[test]

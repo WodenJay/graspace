@@ -148,14 +148,19 @@ impl Client {
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
-    pub fn create_agent(&self, workspace: u64) -> io::Result<Session> {
-        match self.request(Request::CreateAgent(workspace))? {
+    pub fn create_agent(&self, workspace: u64, kind: gsp_core::AgentKind) -> io::Result<Session> {
+        match self.request(Request::CreateAgent(workspace, kind))? {
             Reply::Created(row) => Ok(row),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
-    pub fn open_conversation(&self, workspace: u64, id: &str) -> io::Result<Session> {
-        match self.request(Request::OpenConversation(workspace, id.to_owned()))? {
+    pub fn open_conversation(
+        &self,
+        workspace: u64,
+        kind: gsp_core::AgentKind,
+        id: &str,
+    ) -> io::Result<Session> {
+        match self.request(Request::OpenConversation(workspace, kind, id.to_owned()))? {
             Reply::Created(session) => Ok(session),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
@@ -365,8 +370,8 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         };
         let mut viewing = None;
         let result: io::Result<Reply> = (|| match request {
-            Request::OpenConversation(workspace, id) => Ok(Reply::Created(
-                sessions.open_conversation(&history, workspace, id)?,
+            Request::OpenConversation(workspace, kind, id) => Ok(Reply::Created(
+                sessions.open_conversation(&history, workspace, kind, id)?,
             )),
             Request::Conversations(id) => {
                 Ok(Reply::Conversations(sessions.conversations(&history, id)?))
@@ -444,11 +449,11 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
             }
             Request::AddWorkspace(path) => Ok(Reply::Workspace(sessions.add_workspace(path)?)),
             Request::Create(workspace) => {
-                let session = sessions.create(workspace, false, settings.shell.as_deref())?;
+                let session = sessions.create(workspace, None, settings.shell.as_deref())?;
                 Ok(Reply::Created(session))
             }
-            Request::CreateAgent(workspace) => {
-                let session = sessions.create(workspace, true, settings.shell.as_deref())?;
+            Request::CreateAgent(workspace, kind) => {
+                let session = sessions.create(workspace, Some(kind), settings.shell.as_deref())?;
                 Ok(Reply::Created(session))
             }
             // Unlike Quit All, release only the daemon and its observers.

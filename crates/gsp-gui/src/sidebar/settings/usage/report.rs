@@ -1,4 +1,4 @@
-use gsp_core::UsageRow;
+use gsp_core::{AgentKind, UsageRow};
 use jiff::{ToSpan, civil::Date};
 use std::collections::BTreeMap;
 
@@ -91,15 +91,22 @@ pub struct Report<'a> {
     pub start: Date,
     pub end: Date,
     pub totals: [u64; 3],
-    pub cost: f64,
+    pub cost: Option<f64>,
     pub bars: Vec<u64>,
     pub days: BTreeMap<Date, u64>,
     pub workspaces: BTreeMap<Option<u64>, u64>,
     pub models: BTreeMap<&'a str, u64>,
+    pub model_costs: BTreeMap<&'a str, f64>,
 }
 
 impl<'a> Report<'a> {
-    pub fn new(rows: &'a [UsageRow], date: Date, period: Period, measure: Measure) -> Self {
+    pub fn new(
+        rows: &'a [UsageRow],
+        agent: Option<AgentKind>,
+        date: Date,
+        period: Period,
+        measure: Measure,
+    ) -> Self {
         let start = period.start(date);
         let end = period.shift(start, 1);
         let count = match period {
@@ -112,13 +119,17 @@ impl<'a> Report<'a> {
             start,
             end,
             totals: [0; 3],
-            cost: 0.,
+            cost: None,
             bars: vec![0; count],
             days: BTreeMap::new(),
             workspaces: BTreeMap::new(),
             models: BTreeMap::new(),
+            model_costs: BTreeMap::new(),
         };
-        for row in rows {
+        for row in rows
+            .iter()
+            .filter(|row| agent.is_none_or(|kind| row.kind == kind))
+        {
             let (year, month, day) = row.date;
             let Ok(date) = Date::new(year, month, day) else {
                 continue;
@@ -134,7 +145,10 @@ impl<'a> Report<'a> {
             for (total, value) in result.totals.iter_mut().zip(values) {
                 *total = total.saturating_add(value);
             }
-            result.cost += row.cost;
+            if let Some(cost) = row.cost {
+                *result.cost.get_or_insert(0.) += cost;
+                *result.model_costs.entry(&row.model).or_default() += cost;
+            }
             if n == 0 {
                 continue;
             }

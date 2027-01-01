@@ -35,6 +35,8 @@ function Invoke-Scenario($Scenario, $snapshot, $fixture) {
     Get-ChildItem $screenshots -Filter '*.png' | Remove-Item
     Copy-Item $snapshot $fixture -Recurse
     $null = New-Item -ItemType Directory "$fixture/Graspace"
+    # Discovery sees only these fixtures. The smoke backend substitutes a hidden shell.
+    $null = New-Item -ItemType File "$fixture/pi.exe"
     $job = [SmokeJob]::new()
     try {
         & $Scenario.FullName

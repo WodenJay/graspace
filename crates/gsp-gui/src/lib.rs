@@ -28,8 +28,13 @@ impl AssetSource for Assets {
                     .into(),
             ));
         }
-        if path == "icons/agent.svg" {
-            return Ok(Some(gsp_agents::DEFAULT.logo().into()));
+        if let Some(id) = path
+            .strip_prefix("icons/agent-")
+            .and_then(|s| s.strip_suffix(".svg"))
+            && let Ok(kind) = id.parse()
+            && let Ok(adapter) = gsp_agents::adapter(gsp_core::AgentKind(kind))
+        {
+            return Ok(Some(adapter.logo().into()));
         }
         gpui_kit::assets::AllAssets.load(path)
     }

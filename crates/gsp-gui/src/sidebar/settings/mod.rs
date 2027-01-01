@@ -227,6 +227,7 @@ impl Desktop {
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.installed = Self::installed_agents();
         let back = cx.focus_handle().tab_index(0).tab_stop(true);
         back.focus(window, cx);
         let page = Page {
@@ -345,7 +346,7 @@ impl Desktop {
                 self.appearance(cx),
             ),
             Section::Usage => (
-                "All pi conversations on this computer, including those started outside Graspace",
+                "Conversations on this computer, including those started outside Graspace",
                 page.usage.as_ref().unwrap().render(self, window, cx),
             ),
             Section::Updates => (
@@ -392,7 +393,11 @@ impl Desktop {
                             .mb(px(space::XS))
                             .child(page.section.title()),
                     )
-                    .child(div().text_color(rgb(colors.secondary)).child(subtitle))
+                    .child(
+                        div()
+                            .text_color(rgb(colors.secondary))
+                            .child(subtitle.to_owned()),
+                    )
                     .child(rows)
                     .when_some(self.error(), |el, message| {
                         el.child(div().mt(px(space::LG)).child(message))
@@ -435,54 +440,46 @@ impl Desktop {
         ))
     }
 
-    fn choice(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        active: bool,
-        change: impl Fn(&mut Settings) + Copy + Send + 'static,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let colors = self.colors();
-        div()
-            .id(id)
-            .keyboard(colors)
-            .test_support()
-            .cursor_pointer()
-            .px(px(space::CHOICE_X))
-            .h(px(26.))
-            .flex()
-            .items_center()
-            .rounded_full()
-            .role(Role::Button)
-            .aria_label(label)
-            .when(active, |el| el.bg(rgb(colors.selected)))
-            .hover(move |el| el.bg(rgb(colors.selected)))
-            .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| this.change(change, cx)))
-            .a11y_disabled(false)
+    pub(super) fn save_default(
+        &mut self,
+        agent: Option<gsp_core::AgentKind>,
+        cx: &mut Context<Self>,
+    ) {
+        self.change(
+            move |s| s.new_button = agent.map_or(Kind::Terminal, Kind::Agent),
+            cx,
+        );
+    }
+
+    fn default_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity();
+        let selected = self.new_button();
+        let label = self
+            .session_choices()
+            .find(|(agent, _)| agent.map_or(Kind::Terminal, Kind::Agent) == selected)
+            .map_or("Choose on first use", |(_, label)| label);
+        dropdown(
+            "default-menu",
+            picker(self.colors(), "default-session", label.into(), None),
+            move |mut menu, _, cx| {
+                for (agent, label) in view.read(cx).session_choices() {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(selected == agent.map_or(Kind::Terminal, Kind::Agent))
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| this.save_default(agent, cx))
+                            }),
+                    );
+                }
+                menu
+            },
+        )
     }
 
     fn general(&self, cx: &Context<Self>) -> Div {
         let colors = self.colors();
         let path = super::workspace_label(&self.sidebar.workspace(gsp_core::PLAYGROUND).directory);
-        let buttons = group(colors)
-            .when(self.has_agent, |group| {
-                group.child(self.choice(
-                    "prefer-agent",
-                    gsp_agents::DEFAULT.name(),
-                    self.new_button() == Kind::Agent,
-                    |s| s.new_button = Kind::Agent,
-                    cx,
-                ))
-            })
-            .child(self.choice(
-                "prefer-terminal",
-                "Terminal",
-                self.new_button() == Kind::Terminal,
-                |s| s.new_button = Kind::Terminal,
-                cx,
-            ));
         let notifications = div().id("notifications").test_support().child(
             toggle(colors, "notify", "Notifications")
                 .checked(self.settings.notifications)
@@ -495,9 +492,9 @@ impl Desktop {
             .child(heading(colors, "Sessions"))
             .child(row(
                 colors,
-                "New session",
+                "Default session",
                 "What the + button opens",
-                buttons,
+                self.default_picker(cx),
             ))
             .child(row(
                 colors,

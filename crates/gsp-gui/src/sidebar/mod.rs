@@ -49,7 +49,7 @@ pub struct Desktop {
     updates: Option<gsp_core::Updates>,
     update_poll: Option<Task<()>>,
     settings_focus: FocusHandle,
-    has_agent: bool,
+    installed: Vec<gsp_core::AgentKind>,
     shells: Vec<PathBuf>,
     client: Client,
     socket: PathBuf,
@@ -130,8 +130,7 @@ impl Desktop {
             updates: None,
             update_poll: None,
             settings_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            has_agent: std::env::var_os("GSP_SMOKE").is_some()
-                || gsp_agents::DEFAULT.launcher().is_ok(),
+            installed: Self::installed_agents(),
             shells,
             client: client.clone(),
             socket: client.socket.clone(),
@@ -277,10 +276,10 @@ impl Desktop {
                 if remember {
                     self.remember_selection();
                 }
-                // pi can start or exit without replacing the terminal pane.
+                // An agent can start or exit without replacing the terminal pane.
                 if !close && let (Some(pane), Some(row)) = (&self.pane, self.sidebar.current()) {
                     pane.update(cx, |pane, _| {
-                        pane.running_agent = row.session.running_agent().is_some()
+                        pane.running_agent = row.session.running_agent().map(|a| a.kind)
                     });
                 }
                 if close && self.pane.take().is_some() {
@@ -411,19 +410,49 @@ impl Desktop {
         "Session ended"
     }
 
+    fn installed_agents() -> Vec<gsp_core::AgentKind> {
+        gsp_agents::ALL
+            .iter()
+            .filter(|a| a.launcher().is_ok())
+            .map(|a| a.kind())
+            .collect()
+    }
+
+    fn session_choices(&self) -> impl Iterator<Item = (Option<gsp_core::AgentKind>, &'static str)> {
+        self.installed
+            .iter()
+            .filter_map(|&kind| Some((Some(kind), gsp_agents::adapter(kind).ok()?.name())))
+            .chain([(None, "Terminal")])
+    }
+
     fn new_button(&self) -> Kind {
-        if self.has_agent {
-            self.settings.new_button
-        } else {
-            Kind::Terminal
+        match self.settings.new_button {
+            Kind::Unset => match self.installed.as_slice() {
+                [] => Kind::Terminal,
+                [only] => Kind::Agent(*only),
+                _ => Kind::Unset,
+            },
+            Kind::Agent(kind) if !self.installed.contains(&kind) => Kind::Terminal,
+            saved => saved,
         }
     }
 
-    fn new_session(&mut self, cx: &mut Context<Self>) {
-        self.send(
-            Command::Create(self.sidebar.start_workspace(), self.new_button()),
-            cx,
-        );
+    fn new_session(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.start_in(self.sidebar.start_workspace(), w, cx);
+    }
+
+    fn start_in(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        self.installed = Self::installed_agents();
+        let agent = match self.new_button() {
+            Kind::Unset => {
+                let size = w.viewport_size();
+                let position = point(size.width * 0.5 - px(105.), size.height * 0.4);
+                return self.open_menu(menus::Target::Default(id), position, w, cx);
+            }
+            Kind::Agent(kind) => Some(kind),
+            Kind::Terminal => None,
+        };
+        self.send(Command::Create(id, agent), cx);
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -443,7 +472,7 @@ impl Desktop {
                     self.search_focus.focus(window, cx);
                 }
                 "p" if mods.shift => self.open_quick(window, cx),
-                "n" if mods.shift => self.new_session(cx),
+                "n" if mods.shift => self.new_session(window, cx),
                 "b" if mods.shift => self.toggle(window, cx),
                 "tab" => {
                     if self.sidebar.step(mods.shift) {
