@@ -1,10 +1,28 @@
 # Changelog
 
-## Unreleased
+## v0.4.0
 
-Updates from v0.3.0 or later keep your workspaces, sessions, saved terminal output, settings and usage, even if you skip versions. Running terminals stay attached to their sessions.
+### Added
 
-If an update can't read your data, Graspace restores the previous version and leaves your files untouched.
+- Reorder workspaces and pin sessions within each workspace.
+- Choose two preferred agents or terminals for quick launch.
+- Play a sound when an agent stops working.
+- Automatically copy selected terminal text on mouse release.
+
+### Changed
+
+- Updates from v0.3.0 onward preserve workspaces, sessions, terminal output, settings and usage, even across skipped versions. Running terminals stay attached.
+- If an update can't read your data, Graspace restores the previous version and leaves your files untouched.
+- Focus rings appear only during keyboard navigation.
+
+### Fixed
+
+- Keep pi conversations resumable after slow exits.
+- Hide Claude Code conversations containing only local commands.
+- Clear the input draft when Ctrl+C interrupts a command.
+- Ignore typing in ended terminal sessions.
+- Detect idle Windows shells more reliably.
+- Preserve history and notifications when an operation fails.
 
 ## v0.3.0
 
