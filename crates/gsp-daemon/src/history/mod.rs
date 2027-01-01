@@ -26,7 +26,7 @@ impl History {
         let (refresh, requests) = mpsc::sync_channel(1);
         let snapshot = Arc::new(Mutex::new(None));
         let published = snapshot.clone();
-        let cache = home.join("history-v3");
+        let cache = home.join("history-v4");
         let usage = Arc::new(usage::Snapshot::default());
         let worker = usage.clone();
         thread::spawn(move || {

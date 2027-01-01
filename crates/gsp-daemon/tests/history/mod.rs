@@ -42,19 +42,18 @@ fn usage() -> io::Result<()> {
     let user = |id| json!({"type":"message","id":id,"timestamp":"2026-01-02T11:01:00Z","message":{"role":"user","content":"Private"}});
     let answer = |id, model, cost| json!({"type":"message","id":id,"parentId":"q","timestamp":"2026-01-02T11:02:00Z","message":{"role":"assistant","model":model,"usage":{"input":10,"output":5,"reasoning":3,"cacheRead":20,"cacheWrite":2,"cost":{"total":cost}}}});
     let copied = format!("{}\n{}\n", user("q"), answer("a", "red", 0.25));
-    fs::write(
-        root.join("one.jsonl"),
-        format!(
-            "{}\n{copied}{}\n",
-            header("one", &cwd),
-            answer("branch", "red", 0.)
-        ),
-    )?;
+    let path = root.join("one.jsonl");
+    let original = format!(
+        "{}\n{copied}{}\n",
+        header("one", &cwd),
+        answer("", "red", 0.)
+    );
+    fs::write(&path, &original)?;
     fs::write(
         root.join("fork.jsonl"),
         format!(
             "{}\n{copied}{}\n{}\n",
-            header("fork", &cwd),
+            header("zz-fork", &cwd),
             user("next"),
             answer("b", "blue", 0.5)
         ),
@@ -68,7 +67,7 @@ fn usage() -> io::Result<()> {
             answer("child-a", "blue", 1.)
         ),
     )?;
-    let _daemon = super::Daemon(command.spawn()?);
+    let mut daemon = super::Daemon(command.spawn()?);
     let client = connect(home.path())?;
     let workspace = client.add_workspace(&cwd)?;
     let rows = totals(&client)?;
@@ -97,13 +96,53 @@ fn usage() -> io::Result<()> {
             .sum::<u64>(),
         74
     );
+    let before = totals(&client)?;
     fs::remove_file(root.join("subagents/child.jsonl"))?;
+    fs::remove_file(&path)?;
     let deadline = Instant::now() + Duration::from_secs(8);
-    while totals(&client)?.iter().map(|r| r.tokens).sum::<u64>() != 111 {
-        assert!(Instant::now() < deadline, "usage did not refresh");
+    loop {
+        let past = client.conversations(workspace.id)?.unwrap();
+        if past.len() == 1 {
+            assert_eq!(past[0].id, "zz-fork");
+            break;
+        }
+        assert!(Instant::now() < deadline, "history did not refresh");
         thread::sleep(Duration::from_millis(50));
     }
-    client.quit_all()
+    assert_eq!(totals(&client)?, before);
+    client.quit_all()?;
+    daemon.0.wait()?;
+
+    let mut check = |expected_tokens, expected_cost| -> io::Result<()> {
+        let mut daemon = super::Daemon(command.spawn()?);
+        let client = connect(home.path())?;
+        let rows = totals(&client)?;
+        assert_eq!(rows.iter().map(|r| r.tokens).sum::<u64>(), expected_tokens);
+        assert_eq!(rows.iter().map(|r| r.cost).sum::<f64>(), expected_cost);
+        assert_eq!(rows.iter().map(|r| r.sessions).sum::<u64>(), 2);
+        client.quit_all()?;
+        daemon.0.wait()?;
+        Ok(())
+    };
+    check(148, 1.75)?;
+    fs::write(&path, &original)?;
+    check(148, 1.75)?;
+    let grown = |cost| format!("{original}{}\n", answer("extra", "red", cost));
+    fs::write(&path, grown(0.5))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)?;
+        check(148, 1.75)?;
+    }
+    check(185, 2.25)?;
+    fs::write(&path, grown(0.125))?;
+    check(185, 1.875)?;
+    fs::remove_file(&path)?;
+    check(185, 1.875)
 }
 
 pub fn check() -> io::Result<()> {

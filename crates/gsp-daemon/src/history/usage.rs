@@ -61,14 +61,13 @@ fn summarize(index: &Index, workspaces: &[Workspace]) -> Vec<UsageRow> {
         .map(|w| (key(&w.directory), w.id))
         .collect();
     let mut directories = HashMap::new();
-    let mut conversations: Vec<_> = index.conversations().collect();
+    let mut conversations: Vec<_> = index.usage().collect();
     // Attribute shared entries to the original conversation before its forks.
-    conversations.sort_by_key(|c| (c.subagent, c.started, c.kind, &c.id));
+    conversations.sort_by_key(|(key, c)| (c.subagent, c.started, *key));
     let mut seen = HashSet::new();
-    let mut sessions = HashSet::new();
     let mut rows = BTreeMap::new();
     let zone = TimeZone::system();
-    for c in conversations {
+    for (&(kind, _), c) in conversations {
         let workspace = *directories
             .entry(&c.directory)
             .or_insert_with(|| ids.get(&key(&c.directory)).copied());
@@ -81,9 +80,9 @@ fn summarize(index: &Index, workspaces: &[Workspace]) -> Vec<UsageRow> {
             let hour = time.hour();
             let model = model.unwrap_or("Unknown model").to_owned();
             let row = rows
-                .entry((c.kind, date, hour, workspace, model.clone()))
+                .entry((kind, date, hour, workspace, model.clone()))
                 .or_insert_with(|| UsageRow {
-                    kind: c.kind,
+                    kind,
                     date,
                     hour,
                     workspace,
@@ -103,7 +102,7 @@ fn summarize(index: &Index, workspaces: &[Workspace]) -> Vec<UsageRow> {
         let mut turns = Vec::new();
         let mut first = None;
         for event in &c.events {
-            if !event.id.is_empty() && !seen.insert((c.kind, &event.id, event.timestamp)) {
+            if !event.id.is_empty() && !seen.insert((kind, &event.id, event.timestamp)) {
                 continue;
             }
             if event.turn && !c.subagent {
@@ -128,7 +127,7 @@ fn summarize(index: &Index, workspaces: &[Workspace]) -> Vec<UsageRow> {
         for timestamp in turns {
             bucket(timestamp, None, 0, 0., false, true);
         }
-        if !c.subagent && sessions.insert((c.kind, &c.id)) {
+        if !c.subagent {
             bucket(c.started, first, 0, 0., true, false);
         }
     }
