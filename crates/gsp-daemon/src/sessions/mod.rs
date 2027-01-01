@@ -1,18 +1,18 @@
 //! Keeps running terminals, their observers and the saved records in step.
 use crate::{
-    backend::Backend,
+    backend::{Backend, Terminals, busy},
     conversations::{Observers, View},
     output::Output,
     records::{Store, relaunch},
 };
-use gsp_core::{ListTarget, Notification, Organize, Removal, Session, SessionRow, Sidebar, Status};
+use gsp_core::{ListTarget, Notification, Organize, Removal, Session, SessionRow, Sidebar};
 use std::{
     io,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 mod lifecycle;
-use lifecycle::Terminals;
 
 #[cfg(test)]
 mod tests;
@@ -22,9 +22,24 @@ pub struct Sessions<B = Backend> {
     output: Output,
     records: Store,
     observers: Observers,
+    retry: Retry,
+}
+
+/// Background checks go on after a failure, such as a full disk.
+#[derive(Default)]
+struct Retry {
+    at: Option<Instant>,
+    /// Failed more than once in a row.
+    delayed: bool,
 }
 
 impl Sessions {
+    pub fn socket(&self) -> &Path {
+        self.backend.socket()
+    }
+}
+
+impl<B: Terminals> Sessions<B> {
     /// Follows the terminals that kept running without this daemon.
     pub fn resume(&mut self) -> io::Result<()> {
         if self.records.rows().iter().all(Session::is_dormant) {
@@ -32,19 +47,48 @@ impl Sessions {
         }
         let live = self.backend.live()?;
         for session in self.records.rows() {
-            if live.contains_key(&session.terminal) {
-                self.observers.attach(&self.backend, &session.terminal)?;
+            let terminal = &session.terminal;
+            if live.contains_key(terminal) {
+                self.observers
+                    .attach(terminal, self.backend.follow(terminal).ok());
             }
         }
         Ok(())
     }
 
-    pub fn socket(&self) -> &Path {
-        self.backend.socket()
+    /// Returns what the user should hear about.
+    pub fn observe(&mut self, now: Instant) -> Vec<Notification> {
+        if self.retry.at.is_some_and(|at| now < at) {
+            return Vec::new();
+        }
+        match self.check(now) {
+            Ok(notifications) => {
+                self.retry = Retry::default();
+                notifications
+            }
+            Err(_) => {
+                self.retry = Retry {
+                    delayed: self.retry.at.is_some(),
+                    at: Some(now + Duration::from_millis(500)),
+                };
+                Vec::new()
+            }
+        }
     }
-}
 
-impl<B: Terminals> Sessions<B> {
+    fn check(&mut self, now: Instant) -> io::Result<Vec<Notification>> {
+        self.records.expire_undo(now)?;
+        self.keep_ended();
+        self.observers
+            .drain(&self.backend, &mut self.records, &self.output, now)
+    }
+
+    pub fn running(&self) -> io::Result<usize> {
+        let live = self.backend.live()?;
+        let busy = |row: &&Session| live.get(&row.terminal).is_some_and(|t| busy(row, t));
+        Ok(self.records.rows().iter().filter(busy).count())
+    }
+
     /// Most recently active first.
     pub fn list(&self) -> Vec<Session> {
         self.records.rows().iter().rev().cloned().collect()
@@ -54,38 +98,23 @@ impl<B: Terminals> Sessions<B> {
         let mut live = self.refresh()?;
         let rows = self.records.rows().iter().rev().map(|session| {
             let terminal = live.remove(&session.terminal);
-            let status = if terminal.is_some() {
-                self.observers.status(session)
-            } else {
-                Status::None
-            };
+            let (status, activity) = terminal
+                .as_ref()
+                .map(|state| self.observers.activity(&self.records, session, state))
+                .unwrap_or_default();
             SessionRow {
                 session: session.clone(),
                 live: terminal.is_some(),
                 updated: self.records.updated(session.id),
                 status,
-                activity: terminal
-                    .as_ref()
-                    .map(|t| gsp_core::Activity {
-                        since_ms: self
-                            .records
-                            .read_at(session.id, t.turn)
-                            .filter(|_| {
-                                status == Status::None && t.status.as_deref() == Some("done")
-                            })
-                            .or(t.since_ms),
-                        kind: t.kind.clone(),
-                        detail: self
-                            .observers
-                            .detail(session, status, t.message.as_deref())
-                            .or_else(|| t.kind.clone()),
-                    })
-                    .unwrap_or_default(),
+                activity,
                 label: self.records.label(session.id),
                 command: terminal.and_then(|t| t.command),
             }
         });
-        Ok(self.records.sidebar(rows.collect()))
+        let mut sidebar = self.records.sidebar(rows.collect());
+        sidebar.updates_delayed = self.retry.delayed;
+        Ok(sidebar)
     }
 
     pub fn organize(&mut self, change: Organize) -> io::Result<()> {
@@ -207,18 +236,5 @@ impl<B: Terminals> Sessions<B> {
             return Ok(());
         }
         self.records.change(|r| r.touch(id))
-    }
-}
-
-impl Sessions {
-    pub fn observe(&mut self) -> io::Result<Vec<Notification>> {
-        self.records.expire_undo(std::time::Instant::now())?;
-        self.keep_ended();
-        self.observers
-            .drain(&self.backend, &mut self.records, &self.output)
-    }
-
-    pub fn running(&self) -> io::Result<usize> {
-        self.backend.running(self.records.rows())
     }
 }

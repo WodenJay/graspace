@@ -93,7 +93,7 @@ pub(super) fn scan(
     let mut line = Vec::new();
     let mut name = None;
     let mut first = None;
-    while super::next_line(&mut reader, &mut line)? {
+    while super::next_line(&mut reader, &mut line)? != 0 {
         let Ok(entry) = serde_json::from_slice::<Entry>(&line) else {
             continue;
         };
@@ -128,6 +128,8 @@ pub(super) fn local(path: &Path) -> bool {
 }
 
 impl Conversation {
+    // pi names the folder and writes the header from the same cwd, so its
+    // spelling must match here. Opening a known workspace also resolves links.
     pub fn resumable_at(&self, path: &Path, roots: &super::HistoryRoots) -> bool {
         !self.subagent
             && super::super::resume::valid(&self.id)

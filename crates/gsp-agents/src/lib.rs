@@ -1,26 +1,17 @@
 mod pi;
-pub use pi::{Conversation, Event, HistoryRoots, Messages};
+pub use pi::{Conversation, Conversations, Event, HistoryRoots, Identity, Messages, Resume};
 use std::{
     io,
     path::{Path, PathBuf},
 };
 
+/// What terminal output claims about its agent. Anything running in the
+/// terminal can print these bytes.
+#[derive(Clone)]
 pub enum Report {
     Title(Option<String>),
-    Clear {
-        pid: u32,
-        time: u64,
-    },
-    Identity {
-        id: String,
-        title: Option<String>,
-        restricted: bool,
-        argv: Vec<String>,
-        reported_cwd: PathBuf,
-        resume_directory: PathBuf,
-        pid: u32,
-        time: u64,
-    },
+    Clear { pid: u32, time: u64 },
+    Resume { pid: u32, time: u64, resume: Resume },
 }
 
 #[derive(Default)]
@@ -58,7 +49,6 @@ pub trait Adapter {
     fn status(&self, state: &str) -> gsp_core::Status;
     fn logo(&self) -> &'static [u8];
     fn name(&self) -> &'static str;
-    fn resume<'a>(&self, workspace: &Path, id: &'a str) -> io::Result<[&'a str; 2]>;
     fn launcher(&self) -> io::Result<PathBuf>;
 }
 

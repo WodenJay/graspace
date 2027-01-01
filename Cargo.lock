@@ -3370,6 +3370,7 @@ dependencies = [
  "markdown",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

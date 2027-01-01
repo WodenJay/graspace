@@ -37,18 +37,13 @@ impl Index {
         let mut old = std::mem::take(&mut self.files);
         let mut changed = false;
         roots.visit(|path, modified, size, nested| {
-            if self.files.contains_key(&path) {
-                return;
-            }
             progress(self.files.len());
             let entry = match old.remove(&path) {
-                Some(mut file) if file.modified == modified && file.size == size => {
-                    if let Some(record) = &mut file.record
-                        && record.subagent != nested
-                    {
-                        record.subagent = nested;
-                        changed = true;
-                    }
+                Some(file)
+                    if file.modified == modified
+                        && file.size == size
+                        && file.record.as_ref().is_none_or(|r| r.subagent == nested) =>
+                {
                     file
                 }
                 _ => {

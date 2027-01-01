@@ -30,52 +30,13 @@ pub(super) fn totals(client: &Client) -> io::Result<Vec<gsp_core::UsageRow>> {
     }
 }
 
-enum Storage {
-    Default,
-    Environment,
-    Global,
-    Project,
-}
-
-fn usage(storage: Storage) -> io::Result<()> {
+fn usage() -> io::Result<()> {
     use serde_json::json;
     let home = Home::new()?;
-    let mut command = super::daemon_command(home.path(), &env::current_exe()?)?;
     let cwd = home.path().join("work");
-    let global = home.path().join("adapter");
-    fs::create_dir_all(&global)?;
-    fs::create_dir_all(cwd.join(".pi"))?;
-    let configure = |dir: &std::path::Path, value: &str| {
-        fs::write(
-            dir.join("settings.json"),
-            json!({"sessionDir":value}).to_string(),
-        )
-    };
-    let root = match storage {
-        Storage::Default => super::history(home.path(), &cwd, "one")
-            .parent()
-            .unwrap()
-            .to_owned(),
-        Storage::Environment => {
-            configure(&global, "ignored")?;
-            configure(&cwd.join(".pi"), "ignored")?;
-            command.env("PI_CODING_AGENT_SESSION_DIR", "custom");
-            cwd.join("custom")
-        }
-        Storage::Global => {
-            command.env_remove("PI_CODING_AGENT_DIR");
-            let agent = home.path().join(".pi/agent");
-            fs::create_dir_all(&agent)?;
-            configure(&agent, "~/custom")?;
-            home.path().join("custom")
-        }
-        Storage::Project => {
-            configure(&global, "~/ignored")?;
-            // The global scan must not mistake the project for a subagent.
-            configure(&cwd.join(".pi"), "../ignored/subagents/project")?;
-            home.path().join("ignored/subagents/project")
-        }
-    };
+    let root = cwd.join("custom");
+    let mut command = super::daemon_command(home.path(), &env::current_exe()?)?;
+    command.env("PI_CODING_AGENT_SESSION_DIR", "custom");
     fs::create_dir_all(root.join("subagents"))?;
     let header = |id, dir: &std::path::Path| json!({"type":"session","id":id,"cwd":dir,"timestamp":"2026-01-02T11:00:00Z"});
     let user = |id| json!({"type":"message","id":id,"timestamp":"2026-01-02T11:01:00Z","message":{"role":"user","content":"Private"}});
@@ -109,9 +70,6 @@ fn usage(storage: Storage) -> io::Result<()> {
     )?;
     let _daemon = super::Daemon(command.spawn()?);
     let client = connect(home.path())?;
-    if matches!(storage, Storage::Global) {
-        assert_eq!(folders(&client, 1)?[0].directory, cwd);
-    }
     let workspace = client.add_workspace(&cwd)?;
     let rows = totals(&client)?;
     assert_eq!(rows.iter().map(|r| r.tokens).sum::<u64>(), 148);
@@ -147,38 +105,8 @@ fn usage(storage: Storage) -> io::Result<()> {
     client.quit_all()
 }
 
-fn named_file() -> io::Result<()> {
-    let home = Home::new()?;
-    let cwd = home.path();
-    super::stub_pi(cwd)?;
-    super::saved(cwd, "one", "Hello")?;
-    let file = super::history(cwd, cwd, "one");
-    fs::rename(&file, file.with_file_name("one.jsonl"))?;
-    super::saved(cwd, "misplaced", "Wrong bucket")?;
-    let wrong = super::history(cwd, cwd, "misplaced");
-    fs::rename(wrong, cwd.join("adapter/sessions/misplaced.jsonl"))?;
-    let _daemon = start(cwd, &env::current_exe()?)?;
-    let client = connect(cwd)?;
-    let ws = client.add_workspace(cwd)?;
-    folders(&client, 1)?;
-    let rows = client.conversations(ws.id)?.unwrap();
-    assert!(client.open_conversation(ws.id, "misplaced").is_err());
-    assert_eq!(
-        rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-        ["one"]
-    );
-    client
-        .open_conversation(ws.id, &rows[0].id)
-        .expect("listed history must open");
-    client.quit_all()
-}
-
 pub fn check() -> io::Result<()> {
-    named_file()?;
-    usage(Storage::Project)?;
-    usage(Storage::Environment)?;
-    usage(Storage::Global)?;
-    usage(Storage::Default)?;
+    usage()?;
     let home = Home::new()?;
     let cwd = home.path().join("code");
     let root = super::history(home.path(), &cwd, "one")

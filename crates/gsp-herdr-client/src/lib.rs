@@ -23,6 +23,7 @@ pub fn config_variable() -> &'static str {
     "XDG_CONFIG_HOME"
 }
 
+#[derive(Clone)]
 pub struct LiveTerminal {
     pub size: (u16, u16),
     pub command: Option<String>,

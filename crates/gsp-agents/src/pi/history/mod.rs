@@ -10,44 +10,77 @@ mod record;
 pub use record::{Conversation, Event};
 
 mod storage;
-pub use storage::HistoryRoots;
 use storage::Storage;
+pub use storage::{Conversations, HistoryRoots};
 
-// Never open a path supplied by terminal output. Confirm the exact local id
-// before allowing a resume (the CLI also accepts ambiguous id prefixes).
-pub(super) fn open(workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
-    find(workspace, None, id).map(|(reader, ..)| reader)
+/// A confirmed report's conversation, as found on disk.
+pub struct Identity {
+    pub id: String,
+    pub title: Option<String>,
+    /// Resuming would drop options the agent was started with.
+    pub restricted: bool,
+    pub directory: PathBuf,
 }
 
-fn find(
-    workspace: &Path,
-    reported: Option<&Path>,
-    id: &str,
-) -> Option<(BufReader<fs::File>, PathBuf, Storage)> {
-    // Resolve only the trusted workspace, not paths from OSC or history headers.
-    // pi's process.cwd() uses ordinary drive paths, not Windows verbatim paths.
-    let resolved = dunce::canonicalize(workspace).ok();
-    let paths = [resolved.as_deref().unwrap_or(workspace), workspace];
-    if let Some(cwd) = reported.filter(|cwd| !paths.contains(cwd)) {
-        // Even a verified cross-folder report cannot select a network share.
-        if !record::local(cwd) {
-            return None;
-        }
-        let storage = Storage::load(Some(cwd))?;
-        let reader = open_in(&storage.directory(cwd)?, &[cwd], id)?;
-        return Some((reader, cwd.to_owned(), storage));
+impl Conversations {
+    /// Call only once herdr-core and the foreground process confirm the report.
+    /// Terminal bytes alone must never trigger project settings reads.
+    pub fn identify(&self, workspace: &Path, resume: &super::Resume) -> Option<Identity> {
+        let (cwd, id) = (&resume.cwd, resume.id());
+        let (reader, directory, storage) = self.find(workspace, Some(cwd), id)?;
+        Some(Identity {
+            id: id.to_owned(),
+            title: lookup_title(reader),
+            restricted: !self.standard_args(&storage, cwd, &resume.argv[1..]),
+            directory,
+        })
     }
-    let storage = Storage::load(Some(paths[0]))?;
-    let dir = storage.directory(paths[0])?;
-    open_in(&dir, &paths, id)
-        .or_else(|| {
-            let original = storage.directory(workspace)?;
-            if original == dir {
+
+    /// The arguments that resume a conversation.
+    pub fn resume<'a>(&self, workspace: &Path, id: &'a str) -> std::io::Result<[&'a str; 2]> {
+        if !super::resume::valid(id) || self.open(workspace, id).is_none() {
+            return Err(gsp_core::Failure::ConversationNotFound.into());
+        }
+        Ok(["--session", id])
+    }
+
+    // Never open a path supplied by terminal output. Confirm the exact local id
+    // before allowing a resume (the CLI also accepts ambiguous id prefixes).
+    fn open(&self, workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
+        self.find(workspace, None, id).map(|(reader, ..)| reader)
+    }
+
+    fn find(
+        &self,
+        workspace: &Path,
+        reported: Option<&Path>,
+        id: &str,
+    ) -> Option<(BufReader<fs::File>, PathBuf, Storage)> {
+        // Resolve only the trusted workspace, not paths from OSC or history headers.
+        // pi's process.cwd() uses ordinary drive paths, not Windows verbatim paths.
+        let resolved = dunce::canonicalize(workspace).ok();
+        let paths = [resolved.as_deref().unwrap_or(workspace), workspace];
+        if let Some(cwd) = reported.filter(|cwd| !paths.contains(cwd)) {
+            // Even a verified cross-folder report cannot select a network share.
+            if !record::local(cwd) {
                 return None;
             }
-            open_in(&original, &paths, id)
-        })
-        .map(|reader| (reader, workspace.to_owned(), storage))
+            let storage = self.storage(Some(cwd))?;
+            let reader = open_in(&storage.directory(cwd)?, &[cwd], id)?;
+            return Some((reader, cwd.to_owned(), storage));
+        }
+        let storage = self.storage(Some(paths[0]))?;
+        let dir = storage.directory(paths[0])?;
+        open_in(&dir, &paths, id)
+            .or_else(|| {
+                let original = storage.directory(workspace)?;
+                if original == dir {
+                    return None;
+                }
+                open_in(&original, &paths, id)
+            })
+            .map(|reader| (reader, workspace.to_owned(), storage))
+    }
 }
 
 fn open_in(dir: &Path, paths: &[&Path], id: &str) -> Option<BufReader<fs::File>> {
@@ -81,33 +114,17 @@ fn matching(path: &Path, paths: &[&Path], id: &str) -> Option<BufReader<fs::File
     (header.id == id && paths.contains(&header.cwd.as_path())).then_some(reader)
 }
 
-pub(super) fn lookup(
-    workspace: &Path,
-    cwd: &Path,
-    id: &str,
-    args: &[String],
-) -> Option<(Option<String>, PathBuf, bool)> {
-    let (reader, directory, storage) = find(workspace, Some(cwd), id)?;
-    let restricted = !storage::standard_args(&storage, cwd, args);
-    Some((lookup_title(reader), directory, restricted))
-}
-
 fn lookup_title(reader: impl BufRead) -> Option<String> {
     record::scan(reader, |_, _| {}).ok().flatten()
 }
 
 impl HistoryRoots {
+    /// Calls `add` once per history file, with whether a subagent wrote it.
     pub fn visit(&self, mut add: impl FnMut(PathBuf, SystemTime, u64, bool)) {
-        // Preserve nested history under the environment override. A project
-        // setting may point at a whole workspace, not just pi files.
-        let restrict_flat = storage::session_override().is_none();
-        let roots = self.roots();
+        let roots = self.directories();
         let mut pending: Vec<_> = roots
             .iter()
-            .map(|storage| match storage {
-                Storage::Flat(dir) => (dir.clone(), 0, restrict_flat),
-                Storage::Buckets(dir) => (dir.clone(), 0, false),
-            })
+            .map(|(dir, restricted)| (dir.clone(), 0, *restricted))
             .collect();
         while let Some((dir, depth, restricted)) = pending.pop() {
             // A custom session directory can omit the per-workspace level.
@@ -119,8 +136,8 @@ impl HistoryRoots {
                 let Ok(meta) = entry.metadata() else { continue };
                 let path = entry.path();
                 if meta.is_dir() && (!restricted || depth > 0 || path.ends_with("subagents")) {
-                    // Explicit session directories have their own subagent boundary.
-                    if !roots.contains(&Storage::Flat(path.clone())) {
+                    // Each root has its own subagent boundary.
+                    if !roots.contains_key(&path) {
                         pending.push((path, depth + 1, restricted));
                     }
                 } else if meta.is_file()
@@ -135,13 +152,14 @@ impl HistoryRoots {
 }
 
 // Bound each entry, not the file: a rename can follow a large tool result.
-fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<bool> {
+// Returns the length, zero at the end. The last line may be incomplete.
+fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<usize> {
     const LIMIT: u64 = 32 << 20;
     loop {
         line.clear();
         let n = reader.by_ref().take(LIMIT).read_until(b'\n', line)?;
         if n as u64 != LIMIT || line.ends_with(b"\n") {
-            return Ok(n != 0);
+            return Ok(n);
         }
         reader.skip_until(b'\n')?;
     }
@@ -194,7 +212,7 @@ impl Messages {
         }
     }
 
-    pub fn sent(&mut self, row: &gsp_core::Session) -> bool {
+    pub fn sent(&mut self, conversations: &Conversations, row: &gsp_core::Session) -> bool {
         let Some(id) = row
             .running_agent()
             .filter(|a| a.duplicate.is_none())
@@ -210,7 +228,7 @@ impl Messages {
         if initial {
             self.current = None;
             self.preview = Default::default();
-            let Some(mut reader) = open(&row.workspace, id) else {
+            let Some(mut reader) = conversations.open(&row.workspace, id) else {
                 return false;
             };
             // Bound the initial read when resuming, then follow only appended records.
@@ -236,19 +254,10 @@ impl Messages {
         let (_, reader) = self.current.as_mut().unwrap();
         let mut sent = false;
         let mut line = Vec::new();
-        while let Ok(n) = reader
-            .by_ref()
-            .take(32 * 1024 * 1024)
-            .read_until(b'\n', &mut line)
+        while let Ok(n) = next_line(reader, &mut line)
+            && n != 0
         {
-            if n == 0 {
-                break;
-            }
             if !line.ends_with(b"\n") {
-                if n == 32 * 1024 * 1024 {
-                    let _ = reader.skip_until(b'\n');
-                    break;
-                }
                 // The writer can still be completing this record.
                 let _ = reader.seek_relative(-(n as i64));
                 break;
@@ -271,7 +280,6 @@ impl Messages {
                     _ => {}
                 }
             }
-            line.clear();
         }
         sent
     }

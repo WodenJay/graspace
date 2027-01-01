@@ -22,7 +22,7 @@ pub(super) struct History {
 }
 
 impl History {
-    pub fn start(home: &Path) -> Self {
+    pub fn start(home: &Path, conversations: gsp_agents::Conversations) -> Self {
         let (refresh, requests) = mpsc::sync_channel(1);
         let snapshot = Arc::new(Mutex::new(None));
         let published = snapshot.clone();
@@ -32,7 +32,7 @@ impl History {
         thread::spawn(move || {
             let mut index = None;
             while let Ok(directories) = requests.recv() {
-                let roots = gsp_agents::HistoryRoots::new(directories);
+                let roots = conversations.roots(directories);
                 let index = index.get_or_insert_with(|| Index::load(cache.clone()));
                 let changed = index.refresh(&roots, |n| worker.progress(n));
                 let result = summarize(index, &roots);
