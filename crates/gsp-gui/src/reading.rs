@@ -30,6 +30,7 @@ impl Metrics {
 
 pub enum Request {
     CopyOrInterrupt,
+    SelectAll,
     Find(String, bool),
     Link(u16, u16),
     Press(u16, u16, usize),
@@ -49,6 +50,7 @@ impl Request {
         tx: &Sender<Response>,
     ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
         match self {
+            Self::SelectAll => screen.select_all()?,
             Self::CopyOrInterrupt => match screen.copy()? {
                 Some(text) => {
                     let _ = tx.send(Response::Copy(text));
@@ -98,6 +100,10 @@ pub struct Reading {
 impl Pane {
     fn request(&self, request: Request) {
         let _ = self.tx.send(Input::Read(request));
+    }
+
+    pub fn select_all(&self) {
+        self.request(Request::SelectAll);
     }
 
     pub fn copy_or_interrupt(&self) {
@@ -294,6 +300,18 @@ fn alternate_scroll_sends_arrow_keys() {
     assert_eq!(scroll(&mut screen, 1), None);
     screen.write(b"\x1b[?1000l");
     assert_eq!(scroll(&mut screen, -1), Some(b"\x1bOA".to_vec()));
+}
+
+#[test]
+fn select_all_includes_scrollback_without_sending_input() {
+    let mut screen = Screen::new(20, 2).unwrap();
+    screen.write(b"first\r\nsecond\r\nthird");
+    let (tx, _) = std::sync::mpsc::channel();
+    assert_eq!(Request::SelectAll.handle(&mut screen, &tx).unwrap(), None);
+    assert_eq!(
+        screen.copy().unwrap().as_deref(),
+        Some("first\nsecond\nthird")
+    );
 }
 
 #[test]

@@ -2,6 +2,7 @@
 mod fonts;
 mod images;
 mod input;
+mod mac_menu;
 mod pane;
 mod pane_input;
 mod reading;
@@ -73,6 +74,9 @@ pub fn run() -> anyhow::Result<()> {
         }
         input::init(cx);
         sidebar::init(cx);
+        if cfg!(target_os = "macos") {
+            mac_menu::init(cx);
+        }
         if let Err(e) = render::fonts(cx) {
             *failure.borrow_mut() = Some(e);
             cx.quit();
