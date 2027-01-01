@@ -30,7 +30,11 @@ fn native_text(key: &Keystroke, mac_layout: Option<&str>) -> bool {
         // Other layouts need native Option translations, including dead keys.
         return !matches!(
             mac_layout,
-            None | Some("com.apple.keylayout.US" | "com.apple.keylayout.USInternational")
+            None | Some(
+                "com.apple.keylayout.US"
+                    | "com.apple.keylayout.USInternational"
+                    | "com.apple.keylayout.ABC"
+            )
         ) && key.key_char.as_deref().is_some_and(|text| {
             text != key.key && !text.is_empty() && !text.contains(char::is_control)
         });
@@ -418,6 +422,7 @@ mod tests {
         key.key = "b".into();
         key.key_char = Some("∫".into());
         assert!(!native_text(&key, Some("com.apple.keylayout.US")));
+        assert!(!native_text(&key, Some("com.apple.keylayout.ABC")));
         key.key = "left".into();
         key.key_char = None;
         assert!(!native_text(&key, Some("com.apple.keylayout.German")));
