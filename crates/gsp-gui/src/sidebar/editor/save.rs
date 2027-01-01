@@ -168,8 +168,8 @@ impl Desktop {
                 .p(px(space::COMPACT_PAGE))
                 .margin_top(px(110.))
                 .close_button(false)
-                .title(title.clone())
-                .description(message)
+                .title(div().text_size(px(15.)).child(title.clone()))
+                .description(div().text_size(px(type_size::BODY)).child(message))
                 .footer(
                     DialogFooter::new()
                         .child(

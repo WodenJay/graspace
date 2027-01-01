@@ -73,16 +73,12 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let browser = &mut self.editor;
-        let changed = browser.current != i;
         browser.current = i;
         if keep {
             browser.tabs[i].preview = false;
         }
         browser.tab_scroll.scroll_to_item(i);
         browser.content_focus(cx).focus(w, cx);
-        if changed {
-            self.refresh_files(w, cx);
-        }
         cx.notify();
     }
 

@@ -1,12 +1,17 @@
 foreach ($theme in 'dark','light') {
     Set-Content "$fixture/Graspace/menus.rs" (1..200 | ForEach-Object { "// menus line $_" })
     Set-Content "$fixture/Graspace/keys.rs" '// keys'
+    Set-Content "$fixture/Graspace/tokens.rs" '// tokens'
+    [IO.File]::WriteAllBytes("$fixture/Graspace/lossy.txt", [byte[]]@(65,255))
     Invoke-Window @(
         'wait PS >', 'click settings', 'click appearance', "click theme-$theme", 'settle', 'key escape',
-        'click mode-editor', 'settle', 'click files-1', 'settle 24', 'click entry-1-menus.rs', 'settle 24',
-        'click editor-text', 'key ctrl-home', 'type mine', 'settle', 'shown dirty-menus.rs', "capture $theme-dirty",
-        'click entry-1-keys.rs', 'settle 24', 'shown tab-menus.rs', 'click tab-menus.rs', 'key ctrl-w', 'settle',
-        "capture $theme-close", 'click save-cancel', 'click mode-agent', 'settle',
+        'click mode-editor', 'settle', 'click files-1', 'settle 36',
+        'click entry-1-lossy.txt', 'settle 24', 'click editor-text', 'key ctrl-a', 'key delete', 'absent dirty-lossy.txt',
+        'double-click entry-1-keys.rs', 'settle 24', 'click entry-1-menus.rs', 'settle 24',
+        'click editor-text', 'key ctrl-home', 'type // 你好', 'settle', 'shown dirty-menus.rs',
+        'click tab-keys.rs', 'click entry-1-tokens.rs', 'settle 24', 'shown tab-menus.rs', 'click tab-menus.rs',
+        'hover editor-text', 'settle', "capture $theme-dirty", 'key ctrl-w', 'settle 16',
+        "capture $theme-close", 'click save-cancel', 'settle', 'click mode-agent', 'settle',
         "type if ((Get-Content menus.rs)[0] -eq '// menus line 1') { Set-Content menus.rs agent; 'changed'+42 }", 'key enter', 'wait changed42',
         'click mode-editor', 'settle 48', 'shown conflict-menus.rs', 'key ctrl-s', 'settle 32', "capture $theme-conflict",
         'click save-cancel', 'settle', 'shown conflict-menus.rs', 'key ctrl-s', 'settle 32', 'click save-discard', 'settle 32', "capture $theme-discard", 'absent save-discard', 'absent conflict-menus.rs', 'shown editor-text',

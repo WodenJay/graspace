@@ -74,10 +74,9 @@ impl Tab {
                     w,
                     |this, state, event: &component::input::InputEvent, w, cx| {
                         if matches!(event, component::input::InputEvent::Change)
-                            && let Some(tab) =
-                                this.editor.tabs.iter_mut().find(
-                                    |t| matches!(&t.content, Some(Preview::Text(s)) if s == state),
-                                )
+                            && let Some(tab) = this.editor.tabs.iter_mut().find(
+                                |t| matches!(&t.content, Some(Preview::Text(s)) if s == state),
+                            )
                         {
                             tab.preview = false;
                             let editor = state.read(cx);
