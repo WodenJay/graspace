@@ -385,29 +385,36 @@ pub async fn drive(
         let (op, value) = step.split_once(' ').unwrap_or((&step, ""));
         match op {
             "editor-risk" => handle.update(cx, |_, w, cx| editor::exercise(value, w, cx))??,
-            "click" | "hover" | "right-click" | "hold" => handle.update(cx, |_, w, cx| {
-                w.render_frame(cx);
-                let id = SharedString::from(value.to_owned());
-                match op {
-                    "hover" => w.hover(id, cx),
-                    "hold" => {
-                        held_button = MouseButton::Left;
-                        w.hover(id, cx);
-                        w.dispatch_event(
-                            MouseDownEvent {
-                                position: w.mouse_position(),
-                                button: MouseButton::Left,
-                                click_count: 1,
-                                ..Default::default()
-                            }
-                            .to_platform_input(),
-                            cx,
-                        );
+            "click" | "hover" | "right-click" | "double-click" | "hold" | "middle-down" => {
+                handle.update(cx, |_, w, cx| {
+                    w.render_frame(cx);
+                    let id = SharedString::from(value.to_owned());
+                    match op {
+                        "hover" => w.hover(id, cx),
+                        "hold" | "middle-down" => {
+                            held_button = if op == "hold" {
+                                MouseButton::Left
+                            } else {
+                                MouseButton::Middle
+                            };
+                            w.hover(id, cx);
+                            w.dispatch_event(
+                                MouseDownEvent {
+                                    position: w.mouse_position(),
+                                    button: held_button,
+                                    click_count: 1,
+                                    ..Default::default()
+                                }
+                                .to_platform_input(),
+                                cx,
+                            );
+                        }
+                        "right-click" => w.right_click(id, cx),
+                        "double-click" => w.double_click(id, cx),
+                        _ => w.click(id, cx),
                     }
-                    "right-click" => w.right_click(id, cx),
-                    _ => w.click(id, cx),
-                }
-            })?,
+                })?
+            }
             "press-cell" | "drag-cell" | "selected" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 let pane = desktop

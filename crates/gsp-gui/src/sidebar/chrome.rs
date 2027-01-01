@@ -7,7 +7,7 @@ use gpui_kit::{component::TitleBar, prelude::FluentBuilder, *};
 
 // Occlusion keeps Windows' caption hit test out of interactive regions.
 // Also consume presses and double clicks for app-driven dragging on macOS/Linux.
-fn client_area(el: Div) -> Div {
+pub(super) fn client_area(el: Div) -> Div {
     el.occlude()
         .on_mouse_down(MouseButton::Left, |_, w, cx| {
             w.prevent_default();
@@ -86,11 +86,11 @@ impl Desktop {
                         .child(self.toggle_button(colors, cx)),
                 )
             });
-        let file = self.editor.caption().filter(|_| !settings);
+        let files = self.editor.showing() && !settings;
         let row = self
             .sidebar
             .current()
-            .filter(|_| file.is_none() && self.sidebar.visible_page() == super::Page::Session);
+            .filter(|_| !files && self.sidebar.visible_page() == super::Page::Session);
         let caption = div()
             .id("caption")
             .test_support()
@@ -99,14 +99,13 @@ impl Desktop {
             .min_w_0()
             .h_full()
             .items_center()
-            .gap(px(space::SM))
-            .px(px(space::XL))
+            .when(!files, |el| el.gap(px(space::SM)).px(px(space::XL)))
             .overflow_hidden()
             .when(settings, |header| {
                 header.child(div().font_weight(FontWeight::MEDIUM).child("Settings"))
             })
-            .when_some(file, |header, file| {
-                header.child(div().truncate().text_color(rgb(colors.ink)).child(file))
+            .when(files, |header| {
+                header.pr(px(space::SECTION)).child(self.file_tabs(cx))
             })
             .when_some(row, |header, row| {
                 let id = row.session.workspace_id;

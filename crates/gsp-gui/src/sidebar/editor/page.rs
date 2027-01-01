@@ -1,23 +1,23 @@
-use super::{Browser, Desktop, EditorState, FileContent, Preview};
-use crate::tokens::Colors;
+use super::{Desktop, EditorState, FileContent, Preview, Tab};
+use crate::tokens::{Colors, space, type_size};
 use gpui_kit::{
     component::{self, input::Editor},
     *,
 };
 use std::{io, sync::Arc};
 
-impl Browser {
+impl Tab {
     pub(super) fn display(
         &mut self,
         content: io::Result<FileContent>,
         w: &mut Window,
         cx: &mut Context<Desktop>,
     ) {
-        let Some((_, path)) = &self.open else { return };
-        self.preview = Some(match content {
+        let path = &self.key.1;
+        self.content = Some(match content {
             Ok(FileContent::Text(text)) => {
                 let text = text.replace("\r\n", "\n");
-                if let Some(Preview::Text(state)) = &self.preview {
+                if let Some(Preview::Text(state)) = &self.content {
                     state.update(cx, |s, cx| {
                         if s.value().as_str() != text {
                             let scroll = s.scroll_offset();
@@ -61,7 +61,7 @@ impl Browser {
 impl Desktop {
     #[cfg(all(debug_assertions, feature = "ui-smoke"))]
     pub(crate) fn editor_position(&self, cx: &App) -> Option<(SharedString, Pixels)> {
-        let Preview::Text(state) = self.editor.preview.as_ref()? else {
+        let Preview::Text(state) = self.editor.content()? else {
             return None;
         };
         let state = state.read(cx);
@@ -70,17 +70,19 @@ impl Desktop {
 
     pub(in crate::sidebar) fn file_page(&self) -> Div {
         let colors = self.colors();
-        let page = div()
+        let caption = self.editor.tabs[self.editor.current].caption();
+        let body = div()
             .flex_1()
+            .min_h_0()
+            .w_full()
             .min_w_0()
-            .h_full()
             .flex()
             .items_center()
             .justify_center()
             .overflow_hidden()
             .text_color(rgb(colors.muted));
-        match &self.editor.preview {
-            Some(Preview::Text(state)) => page.child(
+        let page = match self.editor.content() {
+            Some(Preview::Text(state)) => body.child(
                 div().id("editor-text").test_support().size_full().child(
                     Editor::new(state)
                         .readonly(true)
@@ -92,7 +94,7 @@ impl Desktop {
                         .text_color(rgb(colors.ink)),
                 ),
             ),
-            Some(Preview::Image(data)) => page.child(
+            Some(Preview::Image(data)) => body.child(
                 div()
                     .id("editor-image")
                     .test_support()
@@ -109,9 +111,34 @@ impl Desktop {
                             .object_fit(ObjectFit::Contain),
                     ),
             ),
-            Some(Preview::Message(text)) => page.child(div().id(*text).test_support().child(*text)),
-            None => page,
-        }
+            Some(Preview::Message(text)) => body.child(div().id(*text).test_support().child(*text)),
+            None => body,
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(30.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(space::COMPACT_PAGE))
+                    .text_size(px(type_size::LABEL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(colors.muted))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("path-{caption}")))
+                            .test_support()
+                            .truncate()
+                            .child(caption),
+                    ),
+            )
+            .child(page)
     }
 }
 

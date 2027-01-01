@@ -1,4 +1,5 @@
 mod page;
+mod tabs;
 mod tree;
 use super::Desktop;
 use gpui_kit::{component::input::EditorState, *};
@@ -33,6 +34,12 @@ enum Preview {
     Message(&'static str),
 }
 
+struct Tab {
+    key: Key,
+    preview: bool,
+    content: Option<Preview>,
+}
+
 pub(super) struct Browser {
     pub(super) active: bool,
     roots: Vec<(u64, String)>,
@@ -43,8 +50,10 @@ pub(super) struct Browser {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     segments: [FocusHandle; 2],
-    open: Option<Key>,
-    preview: Option<Preview>,
+    tabs: Vec<Tab>,
+    current: usize,
+    tab_scroll: ScrollHandle,
+    tab_width: Pixels,
     reader: Option<Task<()>>,
 }
 
@@ -60,8 +69,10 @@ impl Browser {
             scroll: Default::default(),
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             segments: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
-            open: None,
-            preview: None,
+            tabs: Vec::new(),
+            current: 0,
+            tab_scroll: ScrollHandle::new(),
+            tab_width: px(0.),
             reader: None,
         }
     }
@@ -75,18 +86,19 @@ impl Browser {
     }
 
     pub(super) fn showing(&self) -> bool {
-        self.active && self.open.is_some()
+        self.active && !self.tabs.is_empty()
     }
 
-    pub(super) fn caption(&self) -> Option<String> {
-        self.open
-            .as_ref()
-            .filter(|_| self.active)
-            .map(|(_, path)| path.to_string_lossy().replace('\\', "/"))
+    fn current(&self) -> Option<&Tab> {
+        self.tabs.get(self.current)
+    }
+
+    fn content(&self) -> Option<&Preview> {
+        self.current()?.content.as_ref()
     }
 
     pub(super) fn content_focus(&self, cx: &App) -> FocusHandle {
-        match &self.preview {
+        match self.content() {
             Some(Preview::Text(state)) => state.focus_handle(cx),
             _ => self.focus.clone(),
         }
@@ -101,7 +113,8 @@ struct Snapshot {
 struct Request {
     roots: Vec<(u64, String)>,
     expanded: HashSet<Key>,
-    open: Option<Key>,
+    open: Vec<Key>,
+    current: usize,
 }
 
 impl Request {
@@ -116,10 +129,10 @@ impl Request {
             })
             .cloned()
             .collect();
-        if let Some((id, path)) = &self.open
-            && let Some(parent) = path.parent()
-        {
-            paths.insert((*id, parent.to_owned()));
+        for (id, path) in &self.open {
+            if let Some(parent) = path.parent() {
+                paths.insert((*id, parent.to_owned()));
+            }
         }
         // Subscribe before listing, so a write during the first read isn't missed.
         files.watch(paths.into_iter().collect())?;
@@ -144,7 +157,10 @@ impl Request {
             }
             rows.push(row);
         }
-        let content = self.open.as_ref().map(|(id, path)| files.open(*id, path));
+        let content = self
+            .open
+            .get(self.current)
+            .map(|(id, path)| files.open(*id, path));
         Ok(Snapshot { rows, content })
     }
 }
@@ -157,6 +173,7 @@ impl Desktop {
         self.editor.active = active;
         self.cancel_drag(cx);
         if active {
+            self.editor.tab_scroll.scroll_to_item(self.editor.current);
             self.sync_roots(w, cx);
         }
         self.pane_focus(cx).focus(w, cx);
@@ -179,22 +196,22 @@ impl Desktop {
             self.editor.roots = roots;
             let available = |id| self.editor.roots.iter().any(|r| r.0 == id);
             self.editor.expanded.retain(|(id, _)| available(*id));
-            if self
+            let current = self.editor.current().map(|t| t.key.clone());
+            self.editor.tabs.retain(|t| available(t.key.0));
+            self.editor.current = self
                 .editor
-                .open
-                .as_ref()
-                .is_some_and(|(id, _)| !available(*id))
-            {
-                self.editor.open = None;
-                self.editor.preview = None;
-            }
+                .tabs
+                .iter()
+                .position(|t| Some(&t.key) == current.as_ref())
+                .unwrap_or(0);
+            self.editor.tab_scroll.scroll_to_item(self.editor.current);
             self.refresh_files(w, cx);
         }
     }
 
     pub(super) fn refresh_files(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let browser = &mut self.editor;
-        if browser.open.is_none()
+        if browser.tabs.is_empty()
             && !browser
                 .expanded
                 .iter()
@@ -212,9 +229,10 @@ impl Desktop {
         }
         let client = self.client.clone();
         let mut req = Request {
-            roots: self.editor.roots.clone(),
-            expanded: self.editor.expanded.clone(),
-            open: self.editor.open.clone(),
+            roots: browser.roots.clone(),
+            expanded: browser.expanded.clone(),
+            open: browser.tabs.iter().map(|t| t.key.clone()).collect(),
+            current: browser.current,
         };
         // Replacing this task cancels publication of any older response.
         self.editor.reader = Some(cx.spawn_in(w, async move |this, cx| {
@@ -246,7 +264,7 @@ impl Desktop {
                                 let browser = &mut this.editor;
                                 browser.set_rows(rows);
                                 if let Some(content) = content {
-                                    browser.display(content, w, cx);
+                                    browser.tabs[browser.current].display(content, w, cx);
                                 }
                                 cx.notify();
                             })

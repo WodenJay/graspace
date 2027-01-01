@@ -1,5 +1,5 @@
 use super::super::view::{Keyboard, focus_scroll, icon, workspace_icon};
-use super::{Desktop, Row};
+use super::{Desktop, Row, Tab};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{prelude::FluentBuilder, *};
 
@@ -130,7 +130,7 @@ impl Desktop {
             .rounded(px(radius::ROW))
             .when(root, |el| el.font_weight(FontWeight::MEDIUM))
             .when(!root, |el| el.text_size(px(type_size::DETAIL)))
-            .when(browser.open.as_ref() == Some(key), |el| {
+            .when(browser.current().is_some_and(|tab| tab.key == *key), |el| {
                 el.bg(rgb(colors.selected))
             })
             .when(focused && w.last_input_was_keyboard(), |el| {
@@ -161,14 +161,14 @@ impl Desktop {
                 },
             ))
             .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-            .on_click(cx.listener(move |this, _, w, cx| {
+            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 this.editor.focus.focus(w, cx);
                 this.editor.selected = i;
-                this.activate_entry(w, cx);
+                this.activate_entry(e.click_count() >= 2, w, cx);
             }))
     }
 
-    fn activate_entry(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn activate_entry(&mut self, keep: bool, w: &mut Window, cx: &mut Context<Self>) {
         let browser = &mut self.editor;
         let Some(row) = browser.rows.get(browser.selected) else {
             return;
@@ -177,12 +177,24 @@ impl Desktop {
             if !browser.expanded.remove(&row.key) {
                 browser.expanded.insert(row.key.clone());
             }
-        } else if browser.open.as_ref() != Some(&row.key) {
-            browser.open = Some(row.key.clone());
-            browser.preview = None;
-        } else {
-            browser.content_focus(cx).focus(w, cx);
+        } else if let Some(i) = browser.tabs.iter().position(|t| t.key == row.key) {
+            self.select_tab(i, keep, w, cx);
             return;
+        } else {
+            let tab = Tab {
+                key: row.key.clone(),
+                preview: !keep,
+                content: None,
+            };
+            browser.current = if let Some(i) = browser.tabs.iter().position(|t| t.preview) {
+                browser.tabs[i] = tab;
+                i
+            } else {
+                let i = (browser.current + 1).min(browser.tabs.len());
+                browser.tabs.insert(i, tab);
+                i
+            };
+            browser.tab_scroll.scroll_to_item(browser.current);
         }
         self.refresh_files(w, cx);
         cx.notify();
@@ -217,7 +229,7 @@ impl Desktop {
                 .map_or(i, |_| i + 1),
             "right" if !row.folder => return,
             "enter" | "space" | "left" | "right" => {
-                self.activate_entry(w, cx);
+                self.activate_entry(false, w, cx);
                 w.prevent_default();
                 cx.stop_propagation();
                 return;

@@ -643,6 +643,10 @@ impl Render for Desktop {
             cx,
         );
         let width = self.split.width(window) * reveal;
+        if self.editor.showing() {
+            self.editor
+                .resize_tabs(window.viewport_size().width - px(width));
+        }
         let fade = base::Transition::new(crate::tokens::FADE);
         let menu = base::Presence::new("menu", self.sidebar.menu().is_some())
             .transition(fade.clone())

@@ -509,11 +509,10 @@ impl Desktop {
                 "p" if mods.shift => self.open_quick(window, cx),
                 "n" if mods.shift => self.new_session(cx),
                 "b" if mods.shift => self.toggle(window, cx),
+                "w" if !mods.shift && self.editor.showing() => self.close_current_tab(window, cx),
+                "tab" if self.editor.showing() => self.step_tab(mods.shift, window, cx),
                 "tab" => {
                     if self.sidebar.step(mods.shift) {
-                        if self.editor.showing() {
-                            self.switch_mode(false, window, cx);
-                        }
                         self.show(window, cx);
                     }
                 }
