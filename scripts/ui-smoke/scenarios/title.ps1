@@ -1,6 +1,6 @@
 Invoke-Window @(
     'wait PS >', 'click title-workspace', 'settle', 'click overview-session-1', 'wait PS >',
-    'key ctrl-shift-f6', 'key tab', 'focused toggle-sidebar', 'key tab', 'focused title-workspace',
+    'key ctrl-shift-f6', 'tab-to title-workspace',
     'key enter', 'settle', 'click overview-session-1', 'wait PS >',
     'click toggle-sidebar', 'settle', 'click title-workspace', 'settle',
     'click overview-session-1', 'wait PS >', 'click toggle-sidebar', 'settle'

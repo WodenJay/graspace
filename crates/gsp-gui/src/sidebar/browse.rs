@@ -13,11 +13,14 @@ use gpui_kit::{
 };
 use gsp_core::{Organize, SessionRow, Sort};
 
+const TABS: [(bool, &str, &str); 2] = [(false, "Active", "active"), (true, "Archived", "archived")];
+
 pub(super) struct Page {
     pub input: Entity<InputState>,
     scroll: ScrollHandle,
     archived: bool,
     sort: Sort,
+    tabs: [FocusHandle; TABS.len()],
 }
 
 pub(super) struct Quick {
@@ -197,6 +200,7 @@ impl Desktop {
             scroll: ScrollHandle::new(),
             archived: false,
             sort: Sort::Updated,
+            tabs: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
         };
         self.sidebar.browse(page);
         self.sync_page(w, cx);
@@ -361,13 +365,14 @@ impl Desktop {
             .rounded(px(radius::ROW))
             .p(px(space::INSET))
             .bg(rgb(colors.side));
-        for (archived, text, id) in [(false, "Active", "active"), (true, "Archived", "archived")] {
+        for ((archived, text, id), focus) in TABS.into_iter().zip(&page.tabs) {
             tabs = tabs.child(
                 div()
                     .child(text)
                     .id(id)
                     .keyboard(colors)
                     .test_support()
+                    .track_focus(focus)
                     .px(px(space::MD))
                     .py(px(space::CONTROL_Y))
                     .rounded(px(radius::CONTROL))

@@ -14,8 +14,8 @@ Invoke-Window @(
     'key ctrl-shift-f', 'type beta', 'settle', 'expect-clipboard unchanged', 'key escape', 'settle',
     'press-cell 1 0', 'select-all', 'release', 'settle', 'selected 4 0', 'expect-clipboard unchanged',
 
-    'click settings', 'key shift-tab', 'focused quit-all', 'key shift-tab', 'key shift-tab', 'key shift-tab',
-    'key space', 'settle', 'capture disabled', 'key escape', 'settle',
+    'click settings', 'shift-tab-to copy-selection',
+    'key space', 'settle', 'setting copy_on_select false', 'capture disabled', 'key escape', 'settle',
     'press-cell 6 0', 'drag-cell 9 0', 'release', 'settle', 'selected 9 0', 'expect-clipboard unchanged',
     'key ctrl-c', 'settle', 'expect-clipboard beta',
     'click settings', 'click copy-on-select', 'settle', 'key escape', 'settle',

@@ -3,12 +3,12 @@ Move-Item "$fixture/pi.exe" "$fixture/codex.exe"
 $null = New-Item -ItemType File "$fixture/opencode.exe"
 Invoke-Window @(
     'wait PS >', 'capture terminal',
-    'key ctrl-shift-f6', 'settle', 'capture focus', 'key tab', 'key tab', 'settle', 'capture browseFocus', 'key ctrl-shift-n', 'settle',
+    'key ctrl-shift-f6', 'settle', 'capture focus', 'tab-to browse', 'settle', 'capture browseFocus', 'key ctrl-shift-n', 'settle',
     'wait PS >', 'settle', 'capture created', 'type exit', 'key enter', 'settle', 'wait Session ended', 'settle', 'capture ended',
     'key ctrl-tab', 'wait PS >', 'settle', 'capture main',
     'hover start-1', 'settle', 'click kinds-1', 'settle', 'capture new', 'key escape', 'settle',
-    'key ctrl-shift-f6', 'key tab', 'key tab', 'key tab', 'settle', 'capture workspaceFocus',
-    'key tab', 'key down', 'key down', 'settle', 'capture rowFocus', 'key shift-f10', 'settle', 'capture menu',
+    'key ctrl-shift-f6', 'tab-to add-workspace', 'settle', 'capture workspaceFocus',
+    'tab-to workspace-0', 'key down', 'key down', 'settle', 'capture rowFocus', 'key shift-f10', 'settle', 'capture menu',
     'key p', 'settle 2', 'capture pinning', 'settle', 'capture pinned',
     'right-click workspace-1', 'settle', 'key r', 'settle', 'capture workspace', 'key escape', 'settle',
     'key ctrl-shift-p', 'settle 1', 'capture opening', 'settle', 'capture search', 'key escape', 'settle 1', 'capture closing', 'settle',

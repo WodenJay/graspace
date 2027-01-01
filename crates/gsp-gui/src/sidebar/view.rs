@@ -396,6 +396,7 @@ impl Desktop {
                     .id("browse")
                     .keyboard(colors)
                     .test_support()
+                    .track_focus(&self.browse_focus)
                     .when(self.sidebar.browser().is_some(), |el| {
                         el.bg(rgb(colors.selected))
                     })
@@ -423,9 +424,9 @@ impl Desktop {
                         el.aria_label("Settings, update ready")
                             .child(self.update_dot().absolute().left(px(23.)).top(px(7.)))
                     })
-                    .track_focus(&self.settings_focus)
                     .keyboard(colors)
                     .test_support()
+                    .track_focus(&self.settings_focus)
                     .hover(move |el| el.bg(rgba(colors.hover)))
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
                     .text_color(rgb(colors.secondary))

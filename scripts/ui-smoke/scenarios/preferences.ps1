@@ -6,7 +6,7 @@ foreach ($mode in 'dark', 'light') {
         'click font', 'key home', "capture fonts-$mode", 'key escape',
         'click general', "capture general-$mode", 'click shell', 'key home', "capture shells-$mode", 'key escape',
         'click updates', "capture updates-$mode",
-        'key tab', 'focused check-updates', 'key tab', 'focused automatic-updates', 'key tab', 'focused release-notes', 'key escape',
+        'tab-to check-updates', 'tab-to automatic-updates', 'tab-to release-notes', 'key escape',
         'click more-1', 'key down', 'key down', "capture session-$mode", 'key escape',
         'right-click workspace-2', 'key down', "capture workspace-$mode", 'key escape'
 }

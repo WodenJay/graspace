@@ -609,16 +609,30 @@ pub async fn drive(
             "check-caption" => check_caption(handle, cx)?,
             "type" => handle.update(cx, |_, w, cx| w.input(value, cx))?,
             "key" => handle.update(cx, |_, w, cx| w.press(value, cx))?,
-            "expect-notifications" => {
+            // Scenarios name the control they want, so adding one elsewhere leaves them
+            // alone. Only tab-order.ps1 checks the order itself.
+            "tab-to" | "shift-tab-to" => handle.update(cx, |_, w, cx| {
+                let key = op.trim_end_matches("-to");
+                for _ in 0..100 {
+                    w.press(key, cx);
+                    w.render_frame(cx);
+                    if let Some(el) = w.try_find(SharedString::from(value.to_owned()))
+                        && el.try_focused().map_err(anyhow::Error::msg)? == Some(true)
+                    {
+                        return Ok(());
+                    }
+                }
+                bail!("{key} never reached {value}")
+            })??,
+            "setting" => {
+                let (name, expected) = value.split_once(' ').context("expected name and value")?;
                 let home = PathBuf::from(std::env::var_os("GSP_DATA_DIR").unwrap());
                 let settings = gsp_daemon::Client::connect(&home)?.settings()?;
-                let actual = format!(
-                    "{} {}",
-                    settings.notifications, settings.notification_sounds
-                );
+                let settings = serde_json::to_value(settings)?;
+                let actual = settings.get(name).context("unknown setting")?;
                 ensure!(
-                    actual == value,
-                    "expected desktop and sounds {value}, got {actual}"
+                    *actual == serde_json::from_str::<serde_json::Value>(expected)?,
+                    "expected {name} to be {expected}, got {actual}"
                 );
             }
             "save-font" => {

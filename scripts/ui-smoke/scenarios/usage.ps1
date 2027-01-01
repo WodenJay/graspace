@@ -51,9 +51,8 @@ foreach ($mode in 'dark','light') {
     )
 }
 Invoke-Window -Size small -Steps @(
-    'settle', 'click settings', 'key tab', 'key tab', 'key tab', 'key enter', 'settle 40',
-    'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab',
-    'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'settle', 'capture compact-bars', 'focused usage-bars',
+    'settle', 'click settings', 'tab-to usage', 'key enter', 'settle 40',
+    'tab-to usage-bars', 'settle', 'capture compact-bars', 'focused usage-bars',
     'key tab', 'settle', 'capture compact-calendar', 'focused usage-calendar',
     'key enter', 'settle', 'capture compact-day', 'focused usage-bars'
 )

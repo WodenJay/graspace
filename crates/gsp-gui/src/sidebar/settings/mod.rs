@@ -93,11 +93,26 @@ impl Section {
     }
 }
 
+const SECTIONS: [(Section, &str, &str); 4] = [
+    (Section::General, "general", "sliders-horizontal"),
+    (Section::Appearance, "appearance", "palette"),
+    (Section::Usage, "usage", "chart-column"),
+    (Section::Updates, "updates", "refresh-cw"),
+];
+
+const MODES: [(&str, &str, ColorMode); 3] = [
+    ("theme-system", "System", ColorMode::System),
+    ("theme-light", "Light", ColorMode::Light),
+    ("theme-dark", "Dark", ColorMode::Dark),
+];
+
 pub(super) struct Page {
     section: Section,
     usage: Option<usage::Dashboard>,
     scroll: ScrollHandle,
     back: FocusHandle,
+    sections: [FocusHandle; SECTIONS.len()],
+    modes: [FocusHandle; MODES.len()],
     return_to_sidebar: bool,
 }
 
@@ -228,7 +243,10 @@ impl Desktop {
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.installed = Self::installed_agents();
-        let back = cx.focus_handle().tab_index(0).tab_stop(true);
+        let focus = || cx.focus_handle().tab_index(0).tab_stop(true);
+        let back = focus();
+        let sections = std::array::from_fn(|_| focus());
+        let modes = std::array::from_fn(|_| focus());
         back.focus(window, cx);
         let page = Page {
             usage: None,
@@ -239,6 +257,8 @@ impl Desktop {
             },
             scroll: ScrollHandle::new(),
             back,
+            sections,
+            modes,
             return_to_sidebar: window.last_input_was_keyboard(),
         };
         self.sidebar.open_settings(page);
@@ -287,12 +307,7 @@ impl Desktop {
                     .mb(px(space::LG))
                     .on_click(cx.listener(|this, _, w, cx| this.close_settings(w, cx))),
             );
-        for (section, id, icon) in [
-            (Section::General, "general", "sliders-horizontal"),
-            (Section::Appearance, "appearance", "palette"),
-            (Section::Usage, "usage", "chart-column"),
-            (Section::Updates, "updates", "refresh-cw"),
-        ] {
+        for ((section, id, icon), focus) in SECTIONS.into_iter().zip(&page.sections) {
             let title = section.title();
             let selected = page.section == section;
             let color = if selected {
@@ -305,6 +320,7 @@ impl Desktop {
                     .id(id)
                     .keyboard(colors)
                     .test_support()
+                    .track_focus(focus)
                     .role(Role::Button)
                     .aria_label(title)
                     .when(
@@ -341,7 +357,7 @@ impl Desktop {
             ),
             Section::Appearance => (
                 "Choose the colors and fonts you see in the app",
-                self.appearance(cx),
+                self.appearance(page, cx),
             ),
             Section::Usage => (
                 "Conversations on this computer, including those started outside Graspace",
@@ -668,14 +684,10 @@ impl Desktop {
         )
     }
 
-    fn appearance(&self, cx: &Context<Self>) -> Div {
+    fn appearance(&self, page: &Page, cx: &Context<Self>) -> Div {
         let colors = self.colors();
         let mut mode = div().flex().flex_wrap().gap(px(space::ACTION_GAP));
-        for (id, label, value) in [
-            ("theme-system", "System", ColorMode::System),
-            ("theme-light", "Light", ColorMode::Light),
-            ("theme-dark", "Dark", ColorMode::Dark),
-        ] {
+        for ((id, label, value), focus) in MODES.into_iter().zip(&page.modes) {
             let active = self.settings.color_mode == value;
             let thumb = div()
                 .flex()
@@ -696,6 +708,7 @@ impl Desktop {
                     .id(id)
                     .keyboard(colors)
                     .test_support()
+                    .track_focus(focus)
                     .role(Role::Button)
                     .aria_label(label)
                     .flex()
