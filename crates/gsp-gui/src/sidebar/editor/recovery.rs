@@ -17,7 +17,9 @@ impl Desktop {
                 Some(tree) if !tree.own => Some(&tree.directory),
                 _ => root.map(|r| &r.directory),
             };
-            let relative = base.and_then(|dir| saved.path.strip_prefix(dir).ok());
+            let relative = base
+                .and_then(|dir| saved.path.strip_prefix(dir).ok())
+                .filter(|path| path.file_name().is_some());
             let (key, tree) = match relative {
                 Some(path) => ((saved.workspace, path.to_owned()), saved.tree),
                 None => ((gsp_core::EXTERNAL_FILE, saved.path), None),
@@ -57,9 +59,13 @@ impl Desktop {
     }
 
     pub(in crate::sidebar) fn flush_tabs(&mut self, cx: &App) {
-        if self.editor.checkpoint.take().is_none() {
-            return;
+        if self.editor.checkpoint.is_some() {
+            self.store_tabs(cx);
         }
+    }
+
+    pub(super) fn store_tabs(&mut self, cx: &App) {
+        self.editor.checkpoint = None;
         let open = self
             .editor
             .tabs

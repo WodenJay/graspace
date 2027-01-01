@@ -218,6 +218,11 @@ pub fn rollback(fault: &str) -> io::Result<()> {
     fs::write(&output, &bytes)?;
     fs::write(&earlier, &bytes)?;
     fs::write(home.join("history-v6"), [0, 0])?;
+    fs::write(
+        home.join("editor-tabs"),
+        include_bytes!("../preservation/current/editor-tabs"),
+    )?;
+    let tabs = client.files()?.tabs()?;
     fs::write(home.join("old-core"), [])?;
     fs::write(home.join(fault), [])?;
     let status = super::upgrade_command(home, &stub)?.status()?;
@@ -230,6 +235,7 @@ pub fn rollback(fault: &str) -> io::Result<()> {
     assert!(!home.join("history-v7").exists());
     let restored = connect(home)?;
     assert_eq!(restored.settings()?, settings);
+    assert_eq!(restored.files()?.tabs()?, tabs);
     assert!(restored.updates()?.automatic);
     assert_eq!(restored.sessions()?, [session]);
     let after = restored.sidebar()?;
@@ -242,7 +248,9 @@ pub fn rollback(fault: &str) -> io::Result<()> {
     assert!(!failure.reason.is_empty());
     assert!(super::upgrade_command(home, &stub)?.status()?.success());
     assert!(gsp_daemon::upgrade::failure(home)?.is_none());
-    connect(home)?.quit_all()
+    let upgraded = connect(home)?;
+    assert_eq!(upgraded.files()?.tabs()?, tabs);
+    upgraded.quit_all()
 }
 
 fn cold_start(home: &Path, executable: &Path, old: &Path) -> io::Result<()> {

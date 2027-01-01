@@ -591,8 +591,15 @@ fn editor_tabs() -> io::Result<()> {
         panic!()
     };
     let mut tabs = Tabs {
-        current: 1,
+        current: 2,
         open: vec![
+            OpenTab {
+                workspace,
+                path: root.join("gone"),
+                tree: None,
+                preview: false,
+                draft: None,
+            },
             OpenTab {
                 workspace,
                 path: root.join("sessions"),
@@ -609,17 +616,6 @@ fn editor_tabs() -> io::Result<()> {
             },
         ],
     };
-    tabs.open.insert(
-        0,
-        OpenTab {
-            workspace,
-            path: root.join("gone"),
-            tree: None,
-            preview: false,
-            draft: None,
-        },
-    );
-    tabs.current = 2;
     files.store_tabs(&tabs)?;
     tabs.open.remove(0);
     tabs.current = 1;
@@ -1717,6 +1713,7 @@ fn stub() -> io::Result<()> {
                         "sessions",
                         "settings",
                         "automatic-updates",
+                        "editor-tabs",
                         "history-v6",
                         "history-v7",
                     ] {

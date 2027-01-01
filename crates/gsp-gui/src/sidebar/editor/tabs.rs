@@ -60,7 +60,7 @@ impl Desktop {
             browser.current = browser.current.saturating_sub(1);
         }
         browser.tab_scroll.scroll_to_item(browser.current);
-        self.keep_tabs(cx);
+        self.store_tabs(cx);
         self.pane_focus(cx).focus(w, cx);
         self.refresh_files(w, cx);
         cx.notify();
