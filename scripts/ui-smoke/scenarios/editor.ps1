@@ -27,7 +27,8 @@ foreach ($theme in 'dark','light') {
         'key ctrl-shift-e', 'settle', 'click entry-1-src', 'settle 16',
         'click entry-1-src/icon.png', 'settle 16', 'absent editor-text', 'shown editor-image', "capture $theme-image",
         'click entry-1-src/other.bin', 'settle 16', 'shown Binary file', "capture $theme-binary",
-        'click entry-1-src/oversize', 'settle 16', 'shown File too large', "capture $theme-large"
+        'click entry-1-src/oversize', 'settle 16', 'shown File too large', "capture $theme-large",
+        'key ctrl-w', 'settle', 'key ctrl-w', 'settle', 'absent editor-text'
     ) -Size '1273x869'
 }
 

@@ -18,12 +18,13 @@ impl Desktop {
                 _ => root.map(|r| &r.directory),
             };
             let relative = base.and_then(|dir| saved.path.strip_prefix(dir).ok());
+            let (key, tree) = match relative {
+                Some(path) => ((saved.workspace, path.to_owned()), saved.tree),
+                None => ((gsp_core::EXTERNAL_FILE, saved.path), None),
+            };
             let mut tab = Tab {
-                key: match relative {
-                    Some(path) => (saved.workspace, path.to_owned()),
-                    None => (gsp_core::EXTERNAL_FILE, saved.path),
-                },
-                tree: saved.tree,
+                key,
+                tree,
                 preview: saved.preview,
                 content: None,
                 edits: Default::default(),

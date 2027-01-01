@@ -31,3 +31,19 @@ foreach ($theme in 'dark','light') {
         'absent conflict-menus.rs', 'absent dirty-menus.rs', 'click close-keys.rs', 'settle', 'click close-tokens.rs', 'settle', 'click close-menus.rs'
     ) -Size '1273x869'
 }
+
+# A moved Playground must not redirect the draft to the same name in its new folder.
+$old = New-Item -ItemType Directory "$fixture/graspace-playground" -Force
+$new = New-Item -ItemType Directory "$fixture/Graspace/Notes" -Force
+Set-Content "$old/note.txt" 'original'
+Set-Content "$new/note.txt" 'original'
+Invoke-Window @(
+    'wait PS >', 'click mode-editor', 'settle', 'click files-0', 'settle 32',
+    'click entry-0-note.txt', 'settle 24', 'click editor-text', 'key ctrl-a', 'type mine',
+    'click settings', 'click change-playground', 'settle 36', 'key escape', 'settle', 'shown dirty-note.txt'
+)
+Invoke-Window @(
+    'wait PS >', 'click mode-editor', 'settle 24', 'shown dirty-note.txt', 'click editor-text',
+    'key ctrl-s', 'settle 36', 'absent dirty-note.txt'
+)
+if ((Get-Content "$old/note.txt") -ne 'mine' -or (Get-Content "$new/note.txt") -ne 'original') { throw 'Save followed the Playground' }

@@ -38,20 +38,25 @@ impl Desktop {
         }
         tab.edits.saving = true;
         let text = state.read(cx).value();
-        let key = location(&tab.key, tab.tree.as_ref());
+        let editor = state.clone();
+        let mut key = location(&tab.key, tab.tree.as_ref());
+        // The Playground may move before the background connection is opened.
+        if key.0 == gsp_core::PLAYGROUND {
+            key = (gsp_core::EXTERNAL_FILE, self.editor.playground.join(key.1));
+        }
         let client = self.client.clone();
         let expected = overwrite.unwrap_or(original.revision);
         cx.spawn_in(w, async move |this, cx| {
-            let (key, text, result) = cx
+            let (text, result) = cx
                 .background_executor()
                 .spawn(async move {
                     let result = client.files().and_then(|mut files| {
-                        if key.1.is_absolute() {
+                        if key.0 != gsp_core::EXTERNAL_FILE && key.1.is_absolute() {
                             files.trees(key.0)?;
                         }
                         files.save(key.0, &key.1, &original, &text, expected)
                     });
-                    (key, text, result)
+                    (text, result)
                 })
                 .await;
             let _ = this.update_in(cx, |this, w, cx| {
@@ -59,7 +64,7 @@ impl Desktop {
                     .editor
                     .tabs
                     .iter()
-                    .position(|t| t.edits.saving && location(&t.key, t.tree.as_ref()) == key)
+                    .position(|t| matches!(&t.content, Some(Preview::Text(s)) if s == &editor))
                 else {
                     return;
                 };
