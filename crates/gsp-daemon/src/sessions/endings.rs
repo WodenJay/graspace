@@ -1,6 +1,6 @@
 //! How a terminal ends: on its own, back at its shell, archived, removed or
-//! with the daemon. Each way saves the output while the address is still valid
-//! and leaves no unused agent behind.
+//! with the daemon. A row that stays needs its output saved while the address
+//! is still valid, and must not offer to resume an unused agent.
 use super::*;
 use crate::backend::Live;
 use gsp_agents::Conversations;

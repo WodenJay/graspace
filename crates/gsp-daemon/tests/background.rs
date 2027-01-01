@@ -1281,14 +1281,17 @@ fn real(binary: &Path) -> io::Result<()> {
                 "sh -c 'echo 127.0.0.1; sleep 60'\r"
             },
         )?;
+        let mut running = false;
         for _ in 0..100 {
             // Once as typed, then again once it runs.
             let text = rpc.read(&session.terminal)?;
-            if text.matches("127.0.0.1").count() > 1 {
+            running = text.matches("127.0.0.1").count() > 1;
+            if running {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        assert!(running, "the command did not start");
         assert!(!client.archive(session.id, false)?, "a command is running");
         rpc.send(&session.terminal, "\x03")?;
         // A closed pane must leave its size behind, or reopening it reflows the program.

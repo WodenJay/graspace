@@ -31,7 +31,8 @@ pub trait Terminals {
     /// name a launcher as its foreground process rather than the agent itself.
     fn runs_under(&self, pid: u32, ancestor: u32) -> bool;
     fn argv(&self, pid: u32) -> Vec<String>;
-    /// Empty where the terminal itself knows its foreground process.
+    /// The programs the shell may be waiting on. Empty where the terminal
+    /// itself knows its foreground process.
     fn children(&self, _shell: u32) -> Vec<(u32, String)> {
         Vec::new()
     }
@@ -391,16 +392,7 @@ impl Terminals for Backend {
 
     #[cfg(windows)]
     fn children(&self, shell: u32) -> Vec<(u32, String)> {
-        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-        let mut system = System::new();
-        system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
-        let shell = Pid::from_u32(shell);
-        system
-            .processes()
-            .values()
-            .filter(|p| p.parent() == Some(shell))
-            .map(|p| (p.pid().as_u32(), p.name().to_string_lossy().into_owned()))
-            .collect()
+        awaited(shell)
     }
 
     fn argv(&self, pid: u32) -> Vec<String> {
@@ -512,6 +504,65 @@ impl Terminals for Backend {
 }
 
 #[cfg(windows)]
+fn awaited(shell: u32) -> Vec<(u32, String)> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
+    let mut shell = Pid::from_u32(shell);
+    loop {
+        let mut family = vec![shell];
+        family.extend(
+            system
+                .processes()
+                .values()
+                .filter(|p| p.parent() == Some(shell))
+                .map(|p| p.pid()),
+        );
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&family),
+            ProcessRefreshKind::new().with_exe(UpdateKind::Always),
+        );
+        let children: Vec<_> = family[1..]
+            .iter()
+            .filter_map(|pid| system.process(*pid))
+            .filter(|p| !p.exe().is_some_and(windowed))
+            .collect();
+        // Git's bin\bash.exe only starts the real bash and waits for it.
+        if let [child] = children[..]
+            && let Some(launcher) = system.process(shell).and_then(|p| p.exe())
+            && let Some(real) = child.exe()
+            && launcher != real
+            && launcher.file_name() == real.file_name()
+        {
+            shell = child.pid();
+            continue;
+        }
+        return children
+            .iter()
+            .map(|p| (p.pid().as_u32(), p.name().to_string_lossy().into_owned()))
+            .collect();
+    }
+}
+
+/// Shells never wait on a program built for the GUI subsystem.
+#[cfg(windows)]
+fn windowed(exe: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let subsystem = || -> io::Result<u16> {
+        let mut file = fs::File::open(exe)?;
+        let mut header = [0; 4];
+        file.seek(SeekFrom::Start(0x3c))?;
+        file.read_exact(&mut header)?;
+        let optional = u64::from(u32::from_le_bytes(header)) + 24;
+        file.seek(SeekFrom::Start(optional + 68))?;
+        let mut subsystem = [0; 2];
+        file.read_exact(&mut subsystem)?;
+        Ok(u16::from_le_bytes(subsystem))
+    };
+    subsystem().is_ok_and(|kind| kind == 2)
+}
+
+#[cfg(windows)]
 fn shell() -> io::Result<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     for name in ["pwsh.exe", "powershell.exe"] {
@@ -530,4 +581,58 @@ fn shell() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute() && p.is_file())
         .unwrap_or_else(|| PathBuf::from("/bin/sh")))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::{
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+    };
+
+    #[test]
+    fn a_shell_waits_only_on_console_programs() {
+        let system = PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32");
+        assert!(windowed(&system.join("notepad.exe")));
+        assert!(!windowed(&system.join("ping.exe")));
+    }
+
+    #[test]
+    fn an_idle_git_bash_waits_on_nothing() {
+        let git = PathBuf::from(env::var_os("ProgramFiles").unwrap()).join("Git");
+        if !git.join("bin/bash.exe").is_file() {
+            return;
+        }
+        let mut bash = Command::new(git.join("bin/bash.exe"))
+            .args([
+                "--noprofile",
+                "--norc",
+                "-c",
+                "echo; read; ping -n 20 127.0.0.1; :",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .creation_flags(0x08000000)
+            .spawn()
+            .unwrap();
+        let (mut input, output) = (bash.stdin.take().unwrap(), bash.stdout.take().unwrap());
+        let mut lines = io::BufRead::lines(io::BufReader::new(output));
+        lines.next();
+        let idle = awaited(bash.id());
+        io::Write::write_all(&mut input, b"\n").unwrap();
+        // ping prints a blank line, then its heading.
+        lines.nth(1);
+        let busy = awaited(bash.id());
+        for (pid, _) in &busy {
+            let _ = Command::new("taskkill")
+                .args(["/f", "/t", "/pid", &pid.to_string()])
+                .creation_flags(0x08000000)
+                .output();
+        }
+        let _ = bash.kill();
+        let _ = bash.wait();
+        assert!(idle.is_empty(), "{idle:?}");
+        assert!(!busy.is_empty());
+    }
 }

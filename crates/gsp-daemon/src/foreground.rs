@@ -105,6 +105,10 @@ impl Foreground {
     }
 }
 
+fn find_agent(is: impl Fn(&Agent) -> bool) -> Option<Agent> {
+    gsp_agents::ALL.iter().copied().find(is)
+}
+
 fn file_name(command: &str) -> Option<&str> {
     Path::new(command).file_name()?.to_str()
 }
@@ -117,16 +121,12 @@ fn classify(owner: u32, name: &str, argv: &[String], app: Option<&str>) -> Foreg
     let script = args.first().filter(|_| runtime);
     let packaged = script.and_then(|script| {
         let script = script.replace('\\', "/");
-        let mut all = gsp_agents::ALL.iter().copied();
-        all.find(|a| script.ends_with(a.npm_script()))
+        find_agent(|a| script.ends_with(a.npm_script()))
     });
-    let adapter = packaged.or_else(|| {
-        let mut all = gsp_agents::ALL.iter().copied();
-        all.find(|a| command_matches(name, a.command()) || a.recognizes(name, app))
-    });
+    let adapter = packaged
+        .or_else(|| find_agent(|a| command_matches(name, a.command()) || a.recognizes(name, app)));
     let Some(adapter) = adapter else {
-        let mut all = gsp_agents::ALL.iter().copied();
-        let claims = all.find(|a| app == Some(a.command()));
+        let claims = find_agent(|a| app == Some(a.command()));
         return Foreground::Command { owner, claims };
     };
     if packaged.is_some() {
