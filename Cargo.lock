@@ -3364,6 +3364,7 @@ name = "gsp-agents"
 version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
+ "dunce",
  "gsp-core",
  "jiff 0.2.46",
  "markdown",

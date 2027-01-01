@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 gsp-core = { path = "../gsp-core" }
 base64 = "0.22"
+dunce = "1"
 markdown = "1"
 jiff = "0.2"
 serde = { version = "1", features = ["derive"] }

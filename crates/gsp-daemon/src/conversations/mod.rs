@@ -218,8 +218,12 @@ fn from_foreground(report: &Report, terminal: &str, live: &Live) -> bool {
 fn verified_offset(registry: &Accepted, row: &Session, event: &Report) -> Option<u64> {
     match event {
         Report::Identity {
-            pid, time, argv, ..
-        } => registry.offset(&row.terminal, *pid, *time, Some((argv, &row.workspace))),
+            pid,
+            time,
+            argv,
+            cwd,
+            ..
+        } => registry.offset(&row.terminal, *pid, *time, Some((argv, cwd))),
         Report::Clear { pid, time } => registry.offset(&row.terminal, *pid, *time, None),
         Report::Title(_) => None,
     }
