@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.2.1
+
+### Added
+
+- Standard macOS menus and window shortcuts.
+- Mouse wheel scrolling in `less`, `man` and similar tools.
+
+### Changed
+
+- On macOS, switch sessions with Ctrl+Tab or Ctrl+Shift+Tab.
+- Update checks and downloads respect proxy settings.
+
+### Fixed
+
+- Desktop launches on macOS and Linux find pi through your shell.
+- pi history, usage and resume work with `sessionDir`, symlinks and folder changes.
+- Temporary save or connection failures no longer shut down Graspace.
+- On Unix, closing the launching terminal no longer stops sessions.
+- On macOS, Option characters and held letters work in the terminal.
+- On Windows and Linux, Ctrl+C copies once, then interrupts.
+- Excel cells paste as text instead of an image.
+
 ## v0.2.0
 
 Updating from v0.1.0 clears the session list and resets your settings. Finish or quit running sessions first. Your pi conversations stay on disk and can be opened again from their workspace.

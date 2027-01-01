@@ -3361,7 +3361,7 @@ dependencies = [
 
 [[package]]
 name = "gsp-agents"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -3374,14 +3374,14 @@ dependencies = [
 
 [[package]]
 name = "gsp-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "gsp-daemon"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -3412,7 +3412,7 @@ dependencies = [
 
 [[package]]
 name = "gsp-gui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -3430,7 +3430,7 @@ dependencies = [
 
 [[package]]
 name = "gsp-herdr-client"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "serde",
@@ -3440,7 +3440,7 @@ dependencies = [
 
 [[package]]
 name = "gsp-terminal"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gsp-core",
  "libghostty-vt",
