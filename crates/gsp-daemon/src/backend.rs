@@ -29,6 +29,12 @@ pub trait Terminals {
     /// Whether a process is the other one or was started under it. The shell may
     /// name a launcher as its foreground process rather than the agent itself.
     fn runs_under(&self, pid: u32, ancestor: u32) -> bool;
+    fn argv(&self, pid: u32) -> Vec<String>;
+    /// ConPTY can still report the shell as foreground while it waits on a CLI.
+    fn shell_child(&self, _shell: u32) -> Option<(u32, String)> {
+        None
+    }
+    fn alive(&self, pid: u32) -> bool;
     /// False if it has ongoing work and the user has yet to confirm.
     fn stop_session(&self, session: &Session, confirmed: bool) -> io::Result<bool>;
     fn stop(&mut self, sessions: &[Session]) -> io::Result<()>;
@@ -370,6 +376,48 @@ impl Terminals for Backend {
 
     fn accepted(&self) -> Accepted {
         Accepted::read(&self.instance).unwrap_or_default()
+    }
+
+    #[cfg(windows)]
+    fn shell_child(&self, shell: u32) -> Option<(u32, String)> {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let mut system = System::new();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
+        let shell = Pid::from_u32(shell);
+        let mut children = system
+            .processes()
+            .values()
+            .filter(|p| p.parent() == Some(shell));
+        let child = children.next()?;
+        if children.next().is_some() {
+            return None;
+        }
+        Some((child.pid().as_u32(), child.name().to_str()?.to_owned()))
+    }
+
+    fn argv(&self, pid: u32) -> Vec<String> {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        let mut system = System::new();
+        let id = Pid::from_u32(pid);
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[id]),
+            ProcessRefreshKind::new().with_cmd(UpdateKind::Always),
+        );
+        system
+            .process(id)
+            .into_iter()
+            .flat_map(|p| p.cmd())
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn alive(&self, pid: u32) -> bool {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
+            ProcessRefreshKind::new(),
+        ) > 0
     }
 
     fn runs_under(&self, pid: u32, ancestor: u32) -> bool {

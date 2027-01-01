@@ -81,6 +81,9 @@ fn checked(argv: Vec<String>, cwd: PathBuf) -> Option<Resume> {
 }
 
 impl History for Home {
+    fn has_user_message(&self, _: &Path, id: Option<&str>) -> Option<bool> {
+        rollout::has_user_message(self.0.as_ref()?, id?)
+    }
     #[cfg(windows)]
     fn foreground(
         &self,

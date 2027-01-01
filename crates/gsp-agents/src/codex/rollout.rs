@@ -3,15 +3,34 @@ use serde_json::Value;
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Read},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub(super) fn lookup(home: &Path, id: &str) -> Option<Identity> {
+    locate(home, id).map(|(identity, _)| identity)
+}
+
+pub(super) fn has_user_message(home: &Path, id: &str) -> Option<bool> {
+    let (_, path) = locate(home, id)?;
+    for line in BufReader::new(open(&path).ok()?).lines() {
+        let row: Value = serde_json::from_str(&line.ok()?).ok()?;
+        let payload = &row["payload"];
+        if row["type"].as_str()? == "event_msg"
+            && (payload["type"] == "user_message"
+                || payload["type"] == "item_completed" && payload["item"]["type"] == "UserMessage")
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+fn locate(home: &Path, id: &str) -> Option<(Identity, PathBuf)> {
     uuid::Uuid::try_parse(id).ok()?;
     search(&home.join("sessions"), 3, id).or_else(|| search(&home.join("archived_sessions"), 0, id))
 }
 
-fn search(dir: &Path, depth: usize, id: &str) -> Option<Identity> {
+fn search(dir: &Path, depth: usize, id: &str) -> Option<(Identity, PathBuf)> {
     fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
         let ty = entry.file_type().ok()?;
         if depth > 0 {
@@ -25,7 +44,7 @@ fn search(dir: &Path, depth: usize, id: &str) -> Option<Identity> {
         if !name.ends_with(".jsonl.zst") && !name.ends_with(".jsonl") {
             return None;
         }
-        read(open(&entry.path()).ok()?, id)
+        Some((read(open(&entry.path()).ok()?, id)?, entry.path()))
     })
 }
 

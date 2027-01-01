@@ -340,39 +340,25 @@ impl Records {
         true
     }
 
-    /// Records that an agent reports from a terminal. One that starts after an
-    /// earlier agent exited to its shell gets a row of its own.
+    pub fn drop_agent(&mut self, id: u64) {
+        if let Some(row) = self.rows.iter_mut().find(|row| row.id == id) {
+            row.agent = None;
+            self.organization.completed.remove(&id);
+        }
+    }
+
     pub fn start_reporting(
         &mut self,
         terminal: &str,
         kind: gsp_core::AgentKind,
+        owner: u32,
     ) -> Option<&mut Agent> {
-        let row = self.at(terminal)?;
-        if row.agent.is_some() && row.running_agent().is_none() {
-            self.new_conversation(
-                terminal,
-                Agent {
-                    kind,
-                    ..Default::default()
-                },
-                None,
-            );
-        }
         let row = self.rows.iter_mut().find(|row| row.terminal == terminal)?;
         Some(row.agent.get_or_insert_with(|| Agent {
             kind,
-            launch: Launch::InShell,
+            launch: Launch::InShell(owner),
             ..Default::default()
         }))
-    }
-
-    /// The agent exited to the shell that started it.
-    pub fn agent_returned(&mut self, terminal: &str) {
-        let row = self.rows.iter_mut().find(|row| row.terminal == terminal);
-        if let Some(agent) = row.and_then(|row| row.agent.as_mut()) {
-            agent.launch = Launch::Returned;
-            detach(agent);
-        }
     }
 
     /// The previous conversation keeps its row, without a terminal.
@@ -387,12 +373,8 @@ impl Records {
             return;
         };
         let from = old.id;
-        if old
-            .agent
-            .as_ref()
-            .is_some_and(|a| a.launch != Launch::Direct)
-        {
-            agent.launch = Launch::InShell;
+        if let Some(previous) = &old.agent {
+            agent.launch = previous.launch;
         }
         let workspace = directory.unwrap_or_else(|| old.workspace.clone());
         self.rows.push(Session {

@@ -1,3 +1,5 @@
+# An unrecognized Codex conversation stays resumable after exit.
+Move-Item "$fixture/pi.exe" "$fixture/codex.exe"
 Invoke-Window @(
     'wait PS >', 'key ctrl-shift-n', 'wait PS >', 'type 1600+23; exit', 'key enter',
     'wait Session ended', 'click more-2', 'settle', 'capture agent-menu', 'key d',

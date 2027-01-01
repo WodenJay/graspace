@@ -24,6 +24,7 @@ type Printed = Rc<RefCell<VecDeque<io::Result<Vec<u8>>>>>;
 struct Fake {
     screens: PathBuf,
     reject: bool,
+    suspended: Option<u32>,
     listing: RefCell<Value>,
     queries: Cell<u32>,
     launched: Cell<u32>,
@@ -88,6 +89,14 @@ impl Terminals for Fake {
         serde_json::from_value(json!({"terminals":*self.registry.borrow()})).unwrap()
     }
 
+    fn argv(&self, _: u32) -> Vec<String> {
+        self.args.borrow().clone()
+    }
+
+    fn alive(&self, pid: u32) -> bool {
+        self.suspended == Some(pid)
+    }
+
     fn runs_under(&self, pid: u32, ancestor: u32) -> bool {
         pid == ancestor
     }
@@ -135,6 +144,77 @@ fn fixture(home: &Path) -> io::Result<Sessions<Fake>> {
         })
     })?;
     Ok(sessions)
+}
+
+#[test]
+fn an_unreadable_pi_report_does_not_discard_the_session() {
+    let mut desk = Desk::new();
+    let row = desk.start(true);
+    desk.report("t1", &desk.resume("missing"));
+    desk.sessions.backend.stop_session(&row, true).unwrap();
+    desk.tick();
+    let after = desk.row(row.id);
+    assert!(!after.live && after.session.agent.is_some());
+    assert_eq!(conversation(&after), None);
+}
+
+#[test]
+fn one_off_commands_never_take_over_a_shell() {
+    for args in [
+        &["claude", "--version"][..],
+        &["claude", "-p", "hello"],
+        &["codex", "exec"],
+        &["opencode", "run"],
+        &["node", "/lib/pi-coding-agent/dist/cli.js", "--print"],
+    ] {
+        let mut desk = Desk::new();
+        let shell = desk.start(false);
+        desk.sessions
+            .backend
+            .args
+            .replace(args.iter().map(|s| s.to_string()).collect());
+        desk.set("t1", |t| {
+            t.at_root = Some(false);
+            t.command = Some(args[0].into());
+        });
+        desk.print("t1", "redraw");
+        desk.tick();
+        assert!(desk.row(shell.id).session.agent.is_none(), "{args:?}");
+        desk.set("t1", |t| t.at_root = Some(true));
+        desk.tick();
+        assert!(desk.row(shell.id).live);
+    }
+}
+
+#[test]
+fn typed_pi_survives_suspension_then_reuses_the_shell() {
+    let mut desk = Desk::new();
+    let row = desk.start(false);
+    for _ in 0..2 {
+        desk.set("t1", |t| {
+            t.command = Some("pi".into());
+            t.at_root = Some(false);
+        });
+        desk.print("t1", "redraw");
+        desk.tick();
+        assert_eq!(
+            desk.row(row.id).session.agent.unwrap().kind,
+            gsp_agents::DEFAULT.kind()
+        );
+        desk.sessions.backend.suspended = Some(AGENT);
+        desk.set("t1", |t| {
+            t.command = None;
+            t.at_root = Some(true)
+        });
+        desk.tick();
+        assert!(desk.row(row.id).session.agent.is_some());
+        desk.sessions.backend.suspended = None;
+        desk.tick();
+        let after = desk.row(row.id);
+        assert!(after.live && after.session.agent.is_none());
+        assert_eq!(after.session.terminal, row.terminal);
+        assert_eq!(desk.rows().len(), 1);
+    }
 }
 
 #[test]
@@ -229,7 +309,7 @@ impl Desk {
 
     fn tick(&mut self) -> Vec<Notification> {
         self.now += Duration::from_millis(500);
-        self.sessions.observe(self.now)
+        self.sessions.observe(self.now, None)
     }
 
     fn set(&self, terminal: &str, edit: impl FnOnce(&mut LiveTerminal)) {
@@ -645,12 +725,97 @@ fn reopening_checks_the_reported_conversation_before_launch() {
     desk.report("t1", &desk.resume("abc"));
     let agent = desk.row(first.id).session.agent.unwrap();
     assert_eq!(agent.kind, gsp_agents::DEFAULT.kind());
-    desk.sessions.backend.live.borrow_mut().clear();
+    desk.set("t1", |t| t.at_root = Some(true));
+    desk.tick();
+    assert!(!desk.row(first.id).live);
     fs::remove_file(log).unwrap();
     assert!(desk.sessions.reopen(first.id, true, None).is_err());
     desk.save(&desk.workspace.directory, "abc", "Original");
     desk.sessions.reopen(first.id, true, None).unwrap().unwrap();
     assert_eq!(*desk.sessions.backend.args.borrow(), ["--session", "abc"]);
+    desk.sessions.backend.live.borrow_mut().clear();
+    desk.tick();
+    let resumed = desk.row(first.id);
+    assert!(!resumed.live);
+    assert_eq!(conversation(&resumed), Some("abc"));
+}
+
+#[test]
+fn an_unused_pi_continues_with_a_shell_in_place() {
+    let mut desk = Desk::new();
+    let row = desk.start(true);
+    desk.sessions
+        .organize(Organize::Rename(row.id, "Mine".into()))
+        .unwrap();
+    desk.sessions.backend.stop_session(&row, true).unwrap();
+    desk.tick();
+    let after = desk.row(row.id);
+    assert!(after.live && after.session.agent.is_none());
+    assert_eq!(after.title(), "Mine");
+    assert_eq!(after.session.workspace, row.workspace);
+    assert_eq!(
+        crate::previous_shells(desk.home.path(), row.id)
+            .next()
+            .unwrap()
+            .unwrap(),
+        b"final"
+    );
+}
+
+#[test]
+fn clearing_then_exiting_keeps_only_the_first_conversation() {
+    let mut desk = Desk::new();
+    desk.save(&desk.workspace.directory, "abc", "Earlier");
+    let old = desk.start(true);
+    desk.report("t1", &desk.resume("abc"));
+    desk.report("t1", &Wire::clear());
+    desk.tick();
+    desk.tick();
+    desk.sessions.backend.stop_session(&old, true).unwrap();
+    desk.tick();
+    let rows = desk.rows();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].live && rows[0].session.agent.is_none());
+    assert!(!rows[1].live);
+    assert_eq!(conversation(&rows[1]), Some("abc"));
+}
+
+#[test]
+fn npm_launchers_show_the_agent_before_it_reports() {
+    for (index, script) in [
+        r"C:\npm\@mariozechner\pi-coding-agent\dist\cli.js",
+        "/lib/@anthropic-ai/claude-code/cli.js",
+        "/lib/@openai/codex/bin/codex.js",
+        "/lib/opencode-ai/bin/opencode",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut desk = Desk::new();
+        let shell = desk.start(false);
+        desk.sessions
+            .backend
+            .args
+            .replace(vec!["node".into(), script.to_string()]);
+        desk.set("t1", |t| {
+            t.at_root = Some(false);
+            t.command = Some("node.exe".into());
+        });
+        desk.print("t1", "redraw");
+        desk.tick();
+        assert_eq!(
+            desk.row(shell.id).session.agent.unwrap().kind,
+            gsp_agents::ALL[index].kind()
+        );
+        desk.set("t1", |t| {
+            t.at_root = Some(true);
+            t.command = None;
+        });
+        desk.tick();
+        let after = desk.row(shell.id);
+        assert_eq!(after.live, index == 0);
+        assert_eq!(after.session.agent.is_none(), index == 0);
+    }
 }
 
 #[test]
@@ -697,7 +862,7 @@ fn a_failed_save_delays_updates_without_losing_them() -> io::Result<()> {
     assert!(desk.tick().is_empty());
     assert!(!desk.sessions.sidebar()?.updates_delayed);
     let soon = desk.now + Duration::from_millis(20);
-    assert!(desk.sessions.observe(soon).is_empty());
+    assert!(desk.sessions.observe(soon, None).is_empty());
     assert!(!desk.sessions.sidebar()?.updates_delayed, "retried at once");
     desk.tick();
     assert!(desk.sessions.sidebar()?.updates_delayed);

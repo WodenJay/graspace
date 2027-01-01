@@ -1,5 +1,5 @@
 Invoke-Window @(
-    'wait PS >', 'key ctrl-shift-n', 'wait PS >',
+    'wait PS >', 'click kinds-1', 'key end', 'key enter', 'wait PS >',
     'type 1..60 | % { Write-Host -ForegroundColor Green "Passed test $_" }; exit', 'key enter',
     'wait Session ended', 'wait Passed test 60', 'settle', 'capture ended'
 )
