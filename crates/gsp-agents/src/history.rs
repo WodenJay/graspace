@@ -3,11 +3,58 @@ use gsp_core::{AgentKind, Session, Status};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    io,
+    io::{self, BufRead, Read},
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
 };
+
+// Bound each entry, not the file: a rename can follow a large tool result.
+// Returns the length, zero at the end. The last line may be incomplete.
+pub(crate) fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<usize> {
+    const LIMIT: u64 = 32 << 20;
+    loop {
+        line.clear();
+        let n = reader.by_ref().take(LIMIT).read_until(b'\n', line)?;
+        if n as u64 != LIMIT || line.ends_with(b"\n") {
+            return Ok(n);
+        }
+        reader.skip_until(b'\n')?;
+    }
+}
+
+pub(crate) fn prompt_text(content: &serde_json::Value) -> Option<&str> {
+    content.as_str().or_else(|| {
+        content
+            .as_array()?
+            .iter()
+            .find(|part| part["type"] == "text")?["text"]
+            .as_str()
+    })
+}
+
+pub(crate) fn conversation_name(text: &str) -> Option<String> {
+    let text: String = text
+        .trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(160)
+        .collect();
+    (!text.is_empty()).then_some(text)
+}
+
+pub(crate) fn local(path: &Path) -> bool {
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = path.components().next()
+        && !matches!(
+            prefix.kind(),
+            std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+        )
+    {
+        return false;
+    }
+    path.is_absolute()
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Conversation {
