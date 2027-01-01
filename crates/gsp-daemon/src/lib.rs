@@ -359,7 +359,8 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
     cleanup::start();
     loop {
         updates.tick();
-        notifications.extend(sessions.observe(std::time::Instant::now()));
+        notifications
+            .extend(sessions.observe(std::time::Instant::now(), settings.shell.as_deref()));
         if !settings.notifications {
             notifications.clear();
         }

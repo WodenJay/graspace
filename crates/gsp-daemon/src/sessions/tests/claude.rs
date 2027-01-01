@@ -3,6 +3,35 @@ use super::*;
 const CLAUDE: gsp_core::AgentKind = gsp_core::AgentKind(1);
 
 #[test]
+fn claude_exit_counts_only_user_messages() {
+    for used in [false, true] {
+        let mut desk = Desk::new();
+        let row = desk
+            .sessions
+            .create(desk.workspace.id, Some(CLAUDE), None)
+            .unwrap();
+        let id = row.agent.as_ref().unwrap().conversation.as_ref().unwrap();
+        let dir = desk.home.path().join("adapter/projects/project");
+        fs::create_dir_all(&dir).unwrap();
+        let text = if used {
+            "hello"
+        } else {
+            "<command-name>/model</command-name>"
+        };
+        fs::write(
+            dir.join(format!("{id}.jsonl")),
+            json!({"sessionId": id,"type":"user","message":{"content":text}}).to_string(),
+        )
+        .unwrap();
+        desk.sessions.backend.stop_session(&row, true).unwrap();
+        desk.tick();
+        let after = desk.row(row.id);
+        assert_eq!(after.live, !used);
+        assert_eq!(after.session.agent.is_some(), used);
+    }
+}
+
+#[test]
 fn claude_starts_bound_and_resumes_only_an_existing_conversation() {
     let mut desk = Desk::new();
     let row = desk
@@ -121,6 +150,13 @@ fn claude_in_shell_follows_only_its_process_through_switches_and_exit() {
             .as_deref(),
         Some(b)
     );
+    let dir = desk.home.path().join("adapter/projects/project");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(format!("{a}.jsonl")),
+        json!({"type":"user","message":{"content":"hello"}}).to_string(),
+    )
+    .unwrap();
     list(&desk, AGENT, a, "Updated");
     desk.tick();
     assert_eq!(desk.row(session.id).session.terminal, *terminal);
@@ -133,8 +169,8 @@ fn claude_in_shell_follows_only_its_process_through_switches_and_exit() {
         t.command = None;
     });
     desk.tick();
+    assert!(!desk.row(session.id).live);
     let row = desk.row(session.id).session;
-    assert!(row.running_agent().is_none());
     assert_eq!(row.agent.unwrap().conversation.as_deref(), Some(a));
     assert_eq!(desk.sessions.backend.launched.get(), 1);
 }

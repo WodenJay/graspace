@@ -97,6 +97,10 @@ pub enum Attribution {
 }
 
 pub trait History: Send + Sync {
+    /// None if the conversation or its message history cannot be verified.
+    fn has_user_message(&self, _workspace: &Path, _id: Option<&str>) -> Option<bool> {
+        None
+    }
     /// Some agents can hold a writer lock before they produce any output.
     fn foreground(&self, _: &Session, _: bool, _: &dyn Fn(u32) -> bool) -> Attribution {
         Attribution::Unknown
@@ -174,6 +178,17 @@ impl Conversations {
 
     pub fn get(&self, kind: AgentKind) -> Option<&dyn History> {
         self.0.get(&kind).map(Box::as_ref)
+    }
+
+    pub fn unused(&self, row: &Session) -> bool {
+        let Some(agent) = &row.agent else {
+            return false;
+        };
+        !agent.unverified
+            && agent.duplicate.is_none()
+            && self.get(agent.kind).and_then(|history| {
+                history.has_user_message(&row.workspace, agent.conversation.as_deref())
+            }) == Some(false)
     }
 
     pub fn arguments(&self, session: &mut Session, new: bool) -> io::Result<Vec<String>> {

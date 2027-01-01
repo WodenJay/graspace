@@ -7,11 +7,26 @@ fn screens(instance: &str) -> Option<PathBuf> {
     gsp_herdr_client::Accepted::directory(instance).map(|dir| dir.join("screens"))
 }
 
-fn retire(records: &mut Store, output: &mut Output) -> io::Result<()> {
+fn retire(
+    records: &mut Store,
+    output: &mut Output,
+    conversations: &Conversations,
+) -> io::Result<()> {
     for row in records.rows() {
         output.keep(row);
     }
-    records.change(|r| r.forget_terminals())
+    let unused: Vec<_> = records
+        .rows()
+        .iter()
+        .filter(|row| !row.is_dormant() && conversations.unused(row))
+        .map(|r| r.id)
+        .collect();
+    records.change(|r| {
+        for id in unused {
+            r.drop_agent(id);
+        }
+        r.forget_terminals()
+    })
 }
 
 impl Sessions {
@@ -22,6 +37,7 @@ impl Sessions {
             retire(
                 &mut records,
                 &mut Output::new(home, previous.and_then(screens)),
+                &conversations,
             )
         })?;
         #[cfg(all(debug_assertions, feature = "ui-smoke"))]
@@ -45,7 +61,11 @@ impl<B: Terminals> Sessions<B> {
     pub fn stop(&mut self) -> io::Result<()> {
         self.records.change(|r| r.expire())?;
         self.backend.stop(self.records.rows())?;
-        retire(&mut self.records, &mut self.output)
+        retire(
+            &mut self.records,
+            &mut self.output,
+            &self.observers.conversations,
+        )
     }
 
     pub(super) fn keep_ended(&mut self) {
@@ -148,9 +168,16 @@ impl<B: Terminals> Sessions<B> {
             }
             self.output.keep(row);
         }
-        self.records.change(|r| match target {
-            ListTarget::Session(id) => r.archive(id),
-            ListTarget::Workspace(id) => r.archive_workspace(id),
+        self.records.change(|r| {
+            for row in &rows {
+                if !row.is_dormant() && self.observers.conversations.unused(row) {
+                    r.drop_agent(row.id);
+                }
+            }
+            match target {
+                ListTarget::Session(id) => r.archive(id),
+                ListTarget::Workspace(id) => r.archive_workspace(id),
+            }
         })?;
         Ok(true)
     }

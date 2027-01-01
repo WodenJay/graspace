@@ -18,6 +18,17 @@ pub use storage::{Conversations, HistoryRoots};
 
 use crate::Identity;
 impl crate::History for Conversations {
+    fn has_user_message(&self, workspace: &Path, id: Option<&str>) -> Option<bool> {
+        // pi creates a session only on the first prompt.
+        let Some(id) = id else { return Some(false) };
+        for line in self.open(workspace, id)?.lines() {
+            let entry: Value = serde_json::from_str(&line.ok()?).ok()?;
+            if entry["type"] == "message" && entry["message"]["role"] == "user" {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
     fn scan(&self, directories: &[PathBuf]) -> Box<dyn crate::Scan> {
         Box::new(self.roots(directories.to_vec()))
     }

@@ -38,6 +38,8 @@ pub struct Observers {
     // The feeds have moved past these, so both outlive a failed check.
     due: Vec<(String, Vec<Tagged>)>,
     notifications: Vec<Notification>,
+    pub exited: Vec<(String, bool)>,
+    pub waiting: HashMap<String, Instant>,
 }
 
 impl Observers {
@@ -48,6 +50,8 @@ impl Observers {
             check_at: None,
             due: Vec::new(),
             notifications: Vec::new(),
+            exited: Vec::new(),
+            waiting: HashMap::new(),
         }
     }
 
@@ -139,11 +143,18 @@ impl Observers {
         if self.due.is_empty() && !lost {
             return Ok(());
         }
-        let live = terminals.live()?;
+        let mut live = terminals.live()?;
         let due: Vec<_> = std::mem::take(&mut self.due)
             .into_iter()
             .map(|(terminal, reports)| {
                 let row = records.at(&terminal);
+                if let (Some(row), Some(state)) = (row, live.get_mut(&terminal))
+                    && !self.terminals[&terminal]
+                        .query
+                        .interactive(terminals, row, state)
+                {
+                    return (terminal, Vec::new());
+                }
                 let trust = |(kind, report)| {
                     self.trust(terminals, row?, &live, kind, report)
                         .map(|event| (kind, event))
@@ -165,6 +176,7 @@ impl Observers {
             records.observe(|records| {
                 for (terminal, events) in due {
                     let observer = self.terminals.get_mut(&terminal).unwrap();
+
                     let messages = &mut observer.messages;
                     self.notifications.extend(observer.tracker.check(
                         records,
@@ -181,8 +193,31 @@ impl Observers {
                             messages.as_mut().is_some_and(|(_, m)| m.sent(row))
                         },
                     ));
+                    if let Some(agent) = records.at(&terminal).and_then(|r| r.agent.as_ref()) {
+                        match live.get(&terminal) {
+                            None => self.exited.push((terminal, false)),
+                            Some(state)
+                                if state.at_root == Some(true)
+                                    && let gsp_core::Launch::InShell(pid) = agent.launch
+                                    && !terminals.alive(pid)
+                                    && !agent
+                                        .reporter
+                                        .is_some_and(|p| p != pid && terminals.alive(p)) =>
+                            {
+                                self.exited.push((terminal, true));
+                                observer.tracker = Tracker::default();
+                                observer.messages = None;
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             });
+        }
+        for (terminal, returned) in &self.exited {
+            if !returned {
+                self.terminals.remove(terminal);
+            }
         }
         if lost {
             self.terminals.retain(|terminal, observer| {
@@ -301,8 +336,12 @@ impl Observers {
                 let identity = self
                     .conversations
                     .get(kind)?
-                    .identify(&row.workspace, &resume)?;
-                Some(Event::Conversation { pid, identity })
+                    .identify(&row.workspace, &resume);
+                Some(match identity {
+                    Some(identity) => Event::Conversation { pid, identity },
+                    None if row.agent.as_ref().is_some_and(|a| a.kind == kind) => Event::Unverified,
+                    None => return None,
+                })
             }
         }
     }

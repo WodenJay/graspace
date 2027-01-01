@@ -15,6 +15,7 @@ pub enum Event {
         working: bool,
     },
     Ambiguous,
+    Unverified,
     Clear {
         pid: u32,
     },
@@ -28,7 +29,6 @@ pub enum Event {
 #[derive(Default)]
 pub struct Tracker {
     clear: Option<Instant>,
-    child_seen: bool,
     pub turn: Turn,
 }
 
@@ -85,7 +85,7 @@ impl Tracker {
         if agent.is_none_or(|a| a.launch != Launch::Direct) && state.at_root != Some(false) {
             return;
         }
-        if agent.is_some_and(|a| a.launch != Launch::Returned && a.kind != kind) {
+        if agent.is_some_and(|a| a.kind != kind) {
             return;
         }
         if let Event::Clear { pid } = event {
@@ -95,7 +95,10 @@ impl Tracker {
             }
             return;
         }
-        let Some(agent) = records.start_reporting(terminal, kind) else {
+        let Some(owner) = state.foreground_pid else {
+            return;
+        };
+        let Some(agent) = records.start_reporting(terminal, kind, owner) else {
             return;
         };
         match event {
@@ -116,7 +119,7 @@ impl Tracker {
                     live.contains_key(other)
                 });
                 if let Some(title) = title
-                    && let Some(agent) = records.start_reporting(terminal, kind)
+                    && let Some(agent) = records.start_reporting(terminal, kind, owner)
                     && agent.duplicate.is_none()
                 {
                     agent.title = Some(title);
@@ -140,11 +143,13 @@ impl Tracker {
                     reporter: Some(pid),
                     launch: agent.launch,
                     duplicate: None,
+                    unverified: false,
                 };
                 records.identify(terminal, incoming, identity.directory, |other| {
                     live.contains_key(other)
                 });
             }
+            Event::Unverified => agent.unverified = true,
             Event::Ambiguous => {
                 if agent.conversation.is_some() || agent.duplicate.is_some() {
                     records.new_conversation(
@@ -173,16 +178,8 @@ impl Tracker {
         };
         let reporter = agent.reporter;
         let kind = agent.kind;
-        if agent.launch == Launch::InShell {
-            match state.and_then(|t| t.at_root) {
-                Some(false) => self.child_seen = true,
-                Some(true) if self.child_seen => {
-                    self.child_seen = false;
-                    self.clear = None;
-                    records.agent_returned(terminal);
-                }
-                _ => (),
-            }
+        if agent.launch != Launch::Direct && state.is_some_and(|s| s.at_root == Some(true)) {
+            self.clear = None;
         }
         if self.due(now) {
             self.clear = None;
@@ -365,16 +362,7 @@ mod tests {
         f.now += Duration::from_secs(1);
         f.check("b", vec![]);
         assert_eq!(f.ids(), [1, 2]);
-        assert!(f.records.get(2).unwrap().running_agent().is_none());
-
-        // The shell can echo a title, but only a new agent gets a row.
-        let title = || vec![Event::Title(Some("Next".into()))];
-        f.check("b", title());
-        assert_eq!(f.ids(), [1, 2]);
-        f.set("b", Some(false), "idle", 0);
-        f.check("b", title());
-        assert_eq!(f.ids(), [1, 2, 3]);
-        assert_eq!(f.agent(3).title.as_deref(), Some("Next"));
+        assert_eq!(f.agent(2).conversation.as_deref(), Some("x"));
     }
 
     #[test]

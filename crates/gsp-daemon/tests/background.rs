@@ -148,6 +148,7 @@ fn main() -> io::Result<()> {
         ("fail-start", Box::new(|| upgrade::rollback("fail-start"))),
         ("fail-core", Box::new(|| upgrade::rollback("fail-core"))),
         ("failed_observation", Box::new(failed_observation)),
+        ("unused_agent", Box::new(unused_agent)),
         ("continued_output", Box::new(continued_output)),
         ("kept_output", Box::new(kept_output)),
         ("remove_workspace", Box::new(remove_workspace)),
@@ -550,6 +551,50 @@ fn failed_observation() -> io::Result<()> {
     assert!(client.sessions()?.is_empty());
     assert!(home.path().join("killed").exists());
     client.quit_all()
+}
+
+fn unused_agent() -> io::Result<()> {
+    use std::fs;
+    for fail in [false, true] {
+        let home = Home::new()?;
+        let root = home.path();
+        stub_pi(root)?;
+        let _daemon = start(root, &env::current_exe()?)?;
+        let client = connect(root)?;
+        let row =
+            client.create_agent(client.add_workspace(root)?.id, gsp_agents::DEFAULT.kind())?;
+        let (_, _, instance): (std::path::PathBuf, u32, String) =
+            postcard::from_bytes(&fs::read(root.join("owner"))?).unwrap();
+        let screens = root.join("herdr-core").join(instance).join("screens");
+        fs::create_dir_all(&screens)?;
+        if fail {
+            fs::write(root.join("reject-shell"), [])?;
+        }
+        fs::write(root.join("exit"), [])?;
+        wait_for(&client, |rows| {
+            !rows[0].live && rows[0].session.agent.is_none()
+        })?;
+        fs::write(
+            screens.join(format!("{}.snap", row.terminal)),
+            b"startup failed",
+        )?;
+        wait_for(&client, |rows| {
+            rows[0].session.agent.is_none()
+                && rows[0].live != fail
+                && (!fail || root.join("rejected").exists())
+        })?;
+        if fail {
+            assert_eq!(gsp_daemon::saved_output(root, row.id)?, b"startup failed");
+            fs::remove_file(root.join("reject-shell"))?;
+            client.reopen(row.id)?;
+        }
+        assert_eq!(
+            gsp_daemon::previous_shells(root, row.id).next().unwrap()?,
+            b"startup failed"
+        );
+        client.quit_all()?;
+    }
+    Ok(())
 }
 
 fn continued_output() -> io::Result<()> {
@@ -1073,7 +1118,12 @@ fn conversations() -> io::Result<()> {
             .map(|row| (row.session.id, row.title().into_owned()))
             .collect())
     };
-    let before = titles(&client)?;
+    let mut before = titles(&client)?;
+    for (id, title) in &mut before {
+        if *id == provisional.id || *id == shell.id {
+            *title = home.file_name().unwrap().to_string_lossy().into_owned();
+        }
+    }
     client.quit_all()?;
     assert!(home.join("agent-exit").exists());
     assert!(daemon.0.wait()?.success());
@@ -1118,11 +1168,9 @@ fn conversations() -> io::Result<()> {
         })
     })?;
     assert_eq!(client.sidebar()?.rows[0].session.id, provisional.id);
-    client.reopen(provisional.id)?;
-    assert_eq!(
-        std::fs::read(home.join("argv"))?,
-        serde_json::to_vec(&[program])?
-    );
+    let ended = client.sidebar()?.rows.remove(0);
+    assert!(!ended.live && ended.session.agent.is_none());
+    assert!(client.reopen(provisional.id)?.agent.is_none());
     client.quit_all()
 }
 
@@ -1286,6 +1334,10 @@ fn stub() -> io::Result<()> {
                     json!({"pid":if foreign {0}else{std::process::id()},"version":if old.exists() {"0.1.22"}else{"0.1.23"}})
                 }
                 "hello" => json!({"framed":true}),
+                "terminal.run" if old.with_file_name("reject-shell").exists() => {
+                    std::fs::write(old.with_file_name("rejected"), [])?;
+                    json!(null)
+                }
                 "terminal.run" => {
                     let params = &request["params"];
                     assert!(params.get("keep").is_none());

@@ -3,6 +3,33 @@ use super::*;
 const KIND: gsp_core::AgentKind = gsp_core::AgentKind(3);
 
 #[test]
+fn opencode_exit_counts_only_user_messages() {
+    for used in [false, true] {
+        let mut desk = Desk::new();
+        let row = desk
+            .sessions
+            .create(desk.workspace.id, Some(KIND), None)
+            .unwrap();
+        let id = row.agent.as_ref().unwrap().conversation.as_ref().unwrap();
+        let file = desk.home.path().join("adapter/opencode.db");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let db = rusqlite::Connection::open(file).unwrap();
+        db.execute_batch("CREATE TABLE session_v2(id TEXT); CREATE TABLE session_message(session_id TEXT,type TEXT);").unwrap();
+        db.execute("INSERT INTO session_v2 VALUES (?)", [id])
+            .unwrap();
+        if used {
+            db.execute("INSERT INTO session_message VALUES (?, 'user')", [id])
+                .unwrap();
+        }
+        desk.sessions.backend.stop_session(&row, true).unwrap();
+        desk.tick();
+        let after = desk.row(row.id);
+        assert_eq!(after.live, !used);
+        assert_eq!(after.session.agent.is_some(), used);
+    }
+}
+
+#[test]
 fn starts_bound_with_one_interrupt_and_image_paste() {
     let mut desk = Desk::new();
     let mut previous = String::new();
