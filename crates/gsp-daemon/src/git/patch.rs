@@ -22,7 +22,6 @@ impl Git {
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
-            "--no-relative",
             "--ignore-submodules=all",
             "-M",
             "-p",

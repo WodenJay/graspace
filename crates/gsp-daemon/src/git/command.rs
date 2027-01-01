@@ -33,6 +33,8 @@ impl Git {
                 "-c",
                 "core.fsmonitor=false",
                 "-c",
+                "diff.relative=false",
+                "-c",
                 "log.showSignature=false",
             ])
             .args(args)

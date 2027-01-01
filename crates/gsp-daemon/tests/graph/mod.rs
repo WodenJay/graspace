@@ -85,7 +85,11 @@ pub fn check() -> io::Result<()> {
     other.quit_all()?;
 
     std::fs::write(dir.join("first"), "first\n")?;
-    let id = client.add_workspace(&dir)?.id;
+    // A Workspace in a subdirectory must still see the whole merge and file overlaps.
+    run(&["config", "diff.relative", "true"]);
+    let subdir = dir.join("src");
+    std::fs::create_dir(&subdir)?;
+    let id = client.add_workspace(&subdir)?.id;
     let Graph::Ready(initial) = read(&client, id, 1)? else {
         panic!("expected a repository before the first commit")
     };
