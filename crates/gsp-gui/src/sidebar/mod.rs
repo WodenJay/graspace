@@ -130,11 +130,7 @@ impl Desktop {
             updates: None,
             update_poll: None,
             settings_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            installed: gsp_agents::ALL
-                .iter()
-                .filter(|a| a.launcher().is_ok())
-                .map(|a| a.kind())
-                .collect(),
+            installed: Self::installed_agents(),
             shells,
             client: client.clone(),
             socket: client.socket.clone(),
@@ -414,6 +410,14 @@ impl Desktop {
         "Session ended"
     }
 
+    fn installed_agents() -> Vec<gsp_core::AgentKind> {
+        gsp_agents::ALL
+            .iter()
+            .filter(|a| a.launcher().is_ok())
+            .map(|a| a.kind())
+            .collect()
+    }
+
     fn session_choices(&self) -> impl Iterator<Item = (Option<gsp_core::AgentKind>, &'static str)> {
         self.installed
             .iter()
@@ -438,6 +442,7 @@ impl Desktop {
     }
 
     fn start_in(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        self.installed = Self::installed_agents();
         let agent = match self.new_button() {
             Kind::Unset => {
                 let size = w.viewport_size();

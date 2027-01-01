@@ -227,6 +227,7 @@ impl Desktop {
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.installed = Self::installed_agents();
         let back = cx.focus_handle().tab_index(0).tab_stop(true);
         back.focus(window, cx);
         let page = Page {

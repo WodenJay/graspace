@@ -1,6 +1,6 @@
 Invoke-Window -Size small -Steps @(
     'wait PS >', 'click settings', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab',
-    'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'settle', 'capture narrow-focus', 'focused quit-all'
+    'key tab', 'key tab', 'key tab', 'key tab', 'settle', 'capture narrow-focus', 'focused quit-all'
 )
 Invoke-Window @(
     'wait PS >', 'key ctrl-shift-f6', 'key tab', 'key tab', 'key tab', 'focused add-workspace',
@@ -16,7 +16,9 @@ Invoke-Window @(
     'key shift-f10', 'settle', 'key p', 'settle', 'capture rowPinned', 'key tab', 'focused pin-1',
     'key shift-tab', 'key shift-f10', 'settle', 'key p', 'settle', 'capture rowUnpinned',
     'key tab', 'focused pin-1', 'key tab', 'focused more-1',
-    'key tab', 'key tab', 'key tab', 'key tab', 'key enter', 'settle', 'capture settings', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key space', 'capture preference',
+    'key tab', 'key tab', 'key tab', 'key tab', 'key enter', 'settle', 'capture settings',
+    'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'focused default-session',
+    'key enter', 'settle', 'key end', 'key enter', 'settle', 'capture preference', 'focused default-session',
     'key tab', 'focused shell', 'key enter', 'settle', 'key down', 'capture shell', 'key shift-tab', 'settle', 'focused shell',
     'key enter', 'settle', 'key end', 'key enter', 'settle', 'focused shell',
     'key tab', 'capture playgroundFolder', 'key tab', 'capture notifications', 'key tab', 'focused quit-all',

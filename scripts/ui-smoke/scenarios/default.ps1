@@ -12,9 +12,10 @@ Invoke-Window @(
     'wait PS >', 'click start-1', 'key escape', 'click start-1', 'settle', 'capture first-choice',
     'key home', 'key down', 'key enter', 'wait PS >', 'wait-agent Claude Code',
     'click kinds-1', 'key home', 'key enter', 'wait PS >', 'wait-agent pi',
-    'key ctrl-shift-n', 'wait PS >', 'wait-agent Claude Code', 'settle', 'capture saved'
+    'key ctrl-shift-n', 'wait PS >', 'wait-agent Claude Code', 'settle', 'capture saved',
+    ("type Remove-Item -LiteralPath '{0}/claude.exe'; 'removed'+42" -f $fixture.Replace("'", "''")), 'key enter', 'wait removed42',
+    'key ctrl-shift-n', 'wait PS >', 'terminal'
 )
-Remove-Item "$fixture/claude.exe"
 Invoke-Window @(
     'wait PS >', 'click workspace-1', 'settle', 'click overview-start', 'wait PS >', 'terminal'
 )

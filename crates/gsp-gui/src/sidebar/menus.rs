@@ -234,6 +234,9 @@ impl Desktop {
                 );
             }
             Target::Kinds(id) | Target::Default(id) => {
+                if matches!(target, Target::Kinds(_)) {
+                    self.installed = Self::installed_agents();
+                }
                 for (kind, label) in self.session_choices() {
                     let icon = kind.map_or_else(|| "terminal".into(), super::view::agent_symbol);
                     entries.push(
