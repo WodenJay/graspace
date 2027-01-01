@@ -9,11 +9,11 @@ One row in the **Sidebar**, which can be pinned and renamed. It belongs to exact
 _Avoid_: Chat, tab
 
 **Agent Session**:
-A **Session** that is one conversation inside an agent CLI. Starting a new conversation, such as with `/clear`, makes a new **Agent Session**.
+A **Session** with an agent CLI open in it, or with an agent conversation to resume. It holds at most one conversation: starting a new one, such as with `/clear`, makes a new **Agent Session**.
 _Avoid_: Conversation, thread
 
 **Terminal Session**:
-A **Session** that is a shell in which no agent conversation that Graspace recognizes has started yet.
+A **Session** that is a shell with no agent CLI open in it and no agent conversation to resume.
 _Avoid_: Shell session
 
 **Pane**:
