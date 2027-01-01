@@ -75,8 +75,8 @@ impl Desktop {
                     if past.list.viewport_bounds().size.width == px(0.) {
                         return false;
                     }
-                    if past.workspace == workspace && past.rows != rows {
-                        past.rows = rows;
+                    if past.workspace == workspace && past.rows != *rows {
+                        past.rows = std::mem::take(rows);
                         past.filter(cx, false);
                         cx.notify();
                     }

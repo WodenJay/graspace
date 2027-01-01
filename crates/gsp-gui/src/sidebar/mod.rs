@@ -67,15 +67,14 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    /// A failed read changes nothing: the next one may succeed.
-    /// Asks again soon while either side is not ready: the daemon still reads, or
-    /// `apply` returns false.
+    /// A failed read changes nothing: the next one may succeed. Until `apply`
+    /// returns true the page cannot take the rows yet, so it is offered them again.
     fn poll_history<T: Send + 'static>(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
         read: impl Fn(&Client) -> io::Result<Option<Vec<T>>> + Copy + Send + 'static,
-        apply: impl Fn(&mut Self, Vec<T>, &mut Window, &mut Context<Self>) -> bool + 'static,
+        apply: impl Fn(&mut Self, &mut Vec<T>, &mut Window, &mut Context<Self>) -> bool + 'static,
     ) -> Task<()> {
         let client = self.client.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -85,16 +84,22 @@ impl Desktop {
                     .background_executor()
                     .spawn(async move { read(&reader) })
                     .await;
-                let ready = match result {
-                    Ok(None) => false,
-                    Ok(Some(rows)) => {
-                        let applied = this.update_in(cx, |this, w, cx| apply(this, rows, w, cx));
-                        let Ok(applied) = applied else { break };
-                        applied
-                    }
-                    Err(_) => true,
-                };
-                let delay = Duration::from_millis(if ready { 2000 } else { 100 });
+                let soon = Duration::from_millis(100);
+                let mut delay = Duration::from_secs(2);
+                match result {
+                    // The daemon has yet to read it.
+                    Ok(None) => delay = soon,
+                    Ok(Some(mut rows)) => loop {
+                        let applied =
+                            this.update_in(cx, |this, w, cx| apply(this, &mut rows, w, cx));
+                        match applied {
+                            Ok(true) => break,
+                            Ok(false) => cx.background_executor().timer(soon).await,
+                            Err(_) => return,
+                        }
+                    },
+                    Err(_) => (),
+                }
                 cx.background_executor().timer(delay).await;
             }
         })

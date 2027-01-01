@@ -255,8 +255,13 @@ impl Decoder {
             let Ok(input) = inputs.recv() else {
                 return Ok(());
             };
-            // No program is left to receive anything.
-            self.handle(input)?;
+            match input {
+                // No program is left to receive these, so stay where the user reads.
+                Input::Key(_) | Input::Text(_) | Input::Paste(_) | Input::Image(_) => (),
+                input => {
+                    self.handle(input)?;
+                }
+            }
         }
     }
 
@@ -552,6 +557,22 @@ mod tests {
             sizes.last() == Some(&(50, 2))
         });
         assert_eq!(sizes, [(30, 2), (50, 2)]);
+    }
+
+    #[test]
+    fn typing_after_the_program_ended_keeps_the_selection() {
+        let mut screen = Screen::new(20, 2).unwrap();
+        screen.write(b"ended");
+        let latest = Latest::default();
+        let (events, queue) = mpsc::channel();
+        let (input, inputs) = mpsc::channel();
+        for sent in [Input::SelectAll, text("x"), Input::CopyOrInterrupt] {
+            input.send(sent).unwrap();
+        }
+        drop(input);
+        let decoder = Decoder::new(screen, Theme::OneDark, latest, events).unwrap();
+        decoder.show_saved(inputs).unwrap();
+        assert!(matches!(queue.recv(), Ok(Event::Copied(text)) if text.contains("ended")));
     }
 
     #[test]

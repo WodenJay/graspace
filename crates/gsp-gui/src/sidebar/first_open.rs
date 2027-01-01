@@ -71,7 +71,7 @@ impl Desktop {
                 let Some(picker) = &mut this.first_open else {
                     return true;
                 };
-                if !picker.loading && folders == picker.folders {
+                if !picker.loading && *folders == picker.folders {
                     return true;
                 }
                 if focus && picker.folders.is_empty() && !folders.is_empty() {
@@ -82,7 +82,7 @@ impl Desktop {
                     .get(picker.selected)
                     .map(|&i| picker.folders[i].directory.clone());
                 picker.loading = false;
-                picker.folders = folders;
+                picker.folders = std::mem::take(folders);
                 picker.filter(cx);
                 if let Some(index) = picker
                     .hits
