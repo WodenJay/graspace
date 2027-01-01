@@ -41,6 +41,7 @@ impl Client {
 }
 
 // Older clients replace the entire positional Settings record on save.
+const FORMAT: &[u8] = b"GSP-updates-1:";
 pub(super) const PREFERENCE: &str = "automatic-updates";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -63,11 +64,11 @@ struct Worker {
 }
 
 impl Checker {
-    pub fn new(home: &Path) -> Self {
-        let automatic = match fs::read(home.join(PREFERENCE)) {
-            Ok(bytes) => bytes == [1],
-            Err(error) => error.kind() == io::ErrorKind::NotFound,
-        };
+    pub fn new(home: &Path) -> io::Result<Self> {
+        let automatic = crate::storage::load(&home.join(PREFERENCE), |bytes| {
+            crate::storage::decode(bytes.strip_prefix(FORMAT).unwrap_or(bytes))
+        })?
+        .unwrap_or(true);
         let source = Source::for_home(home);
         let scheduled = match source {
             Source::GitHub => installed(),
@@ -76,7 +77,7 @@ impl Checker {
         };
         let dir = home.join("updates");
         let package = Package::restore(&dir);
-        Self {
+        Ok(Self {
             state: Updates {
                 automatic,
                 can_install: install::enabled(source),
@@ -94,11 +95,14 @@ impl Checker {
             next: scheduled.then(Instant::now),
             worker: None,
             installer: None,
-        }
+        })
     }
 
     pub fn set_automatic(&mut self, home: &Path, enabled: bool) -> io::Result<()> {
-        super::save(&home.join(PREFERENCE), vec![u8::from(enabled)])?;
+        super::save(
+            &home.join(PREFERENCE),
+            crate::storage::encode(FORMAT, &enabled)?,
+        )?;
         self.state.automatic = enabled;
         if !enabled && self.worker.as_ref().is_some_and(|job| job.automatic) {
             self.worker = None;

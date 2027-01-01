@@ -3,7 +3,7 @@ use gsp_core::AgentKind;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    fs,
+    io,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -80,30 +80,86 @@ struct Cache {
     usage: HashMap<(AgentKind, String), UsageRecord>,
 }
 
+const FORMAT: &[u8] = b"GSP-usage-1:";
+
+// Both untagged indexes used v0.3.0's positional layout. Rebuild the file
+// index (prompt filtering changed), but keep spending even for deleted files.
+fn legacy(bytes: &[u8]) -> io::Result<Cache> {
+    type Response = (
+        String,
+        i64,
+        bool,
+        Option<String>,
+        Option<String>,
+        u64,
+        Option<f64>,
+    );
+    type Record = (u8, String, PathBuf, i64, i64, bool, String, Vec<Response>);
+    type Files = HashMap<(u8, PathBuf), (SystemTime, u64, bool, Option<Record>)>;
+    type Spending = HashMap<(u8, String), (PathBuf, i64, bool, Vec<Response>)>;
+    let (_, spending): (Files, Spending) = crate::storage::decode(bytes)?;
+    let usage = spending
+        .into_iter()
+        .map(|((kind, id), (directory, started, subagent, events))| {
+            let events = events
+                .into_iter()
+                .map(
+                    |(id, timestamp, turn, model, provider, tokens, cost)| Event {
+                        id,
+                        timestamp,
+                        turn,
+                        model,
+                        provider,
+                        tokens,
+                        cost,
+                    },
+                )
+                .collect();
+            (
+                (AgentKind(kind), id),
+                UsageRecord {
+                    directory,
+                    started,
+                    subagent,
+                    events,
+                },
+            )
+        })
+        .collect();
+    Ok(Cache {
+        files: HashMap::new(),
+        usage,
+    })
+}
+
 /// Scans and answers on the caller's thread.
 pub(super) struct Index {
     cache: PathBuf,
+    dirty: bool,
     data: Cache,
     snapshots: HashMap<AgentKind, Vec<Conversation>>,
 }
 
 impl Index {
-    pub fn load(home: &Path) -> Self {
+    pub fn load(home: &Path) -> io::Result<Self> {
         let cache = home.join("history-v7");
-        let read =
-            |file: &Path| -> Option<Cache> { postcard::from_bytes(&fs::read(file).ok()?).ok() };
-        let data = read(&cache).unwrap_or_else(|| {
-            // v0.3.0 listed conversations without a prompt, so read all files again.
-            // Only the old index still knows the spending of deleted ones.
-            let mut old = read(&home.join("history-v6")).unwrap_or_default();
-            old.files.clear();
-            old
-        });
-        Self {
+        let current = crate::storage::load(&cache, |bytes| match bytes.strip_prefix(FORMAT) {
+            Some(payload) => Ok((crate::storage::decode(payload)?, false)),
+            None => Ok((legacy(bytes)?, true)),
+        })?;
+        let (data, dirty) = match current {
+            Some(index) => index,
+            None => match crate::storage::load(&home.join("history-v6"), legacy)? {
+                Some(old) => (old, true),
+                None => (Cache::default(), false),
+            },
+        };
+        Ok(Self {
             cache,
             data,
+            dirty,
             snapshots: HashMap::new(),
-        }
+        })
     }
 
     pub fn spending(&self) -> impl Iterator<Item = (&(AgentKind, String), &UsageRecord)> {
@@ -173,8 +229,11 @@ impl Index {
             });
         }
         changed |= !old.is_empty();
-        if changed && let Ok(bytes) = postcard::to_stdvec(&self.data) {
-            let _ = crate::save(&self.cache, bytes);
+        self.dirty |= changed;
+        if self.dirty
+            && let Ok(bytes) = crate::storage::encode(FORMAT, &self.data)
+        {
+            self.dirty = crate::save(&self.cache, bytes).is_err();
         }
         changed
     }

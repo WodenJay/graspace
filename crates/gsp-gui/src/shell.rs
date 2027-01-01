@@ -5,6 +5,8 @@ use gsp_daemon::Client;
 use std::{
     env,
     path::PathBuf,
+    process::Stdio,
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -17,7 +19,7 @@ pub(crate) fn home() -> Result<PathBuf> {
     ))
 }
 
-pub fn open() -> Result<(Client, Sidebar, PathBuf)> {
+pub fn open(reopening: bool) -> Result<(Client, Sidebar, PathBuf)> {
     let home = home()?;
     let connect = || {
         let client = Client::connect(&home).ok()?;
@@ -26,24 +28,45 @@ pub fn open() -> Result<(Client, Sidebar, PathBuf)> {
     };
     let (client, sessions) = if let Some(pair) = connect() {
         pair
+    } else if reopening {
+        bail!("The replacement service did not respond.");
     } else {
         let mut child = gsp_daemon::background_command(
             &env::current_exe()?.with_file_name(format!("gsp-daemon{}", env::consts::EXE_SUFFIX)),
         );
-        // The daemon's stdio is detached even when we started in a terminal.
         #[cfg(unix)]
         child.env("GSP_LOGIN_READY", "1");
-        let mut child = child.spawn()?;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let child = child
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("Could not start the background service. Try reinstalling Graspace.")?;
+        // Drain errors while polling: a long path can fill a pipe before exit.
+        let (send, exit) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = send.send(child.wait_with_output());
+        });
+        let mut deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(pair) = connect() {
-                thread::spawn(move || {
-                    let _ = child.wait();
-                });
                 break pair;
             }
-            if child.try_wait()?.is_some_and(|code| !code.success()) || Instant::now() >= deadline {
-                bail!("Could not start Graspace daemon");
+            if let Ok(result) = exit.try_recv() {
+                let output = result?;
+                if !output.status.success() {
+                    let message = String::from_utf8_lossy(&output.stderr);
+                    if let Some(detail) = message
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Error: "))
+                    {
+                        bail!("{detail}");
+                    }
+                    bail!("The background service stopped unexpectedly.");
+                }
+            }
+            if gsp_daemon::upgrade::validating(&home) {
+                deadline = Instant::now() + Duration::from_secs(10);
+            } else if Instant::now() >= deadline {
+                bail!("The background service did not respond. Try opening Graspace again.");
             }
             thread::sleep(Duration::from_millis(25));
         }

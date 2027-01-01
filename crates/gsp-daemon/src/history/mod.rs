@@ -8,6 +8,7 @@ mod usage;
 use gsp_core::HistoryFolder;
 use index::Index;
 use std::{
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -24,30 +25,28 @@ pub(super) struct History {
 }
 
 impl History {
-    pub fn start(home: &Path, conversations: gsp_agents::Conversations) -> Self {
+    pub fn start(home: &Path, conversations: gsp_agents::Conversations) -> io::Result<Self> {
+        let mut index = Index::load(home)?;
         let (refresh, requests) = mpsc::sync_channel(1);
         let snapshot = Arc::new(Mutex::new(None));
         let published = snapshot.clone();
-        let home = home.to_owned();
         let usage = Arc::new(usage::Snapshot::default());
         let worker = usage.clone();
         thread::spawn(move || {
-            let mut index = None;
             while let Ok(directories) = requests.recv() {
                 let roots = conversations.roots(directories);
-                let index = index.get_or_insert_with(|| Index::load(&home));
                 let changed = index.refresh(&roots, |n| worker.progress(n));
                 let summary = index.summary(&roots);
                 *published.lock().unwrap() = Some(summary);
-                worker.update(index, changed);
+                worker.update(&index, changed);
                 thread::sleep(Duration::from_secs(2));
             }
         });
-        Self {
+        Ok(Self {
             refresh,
             snapshot,
             usage,
-        }
+        })
     }
 
     pub fn usage(

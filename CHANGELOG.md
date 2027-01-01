@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Updates from v0.3.0 or later keep your workspaces, sessions, saved terminal output, settings and usage, even if you skip versions. Running terminals stay attached to their sessions.
+
+If an update can't read your data, Graspace restores the previous version and leaves your files untouched.
+
 ## v0.3.0
 
 Updating clears workspaces, sessions and saved terminal output. Agent conversations stay on disk.

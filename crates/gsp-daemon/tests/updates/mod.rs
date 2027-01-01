@@ -318,29 +318,33 @@ fn result(client: &Client) -> io::Result<UpdateStatus> {
 
 fn preferences() -> io::Result<()> {
     let binary = env::current_exe()?;
-    // Positional postcard files ended after Theme, New button, or Notifications.
-    for suffix in [&[][..], &[1], &[1, 0]] {
+    for (name, bytes) in [
+        ("settings", &[0, 0, 18, 1, 1][..]),
+        ("automatic-updates", &[2]),
+    ] {
         let home = Home::new()?;
-        let mut bytes = postcard::to_stdvec(&(Some(&binary), "Consolas", 18u8, 1u8, 1u8)).unwrap();
-        bytes.extend_from_slice(suffix);
-        fs::write(home.path().join("settings"), bytes)?;
-        let mut daemon = start(home.path(), &binary)?;
-        let client = connect(home.path())?;
-        let mut settings = Settings::default();
-        assert_eq!(client.settings()?, settings);
-        assert!(client.updates()?.automatic);
-        client.set_automatic_updates(false)?;
-        settings.font_size = 19;
-        settings.dark_theme = Theme::Dracula;
-        settings.light_theme = Theme::GithubLight;
-        client.set_settings(&settings)?;
-        client.quit_all()?;
-        assert!(daemon.0.wait()?.success());
-        let _daemon = start(home.path(), &binary)?;
-        let client = connect(home.path())?;
-        assert!(!client.updates()?.automatic);
-        assert_eq!(client.settings()?, settings);
-        client.quit_all()?;
+        let path = home.path().join(name);
+        fs::write(&path, bytes)?;
+        super::assert_rejected(home.path(), name)?;
+        assert_eq!(fs::read(path)?, bytes);
     }
+    let home = Home::new()?;
+    let mut daemon = start(home.path(), &binary)?;
+    let client = connect(home.path())?;
+    let mut settings = Settings::default();
+    assert_eq!(client.settings()?, settings);
+    assert!(client.updates()?.automatic);
+    client.set_automatic_updates(false)?;
+    settings.font_size = 19;
+    settings.dark_theme = Theme::Dracula;
+    settings.light_theme = Theme::GithubLight;
+    client.set_settings(&settings)?;
+    client.quit_all()?;
+    assert!(daemon.0.wait()?.success());
+    let _daemon = start(home.path(), &binary)?;
+    let client = connect(home.path())?;
+    assert!(!client.updates()?.automatic);
+    assert_eq!(client.settings()?, settings);
+    client.quit_all()?;
     Ok(())
 }

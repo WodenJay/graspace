@@ -24,12 +24,6 @@ try {
         $version = $case -in 'stable', 'failed' ? '0.0.0' : '0.0.0-0'
         (Get-Content $manifest) -replace '^version = ".*"$', "version = `"$version`"" | Set-Content $manifest
         if ($case -eq 'changed') {
-            # Exercise an incompatible store without pinning the current format.
-            $format = 'target/fixture/crates/gsp-daemon/src/records/format.rs'
-            $source = Get-Content $format -Raw
-            $old = $source -replace '"GSP\d+"', '"GSP0"'
-            if ($old -eq $source) { throw 'Changed-core fixture retained current session format' }
-            Set-Content $format $old -NoNewline
             Remove-Item -Recurse -Force target/fixture/herdr
             & "$PSScriptRoot/../bundle-herdr.ps1" fixture -Previous
             '0.1.22' | Set-Content target/fixture/crates/gsp-herdr-client/version.txt

@@ -15,6 +15,7 @@ use gsp_herdr_client::Connection;
 mod common;
 mod endings;
 mod history;
+mod preservation;
 mod updates;
 mod upgrade;
 
@@ -129,6 +130,8 @@ fn main() -> io::Result<()> {
     let mut scenarios: Vec<(&str, Scenario)> = vec![
         ("conversations", Box::new(conversations)),
         ("history", Box::new(history::check)),
+        ("preservation", Box::new(preservation::check)),
+        ("current", Box::new(preservation::current)),
         ("remove_agent", Box::new(remove_agent)),
     ];
     if let Some(file) = env::var_os("GSP_TEST_HERDR") {
@@ -144,6 +147,7 @@ fn main() -> io::Result<()> {
         ("updates", Box::new(updates::run)),
         ("workspaces", Box::new(workspaces)),
         ("old_store", Box::new(old_store)),
+        ("damaged_data", Box::new(damaged_data)),
         ("inactive", Box::new(upgrade::inactive)),
         ("fail-start", Box::new(|| upgrade::rollback("fail-start"))),
         ("fail-core", Box::new(|| upgrade::rollback("fail-core"))),
@@ -475,33 +479,68 @@ fn playground_resume() -> io::Result<()> {
     client.quit_all()
 }
 
+fn damaged_data() -> io::Result<()> {
+    for name in [
+        "history-v6",
+        "history-v7",
+        "output/GSP11-1.gz",
+        "output/GSP11-1.shells/0",
+    ] {
+        let home = Home::new()?;
+        let path = home.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let bytes = b"broken";
+        std::fs::write(&path, bytes)?;
+        assert_rejected(home.path(), name)?;
+        assert_eq!(std::fs::read(&path)?, bytes);
+        assert!(
+            !upgrade_command(home.path(), &env::current_exe()?)?
+                .status()?
+                .success(),
+            "{name}"
+        );
+        assert!(gsp_daemon::upgrade::failure(home.path())?.is_some());
+        assert_eq!(std::fs::read(path)?, bytes);
+    }
+    Ok(())
+}
+
 fn old_store() -> io::Result<()> {
     let home = Home::new()?;
-    // One ended session from the last release.
-    std::fs::write(
-        home.path().join("sessions"),
-        b"GSP5\x01\x01\x02/w\x00\x00\x00\x00\x00\x00\x00\x00\x00",
-    )?;
-    // The first new session reuses id 1 but must not inherit private scrollback.
-    let output = home.path().join("output");
-    std::fs::create_dir_all(output.join("1.shells"))?;
-    let mut copy = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-    std::io::Write::write_all(&mut copy, b"private output")?;
-    let copy = copy.finish()?;
-    std::fs::write(output.join("1.gz"), &copy)?;
-    std::fs::write(output.join("1.shells/0"), copy)?;
-    let _daemon = start(home.path(), &env::current_exe()?)?;
-    let client = connect(home.path())?;
-    assert!(client.sessions()?.is_empty());
-    assert_eq!(client.sidebar()?.workspaces.len(), 1);
-    let new = client.create(client.add_workspace(home.path())?.id)?;
-    assert!(gsp_daemon::saved_output(home.path(), new.id).is_err());
-    assert!(
-        gsp_daemon::previous_shells(home.path(), new.id)
-            .next()
-            .is_none()
+    let path = home.path().join("sessions");
+    let bytes = b"GSP5\x01\x01\x02/w\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+    std::fs::write(&path, bytes)?;
+    assert_rejected(home.path(), "sessions")?;
+    assert_eq!(std::fs::read(path)?, bytes);
+    Ok(())
+}
+
+fn assert_rejected(home: &Path, name: &str) -> io::Result<()> {
+    use std::process::Stdio;
+    let mut daemon = Daemon(
+        daemon_command(home, &env::current_exe()?)?
+            .stderr(Stdio::piped())
+            .spawn()?,
     );
-    client.quit_all()
+    for _ in 0..300 {
+        if let Some(status) = daemon.0.try_wait()? {
+            let message = io::read_to_string(daemon.0.stderr.take().unwrap())?;
+            assert!(
+                !status.success()
+                    && message
+                        .replace('\\', "/")
+                        .contains(&format!("{name}. The file was not changed.")),
+                "{name}: {message}"
+            );
+            return Ok(());
+        }
+        assert!(
+            !Client::connect(home).is_ok_and(|c| c.sessions().is_ok()),
+            "accepted damaged {name}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Err(io::Error::other(format!("daemon hung reading {name}")))
 }
 
 fn emit(home: &Path, terminal: &str, bytes: &str) -> io::Result<()> {
@@ -1499,7 +1538,17 @@ fn stub() -> io::Result<()> {
                         && std::fs::remove_file(old.with_file_name("fail-start")).is_ok() =>
                 {
                     // Model an incompatible migration before the new daemon is ready.
-                    for name in ["sessions", "settings", "automatic-updates"] {
+                    let output = old.with_file_name("output");
+                    std::fs::remove_file(output.join("GSP11-1.gz"))?;
+                    std::fs::remove_dir_all(output.join("GSP11-1.shells"))?;
+                    std::fs::write(output.join("GSP11-2.gz"), b"future format")?;
+                    for name in [
+                        "sessions",
+                        "settings",
+                        "automatic-updates",
+                        "history-v6",
+                        "history-v7",
+                    ] {
                         std::fs::write(old.with_file_name(name), b"future format")?;
                     }
                     json!(null)

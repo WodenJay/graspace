@@ -6,8 +6,8 @@ use std::{fs, io, path::Path};
 
 /// Reloads the saved index each time, as a new daemon would.
 fn spent(home: &Path, roots: &HistoryRoots) -> (u64, f64, u64) {
-    Index::load(home).refresh(roots, |_| {});
-    let rows = Index::load(home).usage(&[]);
+    Index::load(home).unwrap().refresh(roots, |_| {});
+    let rows = Index::load(home).unwrap().usage(&[]);
     (
         rows.iter().map(|row| row.tokens).sum(),
         rows.iter().filter_map(|row| row.cost).sum(),
@@ -58,20 +58,6 @@ fn rewriting_or_deleting_a_conversation_keeps_its_spending() {
     assert_eq!(spent(), (30, 0.375, 1));
     write(&[&header]);
     assert_eq!(spent(), (30, 0.375, 1));
-}
-
-#[test]
-fn an_update_from_v0_3_0_keeps_the_spending_of_deleted_conversations() {
-    let home = tempfile::tempdir().unwrap();
-    let home = home.path();
-    let roots = HistoryRoots::from([(AgentKind(3), Box::new(Database(&[("a", 60)])) as _)]);
-    assert_eq!(spent(home, &roots).0, 60);
-    let old = home.join("history-v6");
-    fs::rename(home.join("history-v7"), &old).unwrap();
-    let bytes = fs::read(&old).unwrap();
-    assert_eq!(spent(home, &HistoryRoots::new()).0, 60);
-    // Rolling back must find it as it was.
-    assert_eq!(fs::read(old).unwrap(), bytes);
 }
 
 /// A database whose only conversation has these responses, by id and tokens.

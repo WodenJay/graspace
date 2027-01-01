@@ -15,6 +15,7 @@ mod shell;
 mod sidebar;
 #[cfg(all(debug_assertions, feature = "ui-smoke"))]
 mod smoke;
+mod startup;
 mod tokens;
 use gpui_kit::*;
 use std::cell::RefCell;
@@ -67,13 +68,24 @@ pub fn run() -> anyhow::Result<()> {
     };
     #[cfg(target_os = "macos")]
     let hidden = hidden || std::env::var_os("GSP_TEST_BUNDLE").is_some();
-    let (client, rows, home) = shell::open()?;
-    let mut settings = client.settings()?;
-    let shells = client.shells()?;
+    let reopening = std::env::var_os("GSP_UPGRADE_REOPEN").is_some();
+    let startup = shell::open(reopening).and_then(|(client, rows, home)| {
+        Ok((client.settings()?, client.shells()?, client, rows, home))
+    });
+    // The installer owns rollback and reports the failure in the previous version.
+    if reopening && let Err(error) = startup {
+        return Err(error);
+    }
     let failure = Rc::new(RefCell::new(None));
     let result = failure.clone();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         // Tab dismisses a menu but stays in the search overlay's only field.
         for key in ["tab", "shift-tab"] {
             cx.bind_keys([
@@ -91,6 +103,33 @@ pub fn run() -> anyhow::Result<()> {
             cx.quit();
             return;
         }
+        let finish = move |outcome: anyhow::Result<()>, cx: &mut AsyncApp| {
+            if let Err(e) = outcome {
+                *failure.borrow_mut() = Some(e);
+                cx.update(|cx| cx.quit());
+            }
+        };
+        let (mut settings, shells, client, rows, home) = match startup {
+            Ok(connected) => connected,
+            Err(error) => {
+                let open = startup::show(error, hidden, cx);
+                cx.spawn(async move |cx| {
+                    let outcome = async {
+                        let (_handle, _error) = open.await?;
+                        #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+                        if let Some(steps) = steps {
+                            let message = cx.update(|cx| _error.read(cx).message.clone());
+                            smoke::startup_error(steps, _handle, &message, cx)?;
+                        }
+                        anyhow::Ok(())
+                    }
+                    .await;
+                    finish(outcome, cx);
+                })
+                .detach();
+                return;
+            }
+        };
         let sidebar_path = home.join("sidebar-width");
         let options = WindowOptions {
             window_min_size: Some(size(px(600.), px(400.))),
@@ -125,12 +164,6 @@ pub fn run() -> anyhow::Result<()> {
                 sidebar::Desktop::new(client, rows, settings, shells, sidebar_path, window, cx)
             })
         });
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
         cx.spawn(async move |cx| {
             let outcome = async {
                 let (_handle, _pane) = open.await?;
@@ -152,10 +185,7 @@ pub fn run() -> anyhow::Result<()> {
                 anyhow::Ok(())
             }
             .await;
-            if let Err(e) = outcome {
-                *failure.borrow_mut() = Some(e);
-                cx.update(|cx| cx.quit());
-            }
+            finish(outcome, cx);
         })
         .detach();
     });
