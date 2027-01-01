@@ -29,14 +29,7 @@ impl Git {
         let path = format!(":(top,literal){}", file.path);
         let root = match key {
             Selection::Tree(root) => {
-                let list = self.run(dir, &["worktree", "list", "--porcelain", "-z"])?;
-                if !list
-                    .split('\0')
-                    .filter_map(|s| s.strip_prefix("worktree "))
-                    .any(|p| Path::new(p) == root)
-                {
-                    return Err(io::ErrorKind::InvalidInput.into());
-                }
+                self.check_tree(dir, root)?;
                 match file.group.as_str() {
                     "Untracked" => {
                         let names = self.run(

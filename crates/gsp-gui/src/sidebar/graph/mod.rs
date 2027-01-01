@@ -287,6 +287,10 @@ impl Desktop {
             .is_some_and(|page| !matches!(page.data, Graph::Outside))
     }
 
+    fn narrow_graph(&self, window: &Window) -> bool {
+        f32::from(window.viewport_size().width) - self.width(window) < 820.
+    }
+
     pub(super) fn page_width(&self, id: u64) -> f32 {
         if self.has_tabs(id) { WIDTH } else { 780. }
     }
@@ -305,7 +309,7 @@ impl Desktop {
         let page = &self.graphs.pages[&id];
         let c = self.colors();
         let compact = f32::from(window.viewport_size().width) - self.width(window) < 510.;
-        let narrow = f32::from(window.viewport_size().width) - self.width(window) < 820.;
+        let narrow = self.narrow_graph(window);
         let margin = if compact { space::LG } else { space::XL };
         outer = outer.relative().pr(px(space::LG));
         if let Some(diff) = &page.diff

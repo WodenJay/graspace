@@ -65,17 +65,26 @@ type DetailKey = (PathBuf, Selection, Arc<Graph>);
 #[derive(Default)]
 pub struct Cache {
     graph: Worker<(PathBuf, usize), Arc<Graph>>,
+    displayed: Option<(PathBuf, Arc<Graph>)>,
     files: Worker<DetailKey, io::Result<Details>>,
     patch: Worker<(DetailKey, FileChange), io::Result<Diff>>,
 }
 
 impl Cache {
     pub fn get(&mut self, directory: PathBuf, limit: usize) -> Option<Graph> {
-        self.graph
-            .poll((directory, limit), |git, (directory, limit)| {
+        let graph = self
+            .graph
+            .poll((directory.clone(), limit), |git, (directory, limit)| {
                 Arc::new(git.graph(directory, *limit))
-            })
-            .map(|g| g.as_ref().clone())
+            })?;
+        // The window retains its rows on a transient failure. They must still
+        // identify a valid selection when the user moves to another row.
+        match graph.as_ref() {
+            Graph::Ready(_) => self.displayed = Some((directory, graph.clone())),
+            Graph::Outside => self.displayed = None,
+            Graph::Failed(_) => {}
+        }
+        Some(graph.as_ref().clone())
     }
 
     pub fn diff(
@@ -116,17 +125,17 @@ impl Cache {
     }
 
     pub fn details(&mut self, directory: PathBuf, key: Selection) -> io::Result<Option<Details>> {
-        let Some(entry) = self.graph.current.as_ref().filter(|e| e.key.0 == directory) else {
+        let Some((_, graph)) = self.displayed.as_ref().filter(|(dir, _)| *dir == directory) else {
             return Ok(None);
         };
-        let Graph::Ready(repo) = entry.value.as_ref() else {
+        let Graph::Ready(repo) = graph.as_ref() else {
             return Ok(None);
         };
         let valid = match &key {
             Selection::Tree(path) => repo
                 .trees
                 .iter()
-                .any(|t| t.path == *path && t.changes.is_some()),
+                .any(|t| t.path == *path && (t.changes.is_some() || t.head.is_empty())),
             Selection::Commit(id) => repo.commits.iter().any(|c| c.id == *id),
         };
         if !valid {
@@ -135,7 +144,7 @@ impl Cache {
         // Key by snapshot, not its timestamp: a slow result survives identical refreshes.
         self.files
             .poll(
-                (directory, key, entry.value.clone()),
+                (directory, key, graph.clone()),
                 |git, (path, key, graph)| {
                     let Graph::Ready(repo) = graph.as_ref() else {
                         unreachable!()

@@ -71,25 +71,28 @@ impl Git {
                     "--",
                 ],
             )?;
-            let mut records = diff.split_terminator('\0');
-            while let Some(record) = records.next() {
-                let mut parts = record.splitn(3, '\t');
-                counts.added += parts
-                    .next()
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .unwrap_or_default();
-                counts.removed += parts
-                    .next()
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .unwrap_or_default();
-                if parts.next() == Some("") {
-                    records.next();
-                    records.next();
+            let mut records = diff.split_terminator('\0').peekable();
+            while records.peek().is_some() {
+                if let Some((added, removed)) = numstat(&mut records) {
+                    counts.added += added;
+                    counts.removed += removed;
                 }
             }
         }
         Ok(Some(counts))
     }
+}
+
+pub(super) fn numstat<'a>(records: &mut impl Iterator<Item = &'a str>) -> Option<(usize, usize)> {
+    let mut columns = records.next()?.splitn(3, '\t');
+    let added = columns.next()?;
+    let removed = columns.next()?;
+    // With -z a rename has an empty name followed by two separate paths.
+    if columns.next() == Some("") {
+        records.next();
+        records.next();
+    }
+    Some((added.parse().ok()?, removed.parse().ok()?))
 }
 
 fn regular_file(root: &Path, name: &str) -> io::Result<fs::Metadata> {

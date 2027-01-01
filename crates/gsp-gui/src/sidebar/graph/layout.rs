@@ -78,7 +78,7 @@ pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Ro
     for tree in trees {
         let is_base = base.is_some_and(|b| b.name == tree.name);
         let color = if is_base { 0 } else { colors[&tree.path] };
-        let Some(changes) = &tree.changes else {
+        if tree.changes.is_none() && !tree.head.is_empty() {
             labels
                 .entry(&tree.head)
                 .or_default()
@@ -101,13 +101,18 @@ pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Ro
             key: Key::Tree(tree.path.clone()),
             label: Some((tree.name.clone(), Some(color))),
             tags: vec![],
-            changes: Some(changes.clone()),
-            subject: format!(
-                "{} uncommitted file{}",
-                changes.files,
-                if changes.files == 1 { "" } else { "s" }
+            changes: tree.changes.clone(),
+            subject: tree.changes.as_ref().map_or_else(
+                || "No commits".into(),
+                |changes| {
+                    format!(
+                        "{} uncommitted file{}",
+                        changes.files,
+                        if changes.files == 1 { "" } else { "s" }
+                    )
+                },
             ),
-            date: changes.changed_ms / 1000,
+            date: tree.changes.as_ref().map_or(0, |c| c.changed_ms / 1000),
             base: false,
             node,
             through,

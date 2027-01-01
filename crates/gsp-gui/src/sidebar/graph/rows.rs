@@ -78,9 +78,11 @@ impl Desktop {
             .max_w(px(WIDTH))
             .pt(px(space::ICON_GAP));
         if let Graph::Failed(message) = &page.data {
-            return body
-                .child("Can't read this repository")
-                .child(div().text_color(rgb(c.secondary)).child(message.clone()));
+            return body.child("Can't read this repository").child(
+                div()
+                    .text_color(rgb(c.secondary))
+                    .child(message.lines().next().unwrap_or_default().to_owned()),
+            );
         }
         let width = paint::width(page.lanes);
         body = body.child(
@@ -127,7 +129,7 @@ impl Desktop {
                     .when(selected, |el| el.bg(rgb(c.selected)))
                     .when(selected, |el| el.track_focus(&page.focus))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        let narrow = f32::from(w.viewport_size().width) - this.width(w) < 820.;
+                        let narrow = this.narrow_graph(w);
                         if let Some(page) = this.graphs.pages.get_mut(&id) {
                             page.select(index);
                             page.drill_down = narrow;
@@ -228,7 +230,7 @@ impl Desktop {
                             .ml(px(space::SM))
                             .text_color(rgb(c.secondary))
                             .text_size(px(type_size::DETAIL))
-                            .child(age(row.date)),
+                            .when(row.date != 0, |el| el.child(age(row.date))),
                     )
                     .a11y_disabled(false)
                     .into_any_element()

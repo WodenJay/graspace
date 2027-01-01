@@ -1,14 +1,18 @@
 use super::*;
 use gsp_core::{Details, Graph, Selection};
 
-fn details(client: &Client, id: u64, key: Selection) -> io::Result<Details> {
+fn wait<T>(mut request: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
     for _ in 0..300 {
-        if let Some(data) = client.details(id, key.clone())? {
+        if let Some(data) = request()? {
             return Ok(data);
         }
         std::thread::sleep(Duration::from_millis(40));
     }
-    Err(io::Error::other("details not ready"))
+    Err(io::ErrorKind::TimedOut.into())
+}
+
+fn details(client: &Client, id: u64, key: Selection) -> io::Result<Details> {
+    wait(|| client.details(id, key.clone()))
 }
 
 fn diff(
@@ -18,23 +22,11 @@ fn diff(
     group: &str,
     path: &str,
 ) -> io::Result<gsp_core::Diff> {
-    for _ in 0..300 {
-        if let Some(data) = client.diff(id, key.clone(), group.into(), path.into())? {
-            return Ok(data);
-        }
-        std::thread::sleep(Duration::from_millis(40));
-    }
-    Err(io::Error::other("diff not ready"))
+    wait(|| client.diff(id, key.clone(), group.into(), path.into()))
 }
 
 fn read(client: &Client, id: u64, limit: usize) -> io::Result<Graph> {
-    for _ in 0..300 {
-        if let Some(graph) = client.graph(id, limit)? {
-            return Ok(graph);
-        }
-        std::thread::sleep(Duration::from_millis(40));
-    }
-    Err(io::Error::other("graph not ready"))
+    wait(|| client.graph(id, limit))
 }
 
 fn git(path: &Path, args: &[&str]) -> String {
@@ -84,6 +76,15 @@ pub fn check() -> io::Result<()> {
     assert_eq!(read(&other, workspace.id, 100)?, Graph::Outside);
     other.quit_all()?;
 
+    let unborn = client.add_workspace(&dir)?.id;
+    let Graph::Ready(empty) = read(&client, unborn, 1)? else {
+        panic!("expected an empty repository")
+    };
+    assert_eq!(empty.trees[0].name, "main");
+    assert_eq!(
+        details(&client, unborn, Selection::Tree(dir.clone()))?.standing,
+        "No commits"
+    );
     std::fs::write(dir.join("first"), "first\n")?;
     // A Workspace in a subdirectory must still see the whole merge and file overlaps.
     run(&["config", "diff.relative", "true"]);
@@ -147,6 +148,11 @@ pub fn check() -> io::Result<()> {
     std::fs::write(&link, "gitdir: ../notfound\n")?;
     assert!(matches!(read(&client, id, 99)?, Graph::Failed(_)));
     std::fs::write(link, original)?;
+    // The previous rows must still be selectable after a failed refresh.
+    assert_eq!(
+        details(&client, id, Selection::Commit(merge.id.clone()))?.files[0].path,
+        "merged.txt"
+    );
 
     run(&["worktree", "add", "../dirty", "-b", "dirty"]);
     let dirty = root.join("dirty");
@@ -298,7 +304,7 @@ pub fn check() -> io::Result<()> {
     assert_eq!(long.lines.len() + long.more, 100_000);
     assert!(change("Untracked", "wide")?.lines[0].ends_with('…'));
 
-    let root = home.path().join("root");
+    let root = root.join("root");
     std::fs::create_dir(&root)?;
     git(&root, &["init", "-b", "main"]);
     for name in ["[a]", "a"] {
@@ -320,5 +326,16 @@ pub fn check() -> io::Result<()> {
         ["@@ -0,0 +1 @@", "+[a]"]
     );
     assert!(!root.join("external").exists() && !root.join("textconv").exists());
+    // Fast-forwarding to the base creates a reflog entry but no work of our own.
+    let fresh = root.with_file_name("fresh");
+    git(&root, &["worktree", "add", "-b", "fresh", "../fresh"]);
+    git(&root, &["commit", "--allow-empty", "-m", "Advance"]);
+    git(&fresh, &["merge", "--ff-only", "main"]);
+    std::fs::write(fresh.join("pending"), "pending")?;
+    let _ = read(&client, id, 101)?;
+    assert_eq!(
+        details(&client, id, Selection::Tree(fresh))?.standing,
+        "No commits"
+    );
     client.quit_all()
 }

@@ -12,7 +12,7 @@ pub(super) struct Preview {
 impl Preview {
     pub(super) fn update(&mut self, data: Option<Diff>) -> bool {
         let result = data.ok_or(());
-        if self.data.as_ref() == Some(&result) {
+        if (result.is_err() && self.data.is_some()) || self.data.as_ref() == Some(&result) {
             return false;
         }
         self.data = Some(result);

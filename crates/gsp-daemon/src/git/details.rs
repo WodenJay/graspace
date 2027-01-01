@@ -13,14 +13,7 @@ impl Git {
                     .find(|t| t.path == *path)
                     .ok_or(io::ErrorKind::InvalidInput)?;
                 let root = &tree.path;
-                let list = self.run(dir, &["worktree", "list", "--porcelain", "-z"])?;
-                if !list
-                    .split('\0')
-                    .filter_map(|s| s.strip_prefix("worktree "))
-                    .any(|p| Path::new(p) == root)
-                {
-                    return Err(io::ErrorKind::InvalidInput.into());
-                }
+                self.check_tree(dir, root)?;
                 self.diff(root, "Staged", &["--cached"], &mut data)?;
                 self.diff(root, "Unstaged", &[], &mut data)?;
                 for name in self
@@ -149,10 +142,12 @@ impl Git {
                     &["reflog", "show", "--format=%gs", &branch, "--"],
                 )
                 .unwrap_or_default();
-            return Ok(if own
-                .lines()
-                .any(|s| s.starts_with("commit") || s.starts_with("merge "))
-            {
+            return Ok(if own.lines().any(|s| {
+                s.starts_with("commit")
+                    || s.starts_with("cherry-pick:")
+                    || s.starts_with("revert:")
+                    || (s.starts_with("merge ") && s.contains(": Merge made by "))
+            }) {
                 "Merged"
             } else {
                 "No commits"
@@ -219,16 +214,7 @@ impl Git {
             });
         }
         for file in &mut data.files[start..] {
-            let Some(row) = records.next() else { break };
-            let mut columns = row.splitn(3, '\t');
-            file.lines = columns
-                .next()
-                .and_then(|s| s.parse().ok())
-                .zip(columns.next().and_then(|s| s.parse().ok()));
-            if columns.next() == Some("") {
-                records.next();
-                records.next();
-            }
+            file.lines = super::changes::numstat(&mut records);
         }
         Ok(())
     }

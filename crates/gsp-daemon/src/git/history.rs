@@ -7,6 +7,18 @@ use std::{
 };
 
 impl Git {
+    pub(super) fn check_tree(&self, dir: &Path, root: &Path) -> io::Result<()> {
+        let list = self.run(dir, &["worktree", "list", "--porcelain", "-z"])?;
+        if !list
+            .split('\0')
+            .filter_map(|s| s.strip_prefix("worktree "))
+            .any(|p| Path::new(p) == root)
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(())
+    }
+
     pub fn graph(&self, dir: &Path, limit: usize) -> Graph {
         match self.run(dir, &["worktree", "list", "--porcelain", "-z"]) {
             Ok(list) => match self.repository(dir, limit, &list) {
