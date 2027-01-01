@@ -80,6 +80,7 @@ struct Cache {
     usage: HashMap<(AgentKind, String), UsageRecord>,
 }
 
+/// Scans and answers on the caller's thread.
 pub(super) struct Index {
     cache: PathBuf,
     data: Cache,
@@ -99,7 +100,7 @@ impl Index {
         }
     }
 
-    pub fn usage(&self) -> impl Iterator<Item = (&(AgentKind, String), &UsageRecord)> {
+    pub fn spending(&self) -> impl Iterator<Item = (&(AgentKind, String), &UsageRecord)> {
         self.data.usage.iter()
     }
 

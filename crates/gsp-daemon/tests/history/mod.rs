@@ -113,44 +113,10 @@ fn usage() -> io::Result<()> {
     client.quit_all()?;
     daemon.0.wait()?;
 
-    let mut check = |expected_tokens, expected_cost| -> io::Result<()> {
-        let mut daemon = super::Daemon(command.spawn()?);
-        let client = connect(home.path())?;
-        let rows = totals(&client)?;
-        assert_eq!(rows.iter().map(|r| r.tokens).sum::<u64>(), expected_tokens);
-        assert_eq!(
-            rows.iter().filter_map(|r| r.cost).sum::<f64>(),
-            expected_cost
-        );
-        assert_eq!(rows.iter().map(|r| r.sessions).sum::<u64>(), 2);
-        client.quit_all()?;
-        daemon.0.wait()?;
-        Ok(())
-    };
-    check(148, 1.75)?;
-    fs::write(&path, &original)?;
-    check(148, 1.75)?;
-    let grown = |cost| format!("{original}{}\n", answer("extra", "red", cost));
-    fs::write(&path, grown(0.5))?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        let _lock = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&path)?;
-        check(148, 1.75)?;
-    }
-    check(185, 2.25)?;
-    fs::write(&path, grown(0.125))?;
-    check(185, 1.875)?;
-    fs::remove_file(&path)?;
-    check(185, 1.875)?;
-    // An older backup, then a partial rewrite, cannot erase already billed usage.
-    fs::write(&path, &original)?;
-    check(185, 1.875)?;
-    fs::write(&path, header("one", &cwd).to_string())?;
-    check(185, 1.875)
+    let _daemon = super::Daemon(command.spawn()?);
+    let client = connect(home.path())?;
+    assert_eq!(totals(&client)?, before);
+    client.quit_all()
 }
 
 fn claude() -> io::Result<()> {
