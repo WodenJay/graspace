@@ -6,32 +6,12 @@ use gsp_daemon::{Client, previous_shells, saved_output};
 use std::{env, fs, io, path::Path};
 
 // These are the formats written since then, including usage after conversion.
+// Earlier settings formats are covered by the daemon's own settings tests.
 pub(super) fn current() -> io::Result<()> {
-    use NewButton::{Agent, Terminal, Unset};
-    let agent = Agent(gsp_agents::DEFAULT.kind());
-    for (sample, buttons, sounds, copy_on_select) in [
-        ("settings", [agent, Unset], true, true),
-        ("settings-2", [agent, Unset], false, true),
-        ("settings-3", [agent, Unset], true, false),
-        ("settings-3-terminal", [Terminal, Unset], false, true),
-        ("settings-3-unset", [Unset, Unset], false, false),
-        ("settings-4", [agent, Terminal], true, false),
-    ] {
-        current_sample(sample, buttons, sounds, copy_on_select)?;
-    }
-    Ok(())
-}
-
-fn current_sample(
-    sample: &str,
-    new_buttons: [NewButton; 2],
-    notification_sounds: bool,
-    copy_on_select: bool,
-) -> io::Result<()> {
     let home = Home::new()?;
     let root = home.path();
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/preservation/current");
-    fs::copy(samples.join(sample), root.join("settings"))?;
+    fs::copy(samples.join("settings-5"), root.join("settings"))?;
     for name in ["sessions", "automatic-updates", "history-v7"] {
         fs::copy(samples.join(name), root.join(name))?;
     }
@@ -53,16 +33,14 @@ fn current_sample(
     assert_eq!(
         client.settings()?,
         Settings {
-            shell: None,
             font: "Synthetic".into(),
             font_size: 17,
-            color_mode: ColorMode::System,
-            dark_theme: Theme::Dark,
-            light_theme: Theme::Light,
-            new_buttons,
-            notifications: true,
-            notification_sounds,
-            copy_on_select,
+            new_buttons: [
+                NewButton::Agent(gsp_agents::DEFAULT.kind()),
+                NewButton::Terminal
+            ],
+            copy_on_select: false,
+            ..Settings::default()
         }
     );
     assert!(!client.updates()?.automatic);
@@ -213,8 +191,7 @@ fn settings(client: &Client) -> io::Result<()> {
                 NewButton::Unset
             ],
             notifications: false,
-            notification_sounds: true,
-            copy_on_select: true,
+            ..Settings::default()
         }
     );
     assert!(!client.updates()?.automatic);

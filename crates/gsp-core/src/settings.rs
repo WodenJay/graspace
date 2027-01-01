@@ -65,7 +65,11 @@ pub enum ColorMode {
     Light,
 }
 
+// The daemon saves these by name: a file from before a setting existed takes its
+// default, and one from a later version is refused so that saving cannot drop a value.
+// Renaming a field, theme or other choice therefore needs a conversion.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub shell: Option<std::path::PathBuf>,
     pub font: String,

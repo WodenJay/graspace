@@ -1,3 +1,5 @@
+mod legacy;
+
 use super::{Client, save};
 use gsp_core::{Reply, Request, Settings};
 use std::{
@@ -75,7 +77,9 @@ impl Client {
     }
 }
 
-const FORMAT: &[u8] = b"GSP-settings-4:";
+/// Settings are JSON objects with fields by name, so adding one needs no new format.
+/// Increase this only when earlier values must be converted, and keep their reader.
+const FORMAT: &[u8] = b"GSP-settings-5:";
 
 pub fn load(home: &Path) -> io::Result<Settings> {
     Ok(crate::storage::load(&home.join("settings"), |bytes| {
@@ -85,8 +89,10 @@ pub fn load(home: &Path) -> io::Result<Settings> {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let value = match bytes.strip_prefix(FORMAT) {
-            Some(payload) => crate::storage::decode(payload)?,
-            None => legacy(bytes)?,
+            Some(fields) if fields.starts_with(b"{") => serde_json::from_slice(fields)?,
+            // Serde would also take a list of values by position.
+            Some(_) => return Err(io::ErrorKind::InvalidData.into()),
+            None => legacy::read(bytes)?,
         };
         // A configured shell can have been uninstalled since the last run.
         if !valid(&value) {
@@ -95,89 +101,6 @@ pub fn load(home: &Path) -> io::Result<Settings> {
         Ok(value)
     })?
     .unwrap_or_default())
-}
-
-fn legacy(bytes: &[u8]) -> io::Result<Settings> {
-    use gsp_core::{AgentKind, ColorMode, NewButton, Theme};
-    // Format 1 tagged the v0.3.0 payload. Each subsequent version appended a bool.
-    let (bytes, notification_sounds, copy_on_select) =
-        if let Some(payload) = bytes.strip_prefix(b"GSP-settings-3:") {
-            let (rest, flags) = payload
-                .split_last_chunk::<2>()
-                .ok_or(io::ErrorKind::InvalidData)?;
-            let [sounds, copy] = crate::storage::decode(flags)?;
-            (rest, sounds, copy)
-        } else if let Some(payload) = bytes.strip_prefix(b"GSP-settings-2:") {
-            let (rest, sound) = payload
-                .split_last_chunk::<1>()
-                .ok_or(io::ErrorKind::InvalidData)?;
-            (rest, crate::storage::decode(sound)?, true)
-        } else {
-            (
-                bytes.strip_prefix(b"GSP-settings-1:").unwrap_or(bytes),
-                true,
-                true,
-            )
-        };
-    #[derive(serde::Deserialize)]
-    enum Button {
-        Unset,
-        Agent(u8),
-        Terminal,
-    }
-    let (shell, font, font_size, mode, dark, light, button, notifications): (
-        Option<PathBuf>,
-        String,
-        u8,
-        u32,
-        u32,
-        u32,
-        Button,
-        bool,
-    ) = crate::storage::decode(bytes)?;
-    let theme = |index: u32| {
-        [
-            Theme::Dark,
-            Theme::Light,
-            Theme::CodeDark,
-            Theme::CodeLight,
-            Theme::OneDark,
-            Theme::Dracula,
-            Theme::TokyoNight,
-            Theme::Catppuccin,
-            Theme::Gruvbox,
-            Theme::Nord,
-            Theme::GithubDark,
-            Theme::GithubLight,
-        ]
-        .get(index as usize)
-        .copied()
-        .ok_or(io::ErrorKind::InvalidData)
-    };
-    Ok(Settings {
-        shell,
-        font,
-        font_size,
-        notifications,
-        notification_sounds,
-        copy_on_select,
-        color_mode: match mode {
-            0 => ColorMode::System,
-            1 => ColorMode::Dark,
-            2 => ColorMode::Light,
-            _ => return Err(io::ErrorKind::InvalidData.into()),
-        },
-        dark_theme: theme(dark)?,
-        light_theme: theme(light)?,
-        new_buttons: [
-            match button {
-                Button::Unset => NewButton::Unset,
-                Button::Agent(kind) => NewButton::Agent(AgentKind(kind)),
-                Button::Terminal => NewButton::Terminal,
-            },
-            NewButton::Unset,
-        ],
-    })
 }
 
 fn executable(path: &Path) -> bool {
@@ -208,8 +131,9 @@ pub fn store(home: &Path, value: &Settings) -> io::Result<()> {
     if value.shell.as_ref().is_some_and(|p| !executable(p)) || !valid(value) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    save(
-        &home.join("settings"),
-        crate::storage::encode(FORMAT, value)?,
-    )
+    let bytes = [FORMAT, &serde_json::to_vec(value)?].concat();
+    save(&home.join("settings"), bytes)
 }
+
+#[cfg(test)]
+mod tests;
