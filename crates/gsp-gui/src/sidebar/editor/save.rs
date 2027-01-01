@@ -125,7 +125,10 @@ impl Desktop {
         let mut key = location(&tab.key, tab.tree.as_ref());
         // The Playground may move before the background connection is opened.
         if key.0 == gsp_core::PLAYGROUND {
-            key = (gsp_core::EXTERNAL_FILE, self.editor.playground.join(key.1));
+            key = (
+                gsp_core::EXTERNAL_FILE,
+                self.editor.directories[&key.0].join(key.1),
+            );
         }
         let client = self.client.clone();
         let (automatic, close, expected) = match intent {
