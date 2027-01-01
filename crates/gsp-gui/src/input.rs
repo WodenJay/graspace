@@ -21,17 +21,19 @@ fn command_for(mods: Modifiers, use_command: bool) -> bool {
     }
 }
 
-fn native_text(key: &Keystroke, macos: bool) -> bool {
+fn native_text(key: &Keystroke, mac_layout: Option<&str>) -> bool {
     if key.modifiers.control {
         return false;
     }
     if key.modifiers.alt {
-        // Use the active layout's Option translation for shell punctuation.
-        // Other translations (e.g. US Option+B → ∫) must stay Alt shortcuts.
-        return macos
-            && key.key_char.as_ref().is_some_and(|text| {
-                text != &key.key && matches!(text.as_bytes(), [byte] if byte.is_ascii_punctuation())
-            });
+        // US layouts conventionally use Option as Alt (e.g. Alt+B, not ∫).
+        // Other layouts need native Option translations, including dead keys.
+        return !matches!(
+            mac_layout,
+            None | Some("com.apple.keylayout.US" | "com.apple.keylayout.USInternational")
+        ) && key.key_char.as_deref().is_some_and(|text| {
+            text != key.key && !text.is_empty() && !text.contains(char::is_control)
+        });
     }
     key.key_char.is_some() || key.key == "space" || key.key.chars().count() == 1
 }
@@ -147,7 +149,8 @@ impl Pane {
             }
         }
         // Printable text has one owner: native text input, including dead keys and AltGr.
-        if mods.platform || native_text(key, cfg!(target_os = "macos")) {
+        let layout = cfg!(target_os = "macos").then(|| cx.keyboard_layout().id());
+        if mods.platform || native_text(key, layout) {
             return;
         }
         // Track edits without retaining terminal input. Empty returns and
@@ -393,23 +396,30 @@ mod tests {
     }
 
     #[test]
-    fn option_types_layout_punctuation_without_losing_alt_shortcuts() {
+    fn option_types_layout_characters_without_losing_alt_shortcuts() {
         let mut key = Keystroke {
             modifiers: Modifiers::alt(),
             ..Default::default()
         };
         // GPUI folds Shift+7 into "/" on German keyboards.
-        for (name, text) in [("l", "@"), ("5", "["), ("8", "{"), ("7", "|"), ("/", "\\")] {
+        for (name, text) in [
+            ("l", "@"),
+            ("5", "["),
+            ("8", "{"),
+            ("7", "|"),
+            ("/", "\\"),
+            ("e", "€"),
+        ] {
             key.key = name.into();
             key.key_char = Some(text.into());
-            assert!(native_text(&key, true));
-            assert!(!native_text(&key, false));
+            assert!(native_text(&key, Some("com.apple.keylayout.German")));
+            assert!(!native_text(&key, None));
         }
         key.key = "b".into();
         key.key_char = Some("∫".into());
-        assert!(!native_text(&key, true));
+        assert!(!native_text(&key, Some("com.apple.keylayout.US")));
         key.key = "left".into();
         key.key_char = None;
-        assert!(!native_text(&key, true));
+        assert!(!native_text(&key, Some("com.apple.keylayout.German")));
     }
 }
