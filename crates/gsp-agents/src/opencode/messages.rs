@@ -103,7 +103,12 @@ impl Messages {
                     })?;
                     Value::String(text)
                 };
-                if self.preview.prompt(&prompt) && self.cursor.as_ref() != Some(&key) {
+                // Legacy OpenCode can write the text part in a later transaction.
+                // Don't count the message as seen until the prompt is readable.
+                if !self.preview.prompt(&prompt) {
+                    continue;
+                }
+                if self.cursor.as_ref() != Some(&key) {
                     sent |= !initial || time >= self.since;
                 }
             } else if role == "assistant" {

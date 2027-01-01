@@ -125,6 +125,24 @@ fn opencode_legacy_parts_exclude_synthetic_and_ignored_text() {
     assert_eq!(activity.task.as_deref(), Some("Add a test"));
     assert_eq!(activity.progress.as_deref(), Some("Writing."));
     assert_eq!(activity.action.as_deref(), Some("Edit test.rs"));
+
+    // OpenCode can commit the message before its text part.
+    let other = desk.start(false);
+    desk.sessions.line_submitted(other.id).unwrap();
+    db.execute(
+        r#"INSERT INTO message VALUES ('msg_3',?,1777716001002,'{"role":"user"}')"#,
+        [&id],
+    )
+    .unwrap();
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, other.id);
+    db.execute(
+        r#"INSERT INTO part VALUES ('prt_6',?,'msg_3','{"type":"text","text":"Continue"}')"#,
+        [&id],
+    )
+    .unwrap();
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, row.id);
 }
 
 #[test]
