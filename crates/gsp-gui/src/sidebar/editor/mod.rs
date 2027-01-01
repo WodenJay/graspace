@@ -1,6 +1,7 @@
 mod chooser;
 mod icons;
 mod page;
+mod save;
 mod tabs;
 mod tree;
 use super::Desktop;
@@ -52,6 +53,17 @@ struct Tab {
     tree: Option<FileTree>,
     preview: bool,
     content: Option<Preview>,
+    edits: Edits,
+}
+
+#[derive(Default)]
+struct Edits {
+    original: Option<Arc<gsp_core::Document>>,
+    baseline: SharedString,
+    dirty: bool,
+    changed: bool,
+    missing: bool,
+    saving: bool,
 }
 
 pub(super) struct Browser {
@@ -146,7 +158,7 @@ fn location((id, path): &Key, tree: Option<&FileTree>) -> Key {
 struct Snapshot {
     trees: HashMap<u64, Vec<FileTree>>,
     rows: Vec<Row>,
-    content: Option<io::Result<FileContent>>,
+    contents: Vec<io::Result<FileContent>>,
 }
 
 struct Request {
@@ -154,7 +166,6 @@ struct Request {
     expanded: HashSet<Key>,
     choices: HashMap<u64, PathBuf>,
     open: Vec<Key>,
-    current: usize,
 }
 
 impl Request {
@@ -236,13 +247,15 @@ impl Request {
                 rows.push(chooser);
             }
         }
-        let content = self
+        // Hidden tabs also show deletion and conflict markers.
+        let contents = self
             .open
-            .get(self.current)
-            .map(|(id, path)| files.open(*id, path));
+            .iter()
+            .map(|(id, path)| files.open(*id, path))
+            .collect();
         Ok(Snapshot {
             rows,
-            content,
+            contents,
             trees,
         })
     }
@@ -324,7 +337,6 @@ impl Desktop {
                 .iter()
                 .map(|t| location(&t.key, t.tree.as_ref()))
                 .collect(),
-            current: browser.current,
         };
         // Replacing this task cancels publication of any older response.
         self.editor.reader = Some(cx.spawn_in(w, async move |this, cx| {
@@ -352,7 +364,7 @@ impl Desktop {
                 match result {
                     Ok(Some(Snapshot {
                         rows,
-                        content,
+                        contents,
                         trees,
                     })) => {
                         if this
@@ -374,8 +386,8 @@ impl Desktop {
                                 }
                                 browser.trees = trees;
                                 browser.set_rows(rows);
-                                if let Some(content) = content {
-                                    browser.tabs[browser.current].display(content, w, cx);
+                                for (tab, content) in browser.tabs.iter_mut().zip(contents) {
+                                    tab.display(content, w, cx);
                                 }
                                 cx.notify();
                             })

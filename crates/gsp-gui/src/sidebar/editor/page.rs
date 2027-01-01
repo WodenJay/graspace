@@ -14,10 +14,35 @@ impl Tab {
         w: &mut Window,
         cx: &mut Context<Desktop>,
     ) {
-        let path = &self.key.1;
+        let edits = &mut self.edits;
+        if edits.saving {
+            return;
+        }
+        edits.missing = matches!(content, Ok(FileContent::Missing));
+        let same = matches!((&content, &edits.original), (Ok(FileContent::Text(doc)),Some(original)) if original.revision==doc.revision);
+        if edits.dirty
+            || matches!(&self.content,Some(Preview::Text(s)) if s.read(cx).is_composing())
+        {
+            edits.changed = !same && content.is_ok();
+            return;
+        }
+        if same || (self.content.is_some() && (edits.missing || content.is_err())) {
+            return;
+        }
+        edits.changed = false;
+        edits.original = None;
         self.content = Some(match content {
-            Ok(FileContent::Text(text)) => {
-                let text = text.replace("\r\n", "\n");
+            Ok(file @ (FileContent::Text(_) | FileContent::ReadOnly(_))) => {
+                let text = match file {
+                    FileContent::Text(doc) => {
+                        let text = doc.normalized();
+                        edits.original = Some(Arc::new(doc));
+                        text
+                    }
+                    FileContent::ReadOnly(text) => text,
+                    _ => unreachable!(),
+                };
+                edits.baseline = text.clone().into();
                 if let Some(Preview::Text(state)) = &self.content {
                     state.update(cx, |s, cx| {
                         if s.value().as_str() != text {
@@ -30,18 +55,42 @@ impl Tab {
                     });
                     return;
                 }
-                let language = path
+                let language = self
+                    .key
+                    .1
                     .extension()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_lowercase();
-                Preview::Text(cx.new(|cx| {
+                let state = cx.new(|cx| {
                     EditorState::new(w, cx)
                         .language(language)
                         .line_number(true)
                         .soft_wrap(false)
                         .default_value(text)
-                }))
+                });
+                cx.subscribe_in(
+                    &state,
+                    w,
+                    |this, state, event: &component::input::InputEvent, w, cx| {
+                        if matches!(event, component::input::InputEvent::Change)
+                            && let Some(tab) = this.editor.tabs.iter_mut().find(
+                                |t| matches!(&t.content, Some(Preview::Text(s)) if s == state),
+                            )
+                        {
+                            tab.preview = false;
+                            let editor = state.read(cx);
+                            tab.edits.dirty = editor.text().len() != tab.edits.baseline.len()
+                                || editor.value() != tab.edits.baseline;
+                            if !tab.edits.dirty && tab.edits.changed {
+                                this.refresh_files(w, cx);
+                            }
+                            cx.notify();
+                        }
+                    },
+                )
+                .detach();
+                Preview::Text(state)
             }
             Ok(FileContent::Image(bytes)) => {
                 match image::guess_format(&bytes)
@@ -54,7 +103,7 @@ impl Tab {
             }
             Ok(FileContent::Binary) => Preview::Message("Binary file"),
             Ok(FileContent::TooLarge) => Preview::Message("File too large"),
-            Err(_) => Preview::Message("Cannot open file"),
+            Ok(FileContent::Missing) | Err(_) => Preview::Message("Cannot open file"),
         });
     }
 }
@@ -86,7 +135,12 @@ impl Desktop {
             Some(Preview::Text(state)) => body.child(
                 div().id("editor-text").test_support().size_full().child(
                     Editor::new(state)
-                        .readonly(true)
+                        .readonly(
+                            self.editor.tabs[self.editor.current]
+                                .edits
+                                .original
+                                .is_none(),
+                        )
                         .appearance(false)
                         .bordered(false)
                         .h(relative(1.))

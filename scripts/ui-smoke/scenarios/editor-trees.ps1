@@ -27,5 +27,12 @@ Invoke-Window @(
     'hover editor-text', 'settle', 'capture light-files', 'click tree-1', 'settle', 'capture light-menu', 'key escape', 'settle',
     'click files-1', 'settle 48', 'absent tree-1', 'click files-1', 'settle 48',
     'shown entry-1-src/menu_actions.rs', 'click tab-menus.rs — main', 'settle 48',
-    'shown branch-main', 'shown entry-1-src/menu_actions.rs'
+    'shown branch-main', 'shown entry-1-src/menu_actions.rs',
+    'click tab-menus.rs — refactor/deepen-modules', 'click editor-text', 'key ctrl-a', 'type // other only',
+    'click tree-1', 'settle', 'key down', 'key enter', 'settle 48', 'absent entry-1-src/menu_actions.rs',
+    'shown branch-refactor/deepen-modules', 'shown dirty-menus.rs — refactor/deepen-modules',
+    'key ctrl-s', 'settle 48', 'absent dirty-menus.rs — refactor/deepen-modules'
 ) -Size '1273x869'
+if ((Get-Content "$repo/src/menus.rs") -ne '// Main menu' -or (Get-Content "$other/src/menus.rs") -ne '// other only') {
+    throw 'Changing the list must not redirect a save to another Worktree'
+}

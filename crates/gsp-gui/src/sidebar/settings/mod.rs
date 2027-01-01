@@ -41,6 +41,7 @@ pub(super) fn set_theme(theme: Theme, cx: &mut App) {
         ui.muted_foreground = rgb(colors.muted).into();
         ui.background = rgb(colors.pane).into();
         ui.popover = rgb(colors.surface).into();
+        ui.overlay = rgba(crate::tokens::SCRIM).into();
         ui.popover_foreground = ui.foreground;
         ui.accent = rgb(colors.menu_highlight).into();
         ui.radius = px(radius::POPOVER);

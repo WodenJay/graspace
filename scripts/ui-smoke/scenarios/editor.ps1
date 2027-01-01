@@ -23,7 +23,7 @@ foreach ($theme in 'dark','light') {
         "type (1..200 | % { '// $theme change ' + `$_ }) | Set-Content src/example.rs; Set-Content src/new-$theme ok; '$theme'+42", 'key enter', "wait ${theme}42", 'settle 16',
         'click mode-editor', 'settle', 'shown entry-1-src/example.rs', "shown entry-1-src/new-$theme", 'shown editor-text', "editor-scrolled $theme change", "capture $theme-reloaded",
         'click entry-1-src', 'settle 30', 'absent entry-1-src/example.rs', 'shown editor-text',
-        'click editor-text', 'key ctrl-a', 'key delete', 'settle', 'editor-scrolled change', 'key ctrl-shift-e', 'settle', 'shown browse',
+        'click editor-text', 'key ctrl-a', 'key delete', 'settle', 'shown dirty-example.rs', 'key ctrl-z', 'settle', 'absent dirty-example.rs', 'key ctrl-shift-e', 'settle', 'shown browse',
         'key ctrl-shift-e', 'settle', 'click entry-1-src', 'settle 16',
         'click entry-1-src/icon.png', 'settle 16', 'absent editor-text', 'shown editor-image', "capture $theme-image",
         'click entry-1-src/other.bin', 'settle 16', 'shown Binary file', "capture $theme-binary",
