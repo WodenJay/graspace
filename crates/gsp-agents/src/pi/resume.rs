@@ -42,9 +42,7 @@ pub fn parse(payload: &str, workspace: &Path) -> Option<Report> {
         return Some(Report::Clear { pid, time });
     }
     let (argv, cwd) = body.strip_prefix("argv=")?.split_once(":cwd=")?;
-    if Path::new(&decode(cwd)?) != workspace {
-        return None;
-    }
+    let cwd = std::path::PathBuf::from(decode(cwd)?);
     let args = argv.split(',').map(decode).collect::<Option<Vec<_>>>()?;
     if args.len() > 64
         || args.first()? != "pi"
@@ -57,12 +55,13 @@ pub fn parse(payload: &str, workspace: &Path) -> Option<Report> {
     if !valid(id) {
         return None;
     }
-    let title = history::lookup(workspace, id)?;
+    let title = history::lookup(workspace, &cwd, id)?;
     Some(Report::Identity {
         id: id.clone(),
         title,
         restricted: args.len() != 3,
         argv: args,
+        cwd,
         pid,
         time,
     })

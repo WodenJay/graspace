@@ -34,8 +34,30 @@ fn directory(workspace: &Path) -> Option<PathBuf> {
 // Never open a path supplied by terminal output. Confirm the exact local id
 // before allowing a resume (the CLI also accepts ambiguous id prefixes).
 pub(super) fn open(workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
+    find(workspace, None, id)
+}
+
+fn find(workspace: &Path, reported: Option<&Path>, id: &str) -> Option<BufReader<fs::File>> {
+    // Resolve only the trusted workspace, not paths from OSC or history headers.
+    // pi's process.cwd() uses ordinary drive paths, not Windows verbatim paths.
+    let resolved = dunce::canonicalize(workspace).ok();
+    let paths = [resolved.as_deref().unwrap_or(workspace), workspace];
+    if reported.is_some_and(|cwd| !paths.contains(&cwd)) {
+        return None;
+    }
+    let dir = directory(paths[0])?;
+    open_in(&dir, &paths, id).or_else(|| {
+        let original = directory(workspace)?;
+        if original == dir {
+            return None;
+        }
+        open_in(&original, &paths, id)
+    })
+}
+
+fn open_in(dir: &Path, paths: &[&Path], id: &str) -> Option<BufReader<fs::File>> {
     let suffix = format!("_{id}.jsonl");
-    let entries = fs::read_dir(directory(workspace)?).ok()?;
+    let entries = fs::read_dir(dir).ok()?;
     // pi also accepts an explicit filename. Try its generated names first.
     let mut other = Vec::new();
     for entry in entries.flatten() {
@@ -44,28 +66,28 @@ pub(super) fn open(workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
             continue;
         }
         if entry.file_name().to_string_lossy().ends_with(&suffix) {
-            if let Some(reader) = matching(&path, workspace, id) {
+            if let Some(reader) = matching(&path, paths, id) {
                 return Some(reader);
             }
         } else {
             other.push(path);
         }
     }
-    other.iter().find_map(|path| matching(path, workspace, id))
+    other.iter().find_map(|path| matching(path, paths, id))
 }
 
 fn history_file(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "jsonl")
 }
 
-fn matching(path: &Path, workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
+fn matching(path: &Path, paths: &[&Path], id: &str) -> Option<BufReader<fs::File>> {
     let mut reader = BufReader::new(fs::File::open(path).ok()?);
     let header = record::header(&mut reader).ok()??;
-    (header.id == id && header.cwd == workspace).then_some(reader)
+    (header.id == id && paths.contains(&header.cwd.as_path())).then_some(reader)
 }
 
-pub fn lookup(workspace: &Path, id: &str) -> Option<Option<String>> {
-    Some(lookup_title(open(workspace, id)?))
+pub fn lookup(workspace: &Path, cwd: &Path, id: &str) -> Option<Option<String>> {
+    Some(lookup_title(find(workspace, Some(cwd), id)?))
 }
 
 fn lookup_title(reader: impl BufRead) -> Option<String> {

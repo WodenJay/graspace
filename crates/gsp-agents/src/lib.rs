@@ -16,6 +16,7 @@ pub enum Report {
         title: Option<String>,
         restricted: bool,
         argv: Vec<String>,
+        cwd: PathBuf,
         pid: u32,
         time: u64,
     },

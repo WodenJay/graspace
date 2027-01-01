@@ -279,6 +279,7 @@ mod tests {
             title: Some(format!("About {id}")),
             restricted: false,
             argv: Vec::new(),
+            cwd: Default::default(),
             pid: PID,
             time: 0,
         }]

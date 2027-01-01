@@ -330,21 +330,7 @@ fn workspaces() -> io::Result<()> {
     #[cfg(windows)]
     assert_eq!(client.add_workspace(&home.path().join("DESIGN"))?, same);
     let link = home.path().join("link");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&dir, &link)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        assert!(
-            Command::new("cmd")
-                .args(["/d", "/c", "mklink", "/J"])
-                .arg(&link)
-                .arg(&dir)
-                .creation_flags(0x08000000)
-                .status()?
-                .success()
-        );
-    }
+    link_directory(&dir, &link)?;
     assert_eq!(client.add_workspace(&link)?, same);
     let sidebar = client.sidebar()?;
     assert_eq!(sidebar.selected_workspace, Some(work.id));
@@ -364,6 +350,25 @@ fn workspaces() -> io::Result<()> {
     client.quit_all()
 }
 
+fn link_directory(dir: &Path, link: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir, link)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        assert!(
+            Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(link)
+                .arg(dir)
+                .creation_flags(0x08000000)
+                .status()?
+                .success()
+        );
+    }
+    Ok(())
+}
+
 fn playground_resume() -> io::Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use gsp_core::PLAYGROUND;
@@ -371,20 +376,27 @@ fn playground_resume() -> io::Result<()> {
     let home = root.path();
     let program = stub_pi(home)?;
     let mut command = daemon_command(home, &env::current_exe()?)?;
+    let alias = home.join("alias");
+    let target = home.join("target");
+    std::fs::create_dir(&target)?;
+    link_directory(&target, &alias)?;
     for key in ["TEMP", "TMP", "TMPDIR"] {
-        command.env(key, home);
+        command.env(key, &alias);
     }
     let mut daemon = Daemon(command.spawn()?);
     let client = connect(home)?;
     let session = client.create_agent(PLAYGROUND)?;
     let original = &session.workspace;
-    assert_eq!(original, &home.join("graspace-playground"));
-    saved_in(home, original, "abc", "Try it")?;
-    let cwd = STANDARD.encode(original.to_str().unwrap());
+    assert_eq!(original, &alias.join("graspace-playground"));
+    let resolved = target.join("graspace-playground");
+    #[cfg(unix)]
+    let resolved = resolved.canonicalize()?;
+    saved_in(home, &resolved, "abc", "Try it")?;
+    let cwd = STANDARD.encode(resolved.to_str().unwrap());
     let wire = report(&format!("argv=cGk=,LS1zZXNzaW9u,YWJj:cwd={cwd}"));
     record_acceptance(
         home,
-        original,
+        &resolved,
         &session.terminal,
         &wire,
         &["pi", "--session", "abc"],
@@ -1554,6 +1566,9 @@ fn stub() -> io::Result<()> {
                         cwd.push("other");
                     } else if cwd.join("Experiments").is_dir() {
                         cwd.push("Experiments");
+                    } else if cwd.join("alias").is_dir() {
+                        cwd.push("alias");
+                        cwd.push("graspace-playground");
                     } else if cwd.join("graspace-playground").is_dir() {
                         cwd.push("graspace-playground");
                     } else if cwd.join("missing-folder").is_dir() {
