@@ -134,9 +134,27 @@ pub fn check() -> io::Result<()> {
     let saved = files.save(id, path, &original, "mine", original.revision)?;
     assert!(matches!(saved, Save::Saved(_)));
     assert_eq!(fs::read(root.join(path))?, b"mine");
+    fs::write(root.join(path), "revised")?;
+    // Two windows race from one revision. Exactly one may commit.
+    let mut other = client.files()?;
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| other.auto_save(id, path, &original, "first"));
+        let second = files.auto_save(id, path, &original, "second");
+        (first.join().unwrap(), second)
+    });
+    let winner = match (first?, second?) {
+        (Save::Saved(_), Save::Changed(_)) => "first",
+        (Save::Changed(_), Save::Saved(_)) => "second",
+        _ => panic!("expected one successful auto save and one conflict"),
+    };
+    assert_eq!(fs::read_to_string(root.join(path))?, winner);
     fs::write(root.join(path), "agent")?;
     assert!(matches!(
         files.save(id, path, &original, "stale", original.revision)?,
+        Save::Changed(_)
+    ));
+    assert!(matches!(
+        files.auto_save(id, path, &original, "stale")?,
         Save::Changed(_)
     ));
     assert_eq!(fs::read(root.join(path))?, b"agent");
@@ -149,6 +167,8 @@ pub fn check() -> io::Result<()> {
     ));
     fs::remove_file(root.join(path))?;
     assert_eq!(files.open(id, path)?, FileContent::Missing);
+    assert!(files.auto_save(id, path, &original, "deleted").is_err());
+    assert!(!root.join(path).exists());
     files.save(id, path, &original, "restored", original.revision)?;
     assert_eq!(fs::read(root.join(path))?, b"restored");
     assert!(

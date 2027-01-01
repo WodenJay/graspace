@@ -123,6 +123,8 @@ fn executable(path: &Path) -> bool {
 fn valid(value: &Settings) -> bool {
     (8..=32).contains(&value.font_size)
         && !value.font.trim().is_empty()
+        && (8..=32).contains(&value.editor_font_size)
+        && !value.editor_font.trim().is_empty()
         && !value.dark_theme.light()
         && value.light_theme.light()
 }

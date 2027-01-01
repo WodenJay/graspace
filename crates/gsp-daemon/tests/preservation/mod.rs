@@ -98,6 +98,14 @@ pub(super) fn check() -> io::Result<()> {
 
 fn disable_and_restart(root: &Path, daemon: super::Daemon, client: Client) -> io::Result<()> {
     let mut settings = client.settings()?;
+    assert_eq!(settings.editor_font, Settings::BUNDLED_FONT);
+    assert_eq!(settings.editor_font_size, 13);
+    assert!(!settings.word_wrap);
+    assert_eq!(settings.auto_save, gsp_core::AutoSave::Off);
+    settings.editor_font = "Editor Mono".into();
+    settings.editor_font_size = 15;
+    settings.word_wrap = true;
+    settings.auto_save = gsp_core::AutoSave::AfterDelay;
     settings.copy_on_select = false;
     client.set_settings(&settings)?;
     drop(daemon);

@@ -185,6 +185,8 @@ impl Desktop {
             if window.is_window_active() {
                 base::apply_system_reduce_motion(cx);
                 this.refresh_files(window, cx);
+            } else if this.editor.showing() {
+                this.save_on_blur(window, cx);
             }
             this.update_viewing(window)
         })
@@ -253,7 +255,7 @@ impl Desktop {
                         cx.notify();
                     }
                 }
-                Outcome::Settings(next) => self.apply_settings(*next, cx),
+                Outcome::Settings(next) => self.apply_settings(*next, window, cx),
                 Outcome::Updates(state) => self.show_updates(Some(state), cx),
                 Outcome::ConfirmQuit(running) => self.confirm_quit(running, window, cx),
                 Outcome::Stopped => cx.quit(),

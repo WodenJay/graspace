@@ -66,6 +66,8 @@ struct Edits {
     changed: bool,
     missing: bool,
     saving: bool,
+    delay: Option<Task<()>>,
+    save_again: bool,
 }
 
 pub(super) struct Browser {
@@ -348,6 +350,7 @@ impl Desktop {
         if self.editor.active == active {
             return;
         }
+        self.save_on_blur(w, cx);
         self.editor.active = active;
         self.cancel_drag(cx);
         if active {
@@ -477,7 +480,7 @@ impl Desktop {
                                 browser.trees = trees;
                                 browser.set_rows(rows);
                                 for (tab, content) in browser.tabs.iter_mut().zip(contents) {
-                                    tab.display(content, None, w, cx);
+                                    tab.display(content, None, this.settings.word_wrap, w, cx);
                                 }
                                 browser.finish_jump(w, cx);
                                 cx.notify();

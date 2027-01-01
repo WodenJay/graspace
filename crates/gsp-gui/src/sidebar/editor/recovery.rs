@@ -31,7 +31,13 @@ impl Desktop {
             };
             // Install every draft before a watch or a new checkpoint can replace it.
             if let Some((original, text)) = saved.draft {
-                tab.display(Ok(FileContent::Text(original)), Some(text), w, cx);
+                tab.display(
+                    Ok(FileContent::Text(original)),
+                    Some(text),
+                    self.settings.word_wrap,
+                    w,
+                    cx,
+                );
             }
             self.editor.tabs.push(tab);
         }

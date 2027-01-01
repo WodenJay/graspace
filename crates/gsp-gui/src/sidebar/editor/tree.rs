@@ -204,6 +204,8 @@ impl Desktop {
                 content: None,
                 edits: Default::default(),
             };
+            self.save_on_blur(w, cx);
+            let browser = &mut self.editor;
             browser.current = if let Some(i) = browser.tabs.iter().position(|t| t.preview) {
                 browser.tabs[i] = tab;
                 i

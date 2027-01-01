@@ -30,7 +30,7 @@ enum Query {
     Open(Location),
     Watch(Vec<Location>),
     Changed,
-    Save(Location, Revision, Vec<u8>),
+    Save(Location, Revision, Vec<u8>, bool),
     Find(Vec<search::Scope>, String),
     Tabs,
     StoreTabs,
@@ -173,10 +173,10 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>, home: &Path) -> i
                 &mut stream,
                 file_path(loc, &trees).and_then(open).map_err(Failure::from),
             )?,
-            Query::Save(loc, expected, bytes) => write(
+            Query::Save(loc, expected, bytes, automatic) => write(
                 &mut stream,
                 file_path(loc, &trees)
-                    .and_then(|path| save::replace(path, expected, bytes))
+                    .and_then(|path| save::replace(path, expected, bytes, automatic))
                     .map_err(Failure::from),
             )?,
             Query::Watch(paths) => {

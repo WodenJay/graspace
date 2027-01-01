@@ -12,6 +12,7 @@ impl Tab {
         &mut self,
         content: io::Result<FileContent>,
         draft: Option<String>,
+        wrap: bool,
         w: &mut Window,
         cx: &mut Context<Desktop>,
     ) {
@@ -69,18 +70,25 @@ impl Tab {
                     EditorState::new(w, cx)
                         .language(language)
                         .line_number(true)
-                        .soft_wrap(false)
+                        .soft_wrap(wrap)
                         .default_value(text)
                 });
                 cx.subscribe_in(
                     &state,
                     w,
                     |this, state, event: &component::input::InputEvent, w, cx| {
-                        if matches!(event, component::input::InputEvent::Change)
-                            && let Some(tab) = this.editor.tabs.iter_mut().find(
-                                |t| matches!(&t.content, Some(Preview::Text(s)) if s == state),
-                            )
+                        let Some(i) = this.editor.tabs.iter().position(
+                            |t| matches!(&t.content, Some(Preview::Text(s)) if s == state),
+                        ) else {
+                            return;
+                        };
+                        if matches!(event, component::input::InputEvent::Blur)
+                            && this.settings.auto_save == gsp_core::AutoSave::OnFocusChange
                         {
+                            this.auto_save(i, w, cx);
+                        }
+                        if matches!(event, component::input::InputEvent::Change) {
+                            let tab = &mut this.editor.tabs[i];
                             tab.preview = false;
                             let editor = state.read(cx);
                             tab.edits.dirty = editor.text().len() != tab.edits.baseline.len()
@@ -89,6 +97,9 @@ impl Tab {
                                 this.refresh_files(w, cx);
                             }
                             this.keep_tabs(cx);
+                            if this.settings.auto_save == gsp_core::AutoSave::AfterDelay {
+                                this.delay_save(i, w, cx);
+                            }
                             cx.notify();
                         }
                     },
@@ -148,8 +159,8 @@ impl Desktop {
                         .appearance(false)
                         .bordered(false)
                         .h(relative(1.))
-                        .font_family(self.settings.font.clone())
-                        .text_size(px(self.settings.font_size as f32))
+                        .font_family(self.settings.editor_font.clone())
+                        .text_size(px(self.settings.editor_font_size as f32))
                         .text_color(rgb(colors.ink)),
                 ),
             ),
