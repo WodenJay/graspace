@@ -1,4 +1,4 @@
-use super::super::{chrome::client_area, view::icon};
+use super::super::chrome::client_area;
 use super::{Browser, Desktop, Tab};
 use crate::tokens::{space, type_size};
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -175,7 +175,11 @@ impl Desktop {
                         )
                     })
                     .when(!active, |el| el.hover(move |s| s.bg(rgba(colors.hover))))
-                    .child(icon("file", colors.secondary))
+                    .child(self.entry_icon(
+                        &tab.key.1.file_name().unwrap_or_default().to_string_lossy(),
+                        false,
+                        false,
+                    ))
                     .child(
                         div()
                             .min_w_0()

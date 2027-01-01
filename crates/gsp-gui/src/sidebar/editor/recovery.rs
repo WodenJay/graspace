@@ -19,11 +19,11 @@ impl Desktop {
             };
             let relative = base.and_then(|dir| saved.path.strip_prefix(dir).ok());
             let mut tab = Tab {
-                key: (
-                    saved.workspace,
-                    relative.map_or_else(|| saved.path.clone(), |p| p.to_owned()),
-                ),
-                tree: relative.and(saved.tree),
+                key: match relative {
+                    Some(path) => (saved.workspace, path.to_owned()),
+                    None => (gsp_core::EXTERNAL_FILE, saved.path),
+                },
+                tree: saved.tree,
                 preview: saved.preview,
                 content: None,
                 edits: Default::default(),

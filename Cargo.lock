@@ -3577,6 +3577,7 @@ dependencies = [
  "image",
  "jiff 0.2.46",
  "raw-window-handle",
+ "rust-embed",
  "serde_json",
  "windows-sys 0.61.2",
 ]

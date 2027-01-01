@@ -21,9 +21,16 @@ use gpui_kit::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[derive(rust_embed::RustEmbed)]
+#[folder = "file-icons/svg/"]
+struct FileIcons;
+
 struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(name) = path.strip_prefix("file-icons/") {
+            return Ok(FileIcons::get(name).map(|asset| asset.data));
+        }
         if path == "icons/graspace.png" {
             return Ok(Some(
                 include_bytes!("../../../icons/graspace.png")

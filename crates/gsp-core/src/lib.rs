@@ -211,6 +211,7 @@ pub enum Request {
     Details(u64, Selection),
     Diff(u64, Selection, String, String),
     Files,
+    TerminalPath(u64, String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,6 +316,18 @@ pub enum Reply {
     Details(Option<Details>),
     Diff(Option<Diff>),
     Files,
+    TerminalPath(Option<TerminalPath>),
+}
+
+/// Absolute editor locations outside the workspace list have no workspace id.
+pub const EXTERNAL_FILE: u64 = u64::MAX;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TerminalPath {
+    pub workspace: u64,
+    pub tree: Option<FileTree>,
+    pub path: PathBuf,
+    pub position: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

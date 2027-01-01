@@ -93,6 +93,12 @@ impl base::ScrollbarHandle for History {
     }
 }
 
+pub struct FileLink {
+    pub word: String,
+    pub hover: Option<(u16, u16)>,
+}
+impl EventEmitter<FileLink> for Pane {}
+
 pub struct Submitted;
 impl EventEmitter<Submitted> for Pane {}
 
@@ -211,9 +217,16 @@ impl Pane {
                                 Event::Copied(text) => effects::copy(text, cx),
                                 Event::Link(url) => effects::open_url(&url, cx),
                                 Event::Submitted => cx.emit(Submitted),
+                                Event::File(link) => cx.emit(link),
                                 Event::Matches(result) => pane.reading.matches = result,
                                 Event::Failed(error) => pane.error = Some(error),
                                 Event::Frame(frame) => {
+                                    if let Some((_, y)) = pane.reading.hover {
+                                        let row = y as usize;
+                                        if !matches!((pane.frame.rows.get(row), frame.rows.get(row)), (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b)) {
+                                            pane.hover_link(None, cx);
+                                        }
+                                    }
                                     pane.frame = frame;
                                     pane.blink_on = true;
                                 }

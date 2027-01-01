@@ -10,6 +10,7 @@ mod conversations;
 mod files;
 mod foreground;
 mod git;
+mod terminal_path;
 pub use files::{
     Files,
     tabs::{OpenTab, Tabs},
@@ -420,6 +421,18 @@ pub fn serve(
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
+        if let Request::TerminalPath(id, word) = request {
+            let roots = sessions.workspaces();
+            let origin = sessions.path_origin(id);
+            thread::spawn(move || {
+                let link = origin.and_then(|(session, paths)| {
+                    terminal_path::resolve(session, paths, roots, &word)
+                });
+                let response = Response::Ok(Reply::TerminalPath(link));
+                let _ = send(&mut stream, postcard::to_stdvec(&response).unwrap());
+            });
+            continue;
+        }
         if matches!(request, Request::Files) {
             let roots = sessions.workspaces();
             let home = home.to_owned();
@@ -534,7 +547,7 @@ pub fn serve(
                 let session = sessions.create(workspace, Some(kind), settings.shell.as_deref())?;
                 Ok(Reply::Created(session))
             }
-            Request::Files => unreachable!(),
+            Request::Files | Request::TerminalPath(..) => unreachable!(),
             // Unlike Quit All, release only the daemon and its observers.
             Request::PrepareUpgrade => Ok(Reply::Stopped),
             Request::RequestQuit => {

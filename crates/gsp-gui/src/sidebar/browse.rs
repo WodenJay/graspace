@@ -445,7 +445,7 @@ impl Desktop {
                         .rounded(px(radius::ROW))
                         .when(i == files.selected, |el| el.bg(rgb(colors.selected)))
                         .hover(move |el| el.bg(rgba(colors.hover)))
-                        .child(icon("file", colors.secondary))
+                        .child(self.entry_icon(&name, false, false))
                         .child(div().max_w(relative(0.5)).truncate().child(name))
                         .child(detail(folder).flex_1().min_w_0())
                         .child(detail(workspace.name.clone()).max_w(relative(0.4)))

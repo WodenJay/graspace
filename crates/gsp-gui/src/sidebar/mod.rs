@@ -392,6 +392,7 @@ impl Desktop {
                     cx,
                 )
             });
+            cx.subscribe_in(&pane, window, Self::terminal_link).detach();
             cx.subscribe(&pane, |this, pane, _: &crate::pane::Submitted, _| {
                 // The report can arrive just after another session replaced this one.
                 if this.pane.as_ref() == Some(&pane)

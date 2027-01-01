@@ -1,8 +1,10 @@
 mod chooser;
+mod icons;
 mod page;
 mod recovery;
 mod save;
 mod tabs;
+mod terminal;
 mod tree;
 use super::Desktop;
 use gpui_kit::component::menu::PopupMenu;
@@ -87,6 +89,7 @@ pub(super) struct Browser {
     tab_width: Pixels,
     reader: Option<Task<()>>,
     checkpoint: Option<Task<()>>,
+    jump: Option<(Key, Option<(usize, usize)>)>,
 }
 
 impl Browser {
@@ -111,6 +114,7 @@ impl Browser {
             tab_width: px(0.),
             reader: None,
             checkpoint: None,
+            jump: None,
         }
     }
 
@@ -210,6 +214,9 @@ impl Request {
         }
         // An archived workspace is hidden, but its tabs still belong to their checkouts.
         for (id, _) in &self.open {
+            if *id == gsp_core::EXTERNAL_FILE {
+                continue;
+            }
             trees
                 .entry(*id)
                 .or_insert_with(|| files.trees(*id).unwrap_or_default());
@@ -304,11 +311,13 @@ impl Desktop {
         } else {
             browser.choices.remove(&id);
         }
-        browser
-            .expanded
-            .extend(path.ancestors().skip(1).map(|p| (id, p.to_owned())));
         let key = (id, path);
-        browser.reveal = Some(key.clone());
+        if id != gsp_core::EXTERNAL_FILE {
+            browser
+                .expanded
+                .extend(key.1.ancestors().skip(1).map(|p| (id, p.to_owned())));
+            browser.reveal = Some(key.clone());
+        }
         if let Some(i) = browser.tabs.iter().position(|t| {
             t.key == key && t.tree.as_ref().map(|t| &t.path) == tree.as_ref().map(|t| &t.path)
         }) {
@@ -370,6 +379,7 @@ impl Desktop {
                             .editor
                             .playground
                             .join(location(&tab.key, tab.tree.as_ref()).1);
+                        tab.key.0 = gsp_core::EXTERNAL_FILE;
                         tab.tree = None;
                     }
                 }
@@ -454,8 +464,8 @@ impl Desktop {
                                 }
                                 browser.choices.clone_from(&req.choices);
                                 for tab in &mut browser.tabs {
-                                    if !tab.key.1.is_absolute()
-                                        && let Some(tree) = trees[&tab.key.0].iter().find(|t| {
+                                    if let Some(tree) =
+                                        trees.get(&tab.key.0).into_iter().flatten().find(|t| {
                                             tab.tree
                                                 .as_ref()
                                                 .map_or(t.own, |prev| t.path == prev.path)
@@ -469,6 +479,7 @@ impl Desktop {
                                 for (tab, content) in browser.tabs.iter_mut().zip(contents) {
                                     tab.display(content, None, w, cx);
                                 }
+                                browser.finish_jump(w, cx);
                                 cx.notify();
                             })
                             .is_err()

@@ -36,6 +36,9 @@ pub struct Reading {
     local: bool,
     captured: Option<MouseButton>,
     drag: Option<(u16, u16)>,
+    pub hover: Option<(u16, u16)>,
+    pub linked: bool,
+    pub lookup: Option<gpui_kit::Task<()>>,
 }
 impl Pane {
     pub fn select_all(&mut self) {
@@ -86,6 +89,19 @@ impl Pane {
             (y / self.metrics.height) as u16,
         )
     }
+    pub(super) fn hover_link(&mut self, hover: Option<(u16, u16)>, cx: &mut Context<Self>) {
+        if self.reading.hover == hover {
+            return;
+        }
+        self.reading.hover = hover;
+        self.reading.linked = false;
+        self.reading.lookup = None;
+        if let Some((x, y)) = hover {
+            self.terminal.send(Input::Link(x, y, false));
+        }
+        cx.notify();
+    }
+
     fn report(&self, action: Action, button: Option<Button>, pos: Point<Pixels>, m: Modifiers) {
         let (x, y) = self.relative(pos);
         let mut mods = MouseMods::empty();
@@ -126,7 +142,7 @@ impl Pane {
                 let link = command(e.modifiers) && e.button == MouseButton::Left;
                 pane.reading.local = link || e.modifiers.shift || !pane.frame.mouse_tracking;
                 if link {
-                    pane.terminal.send(Input::Link(x, y));
+                    pane.terminal.send(Input::Link(x, y, true));
                 } else if !pane.reading.local {
                     pane.reading.captured = Some(e.button);
                     pane.report(Action::Press, button(e.button), e.position, e.modifiers);
@@ -135,7 +151,16 @@ impl Pane {
                     pane.terminal.send(Input::Press(x, y, e.click_count));
                 }
             }))
-            .on_mouse_move(cx.listener(|pane, e: &MouseMoveEvent, _, _| {
+            .on_modifiers_changed(cx.listener(
+                |pane, e: &gpui_kit::ModifiersChangedEvent, w, cx| {
+                    let hover = command(e.modifiers).then(|| pane.cell_at(w.mouse_position()));
+                    pane.hover_link(hover, cx);
+                },
+            ))
+            .on_mouse_move(cx.listener(|pane, e: &MouseMoveEvent, _, cx| {
+                let hover =
+                    (command(e.modifiers) && !e.dragging()).then(|| pane.cell_at(e.position));
+                pane.hover_link(hover, cx);
                 if let Some(last) = pane.reading.drag
                     && e.dragging()
                 {
@@ -190,7 +215,11 @@ impl Pane {
                     }),
                 );
         }
-        div
+        if self.reading.linked {
+            div.cursor_pointer()
+        } else {
+            div
+        }
     }
 }
 
