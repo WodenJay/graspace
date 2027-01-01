@@ -14,6 +14,7 @@ use std::{
 
 pub struct Pane {
     pub live: bool,
+    pub(crate) running_agent: bool,
     pub frame: Arc<Frame>,
     pub focus: FocusHandle,
     pub error: Option<String>,
@@ -143,6 +144,7 @@ impl Pane {
         let family = settings.font.clone().into();
         let metrics = Metrics::new(&family, settings.font_size.into(), cx);
         let live = shell.live;
+        let running_agent = shell.session.running_agent().is_some();
         // Attach before the first layout. The measured terminal surface takes over below.
         let viewport = window.viewport_size();
         let grid = cells(
@@ -203,6 +205,7 @@ impl Pane {
         .detach();
         Self {
             live,
+            running_agent,
             metrics,
             family,
             images: Default::default(),
