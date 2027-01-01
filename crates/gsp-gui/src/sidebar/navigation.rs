@@ -305,11 +305,17 @@ impl<V: Views> Navigation<V> {
     /// is nothing else to show.
     pub fn step(&mut self, back: bool) -> bool {
         let count = self.sidebar.rows.len();
-        let next = match self.index {
-            _ if count == 0 => return false,
-            None if back => count - 1,
-            None => 0,
-            Some(i) => (i + if back { count - 1 } else { 1 }) % count,
+        let mut cursor = self.index;
+        let Some(next) = (0..count).find_map(|_| {
+            let i = match cursor {
+                None if back => count - 1,
+                None => 0,
+                Some(i) => (i + if back { count - 1 } else { 1 }) % count,
+            };
+            cursor = Some(i);
+            workspaces::visible(&self.sidebar, &self.sidebar.rows[i]).then_some(i)
+        }) else {
+            return false;
         };
         let changed = self.index.replace(next) != Some(next);
         self.browser.take().is_some() || changed

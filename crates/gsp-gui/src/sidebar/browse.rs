@@ -196,7 +196,11 @@ impl Desktop {
 
     fn open_row(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
         self.leaving_quick = self.sidebar.close_quick();
-        if !self.open(id, w, cx) {
+        let folded = self.sidebar.playground_folded
+            && self.sidebar.rows.iter().any(|row| {
+                row.session.id == id && row.session.workspace_id == gsp_core::PLAYGROUND
+            });
+        if folded || !self.open(id, w, cx) {
             self.send(Command::Restore(id), cx);
         }
     }

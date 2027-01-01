@@ -1,7 +1,7 @@
 use super::{Command, Desktop, menus::Target, view::*};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{component::input::Input, prelude::FluentBuilder, *};
-use gsp_core::{Group, Organize, Sidebar};
+use gsp_core::{Group, Organize, SessionState, Sidebar};
 
 pub(super) enum Item {
     Workspaces,
@@ -10,9 +10,18 @@ pub(super) enum Item {
     Empty(&'static str),
 }
 
+pub(super) fn visible(sidebar: &Sidebar, row: &gsp_core::SessionRow) -> bool {
+    !sidebar.playground_folded || row.group() != Group::Workspace(gsp_core::PLAYGROUND)
+}
+
 pub(super) fn items(sidebar: &Sidebar) -> Vec<Item> {
     let mut items = vec![];
-    let mut rows = sidebar.rows.iter().enumerate().peekable();
+    let mut rows = sidebar
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| visible(sidebar, row))
+        .peekable();
     if rows.peek().is_some_and(|(_, r)| r.label.pinned) {
         items.push(Item::Heading(Group::Pinned));
         while let Some((i, _)) = rows.next_if(|(_, row)| row.label.pinned) {
@@ -20,9 +29,6 @@ pub(super) fn items(sidebar: &Sidebar) -> Vec<Item> {
         }
     }
     items.push(Item::Workspaces);
-    if sidebar.workspaces.len() == 1 {
-        items.push(Item::Empty("No workspaces yet"));
-    }
     for workspace in &sidebar.workspaces {
         let group = Group::Workspace(workspace.id);
         items.push(Item::Heading(group.clone()));
@@ -36,6 +42,9 @@ pub(super) fn items(sidebar: &Sidebar) -> Vec<Item> {
         if items.len() == start {
             items.push(Item::Empty("No sessions"));
         }
+    }
+    if sidebar.workspaces.len() == 1 {
+        items.push(Item::Empty("No other workspaces"));
     }
     items
 }
@@ -204,6 +213,14 @@ impl Desktop {
                                         .test_support()
                                         .flex()
                                         .child(icon(arrow, colors.muted)),
+                                )
+                                .when(
+                                    self.sidebar.playground_folded
+                                        && self.sidebar.rows.iter().any(|row| {
+                                            row.session.workspace_id == id
+                                                && row.state() == SessionState::NeedsYou
+                                        }),
+                                    |el| el.children(marker(SessionState::NeedsYou, colors)),
                                 )
                         } else {
                             line("folder", workspace.name.clone(), colors.secondary)

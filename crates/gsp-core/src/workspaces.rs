@@ -168,7 +168,7 @@ impl Sidebar {
             Sort::Created => hits.sort_by_key(|r| std::cmp::Reverse(r.session.id)),
             Sort::Name => hits.sort_by_cached_key(|r| r.title().to_lowercase()),
         }
-        hits.sort_by_key(|r| (r.session.workspace_id == PLAYGROUND, r.session.workspace_id));
+        hits.sort_by_key(|r| r.session.workspace_id);
         hits
     }
 }

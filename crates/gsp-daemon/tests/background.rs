@@ -300,9 +300,16 @@ fn workspaces() -> io::Result<()> {
     for key in ["TEMP", "TMP", "TMPDIR"] {
         command.env(key, home.path());
     }
-    let _daemon = Daemon(command.spawn()?);
+    let mut daemon = Daemon(command.spawn()?);
     let client = connect(home.path())?;
     let first = client.sidebar()?;
+    assert!(first.playground_folded);
+    client.organize(TogglePlayground)?;
+    client.quit_all()?;
+    daemon.0.wait()?;
+    let _restarted = Daemon(command.spawn()?);
+    let client = connect(home.path())?;
+    assert!(!client.sidebar()?.playground_folded);
     assert_eq!(first.workspaces.len(), 1);
     let playground = &first.workspaces[0];
     assert_eq!(playground.name, "Playground");
@@ -333,11 +340,20 @@ fn workspaces() -> io::Result<()> {
     assert_eq!(client.add_workspace(&link)?, same);
     let sidebar = client.sidebar()?;
     assert_eq!(sidebar.selected_workspace, Some(work.id));
-    assert_eq!(sidebar.workspaces.len(), 2);
+    assert_eq!(sidebar.workspaces, [playground.clone(), same.clone()]);
     std::fs::remove_dir(&playground.directory)?;
+    client.create(client.add_workspace(home.path())?.id)?;
     let shell = client.create(playground.id)?;
     assert_eq!(shell.workspace, playground.directory);
     assert!(shell.workspace.is_dir());
+    let sidebar = client.sidebar()?;
+    assert_eq!(sidebar.rows[0].session.id, shell.id);
+    assert_eq!(
+        sidebar.page(false, "", gsp_core::Sort::Updated, None)[0]
+            .session
+            .id,
+        shell.id
+    );
     assert!(client.organize(SetPlaygroundDirectory(link)).is_err());
     let custom = home.path().join("Experiments");
     std::fs::create_dir(&custom)?;
@@ -385,6 +401,7 @@ fn playground_resume() -> io::Result<()> {
     let mut daemon = Daemon(command.spawn()?);
     let client = connect(home)?;
     let session = client.create_agent(PLAYGROUND, gsp_agents::DEFAULT.kind())?;
+    assert!(!client.sidebar()?.playground_folded);
     let original = &session.workspace;
     assert_eq!(original, &alias.join("graspace-playground"));
     // Resolve the entire path, including short ancestors like RUNNER~1 on CI.
@@ -699,13 +716,13 @@ fn archive_workspace() -> io::Result<()> {
     assert_eq!(sidebar.archived[0].session.id, busy.id);
     assert_eq!(sidebar.workspace(ws.id), &ws);
     client.organize(Unarchive(busy.id))?;
-    assert_eq!(client.sidebar()?.workspaces[0], ws);
+    assert_eq!(client.sidebar()?.workspaces[1], ws);
     client.organize(Select(busy.id))?;
     assert!(client.archive(busy.id, false)?);
     assert_eq!(client.sidebar()?.selected_workspace, Some(ws.id));
     assert!(client.archive_workspace(ws.id, false)?);
     assert_eq!(client.add_workspace(home.path())?, ws);
-    assert_eq!(client.sidebar()?.workspaces[0], ws);
+    assert_eq!(client.sidebar()?.workspaces[1], ws);
     client.quit_all()
 }
 

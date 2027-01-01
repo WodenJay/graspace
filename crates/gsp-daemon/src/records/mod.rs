@@ -107,11 +107,20 @@ impl Store {
     }
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Records {
     // Least recently active first.
     rows: Vec<Session>,
     organization: Organization,
+}
+
+impl Default for Records {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            organization: Organization::new(),
+        }
+    }
 }
 
 /// Moves a session to a terminal that was just launched for it.

@@ -67,6 +67,13 @@ pub(super) fn now_ms() -> u64 {
 }
 
 impl Organization {
+    pub(super) fn new() -> Self {
+        Self {
+            playground_folded: true,
+            ..Self::default()
+        }
+    }
+
     pub fn workspace(&self, id: u64) -> Result<Workspace, Failure> {
         if id == PLAYGROUND {
             return Ok(Workspace {
@@ -86,9 +93,9 @@ impl Organization {
     }
 
     pub(super) fn all(&self) -> Vec<Workspace> {
-        let mut list = self.workspaces.clone();
-        list.push(self.workspace(PLAYGROUND).unwrap());
-        list
+        std::iter::once(self.workspace(PLAYGROUND).unwrap())
+            .chain(self.workspaces.iter().cloned())
+            .collect()
     }
 
     fn select_workspace(&mut self, id: u64) {
@@ -197,6 +204,9 @@ impl Organization {
             self.labels.entry(id).or_default().pinned = false;
             self.archived.insert(id);
         } else {
+            if session.workspace_id == PLAYGROUND {
+                self.playground_folded = false;
+            }
             self.archived.remove(&id);
             self.archived_workspaces.remove(&session.workspace_id);
         }
@@ -206,15 +216,7 @@ impl Organization {
         let (mut rows, archived): (Vec<_>, _) = rows
             .into_iter()
             .partition(|row| !self.archived.contains(&row.session.id));
-        rows.sort_by_key(|r| {
-            if r.label.pinned {
-                0
-            } else if r.session.workspace_id == PLAYGROUND {
-                u64::MAX
-            } else {
-                r.session.workspace_id
-            }
-        });
+        rows.sort_by_key(|r| (!r.label.pinned).then_some(r.session.workspace_id));
         let (workspaces, archived_workspaces) = self
             .all()
             .into_iter()

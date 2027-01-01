@@ -5,7 +5,7 @@ Invoke-Window @(
     'key ctrl-tab', 'wait PS >', 'settle', 'capture main',
     'click kinds-1', 'settle', 'capture new', 'key escape', 'settle',
     'key ctrl-shift-f6', 'key tab', 'key tab', 'key tab', 'settle', 'capture workspaceFocus',
-    'key tab', 'key down', 'settle', 'capture rowFocus', 'key shift-f10', 'settle', 'capture menu',
+    'key tab', 'key down', 'key down', 'settle', 'capture rowFocus', 'key shift-f10', 'settle', 'capture menu',
     'key p', 'settle 2', 'capture pinning', 'settle', 'capture pinned',
     'right-click workspace-1', 'settle', 'key r', 'settle', 'capture workspace', 'key escape', 'settle',
     'key ctrl-shift-p', 'settle 1', 'capture opening', 'settle', 'capture search', 'key escape', 'settle 1', 'capture closing', 'settle',
@@ -24,9 +24,9 @@ Invoke-Window @(
     'settle', 'capture emptyActive', 'click archived', 'settle', 'capture archived'
 )
 Invoke-Window @(
-    'wait No active sessions', 'click settings', 'settle', 'click default-session', 'key end', 'key enter', 'key escape', 'settle',
+    'wait No active sessions', 'click settings', 'settle', 'click default-session', 'key end', 'key enter', 'settle', 'key escape', 'settle',
     'key ctrl-shift-n', 'wait PS >',
-    'type pwsh -NoProfile -Command Start-Sleep 20', 'key enter', 'settle',
+    'type pwsh -NoProfile -Command Start-Sleep 20', 'key enter', 'wait-child',
     'click more-3', 'key a', 'settle', 'settle', 'capture archive', 'focused cancel',
     'key tab', 'focused ok', 'key enter', 'wait No active sessions', 'settle', 'capture empty'
 )
