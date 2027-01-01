@@ -38,7 +38,8 @@ pub struct Reading {
     drag: Option<(u16, u16)>,
 }
 impl Pane {
-    pub fn select_all(&self) {
+    pub fn select_all(&mut self) {
+        self.reading.drag = None;
         self.terminal.send(Input::SelectAll);
     }
 
@@ -63,6 +64,7 @@ impl Pane {
     /// Shows the next match, or the previous one. Without a query, clears them.
     pub fn find(&mut self, back: bool, cx: &mut Context<Self>) {
         let query = self.reading.query.clone().unwrap_or_default();
+        self.reading.drag = None;
         self.terminal.send(Input::Find { query, back });
         cx.notify();
     }
@@ -93,7 +95,12 @@ impl Pane {
         self.terminal.send(Input::Mouse(action, button, mods, x, y));
     }
     fn release(&mut self, event: &MouseUpEvent) {
-        self.reading.drag = None;
+        if event.button == MouseButton::Left
+            && self.reading.drag.take().is_some()
+            && self.copy_on_select
+        {
+            self.terminal.send(Input::CopySelection);
+        }
         if self.reading.captured == Some(event.button) {
             self.reading.captured = None;
             self.report(
@@ -103,7 +110,7 @@ impl Pane {
                 event.modifiers,
             );
         }
-        self.reading.local = false;
+        self.reading.local = self.reading.drag.is_some();
     }
     pub fn surface(&self, cx: &mut Context<Self>) -> Div {
         let mut div = div()
@@ -113,6 +120,9 @@ impl Pane {
             .overflow_hidden()
             .on_any_mouse_down(cx.listener(|pane, e: &MouseDownEvent, _, _| {
                 let (x, y) = pane.cell_at(e.position);
+                if e.button == MouseButton::Left {
+                    pane.reading.drag = None;
+                }
                 let link = command(e.modifiers) && e.button == MouseButton::Left;
                 pane.reading.local = link || e.modifiers.shift || !pane.frame.mouse_tracking;
                 if link {

@@ -75,7 +75,7 @@ impl Client {
     }
 }
 
-const FORMAT: &[u8] = b"GSP-settings-3:";
+const FORMAT: &[u8] = b"GSP-settings-4:";
 
 pub fn load(home: &Path) -> io::Result<Settings> {
     Ok(crate::storage::load(&home.join("settings"), |bytes| {
@@ -99,19 +99,26 @@ pub fn load(home: &Path) -> io::Result<Settings> {
 
 fn legacy(bytes: &[u8]) -> io::Result<Settings> {
     use gsp_core::{AgentKind, ColorMode, NewButton, Theme};
-    // Format 1 tagged the v0.3.0 payload. Format 2 appended a sound preference.
-    let (bytes, notification_sounds) = if let Some(payload) = bytes.strip_prefix(b"GSP-settings-2:")
-    {
-        let (rest, sound) = payload
-            .split_last_chunk::<1>()
-            .ok_or(io::ErrorKind::InvalidData)?;
-        (rest, crate::storage::decode(sound)?)
-    } else {
-        (
-            bytes.strip_prefix(b"GSP-settings-1:").unwrap_or(bytes),
-            true,
-        )
-    };
+    // Format 1 tagged the v0.3.0 payload. Each subsequent version appended a bool.
+    let (bytes, notification_sounds, copy_on_select) =
+        if let Some(payload) = bytes.strip_prefix(b"GSP-settings-3:") {
+            let (rest, flags) = payload
+                .split_last_chunk::<2>()
+                .ok_or(io::ErrorKind::InvalidData)?;
+            let [sounds, copy] = crate::storage::decode(flags)?;
+            (rest, sounds, copy)
+        } else if let Some(payload) = bytes.strip_prefix(b"GSP-settings-2:") {
+            let (rest, sound) = payload
+                .split_last_chunk::<1>()
+                .ok_or(io::ErrorKind::InvalidData)?;
+            (rest, crate::storage::decode(sound)?, true)
+        } else {
+            (
+                bytes.strip_prefix(b"GSP-settings-1:").unwrap_or(bytes),
+                true,
+                true,
+            )
+        };
     #[derive(serde::Deserialize)]
     enum Button {
         Unset,
@@ -153,6 +160,7 @@ fn legacy(bytes: &[u8]) -> io::Result<Settings> {
         font_size,
         notifications,
         notification_sounds,
+        copy_on_select,
         color_mode: match mode {
             0 => ColorMode::System,
             1 => ColorMode::Dark,

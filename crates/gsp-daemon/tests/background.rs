@@ -138,10 +138,6 @@ fn main() -> io::Result<()> {
         ("history", Box::new(history::check)),
         ("preservation", Box::new(preservation::check)),
         ("current", Box::new(preservation::current)),
-        (
-            "previous_settings",
-            Box::new(preservation::previous_settings),
-        ),
         ("remove_agent", Box::new(remove_agent)),
     ];
     if let Some(file) = env::var_os("GSP_TEST_HERDR") {
@@ -235,6 +231,8 @@ fn lifecycle() -> io::Result<()> {
     assert_eq!(settings.color_mode, gsp_core::ColorMode::System);
     assert_eq!(settings.new_buttons, [gsp_core::NewButton::Unset; 2]);
     assert!(settings.notifications);
+    assert!(settings.copy_on_select);
+    settings.copy_on_select = false;
     settings.notifications = false;
     settings.new_buttons = [
         gsp_core::NewButton::Terminal,

@@ -2,7 +2,7 @@ $null = New-Item -ItemType File "$fixture/claude.exe"
 $null = New-Item -ItemType File "$fixture/codex.exe"
 Invoke-Window -Size small -Steps @(
     'wait PS >', 'click settings', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab',
-    'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'settle', 'capture narrow-focus', 'focused quit-all'
+    'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'settle', 'capture narrow-focus', 'focused quit-all'
 )
 Invoke-Window @(
     'wait PS >', 'key ctrl-shift-f6', 'key tab', 'key tab', 'key tab', 'key tab', 'focused add-workspace',
@@ -26,8 +26,8 @@ Invoke-Window @(
     'key tab', 'focused second-session', 'key enter', 'settle', 'key home', 'key enter', 'settle', 'focused second-session',
     'key tab', 'focused shell', 'key enter', 'settle', 'key down', 'capture shell', 'key shift-tab', 'settle', 'focused shell',
     'key enter', 'settle', 'key end', 'key enter', 'settle', 'focused shell',
-    'key tab', 'capture playgroundFolder', 'key tab', 'capture notifications',
-    'key tab', 'capture sounds', 'key tab', 'focused quit-all',
+    'key tab', 'capture playgroundFolder', 'key tab', 'capture copy-on-select',
+    'key tab', 'capture notifications', 'key tab', 'capture sounds', 'key tab', 'focused quit-all',
     'key tab', 'key tab', 'key tab', 'key enter', 'key tab', 'key tab', 'key tab', 'key tab', 'key space', 'settle', 'capture light',
     'key tab', 'key tab', 'key tab', 'key tab', 'focused font', 'key enter', 'settle', 'key down', 'capture font', 'key escape', 'settle', 'focused font',
     'key tab', 'key tab', 'key enter', 'settle', 'capture larger', 'key shift-tab', 'key shift-tab', 'focused font',

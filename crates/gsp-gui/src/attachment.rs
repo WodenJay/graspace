@@ -42,6 +42,7 @@ pub enum Input {
     Link(u16, u16),
     Press(u16, u16, usize),
     Drag(u16, u16),
+    CopySelection,
     Scroll(isize),
     ScrollTo(ScrollTarget),
     Mouse(MouseAction, Option<MouseButton>, MouseMods, f32, f32),
@@ -337,6 +338,11 @@ impl Decoder {
             Input::Image(keys) => {
                 self.draft.image();
                 return self.typed(keys);
+            }
+            Input::CopySelection => {
+                if let Some(text) = screen.copy()?.filter(|text| !text.is_empty()) {
+                    self.report(Event::Copied(text));
+                }
             }
             Input::CopyOrInterrupt => {
                 if let Some(text) = screen.copy()? {

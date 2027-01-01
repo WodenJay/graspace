@@ -7,15 +7,37 @@ use std::{env, fs, io, path::Path};
 
 // These are the formats written since then, including usage after conversion.
 pub(super) fn current() -> io::Result<()> {
+    use NewButton::{Agent, Terminal, Unset};
+    let agent = Agent(gsp_agents::DEFAULT.kind());
+    for (sample, buttons, sounds, copy_on_select) in [
+        ("settings", [agent, Unset], true, true),
+        ("settings-2", [agent, Unset], false, true),
+        ("settings-3", [agent, Unset], true, false),
+        ("settings-3-terminal", [Terminal, Unset], false, true),
+        ("settings-3-unset", [Unset, Unset], false, false),
+        ("settings-4", [agent, Terminal], true, false),
+    ] {
+        current_sample(sample, buttons, sounds, copy_on_select)?;
+    }
+    Ok(())
+}
+
+fn current_sample(
+    sample: &str,
+    new_buttons: [NewButton; 2],
+    notification_sounds: bool,
+    copy_on_select: bool,
+) -> io::Result<()> {
     let home = Home::new()?;
     let root = home.path();
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/preservation/current");
-    for name in ["sessions", "settings", "automatic-updates", "history-v7"] {
+    fs::copy(samples.join(sample), root.join("settings"))?;
+    for name in ["sessions", "automatic-updates", "history-v7"] {
         fs::copy(samples.join(name), root.join(name))?;
     }
     fs::create_dir(root.join("output"))?;
     fs::copy(samples.join("output.gz"), root.join("output/GSP11-3.gz"))?;
-    let _daemon = start(root, &env::current_exe()?)?;
+    let daemon = start(root, &env::current_exe()?)?;
     let client = connect(root)?;
     // Same synthetic records as v0.3.0, with Orchard folded and Playground moved last.
     let list = client.sidebar()?;
@@ -30,10 +52,18 @@ pub(super) fn current() -> io::Result<()> {
     assert!(list.rows[0].label.pinned);
     assert_eq!(
         client.settings()?,
-        synthetic_settings([
-            NewButton::Agent(gsp_agents::DEFAULT.kind()),
-            NewButton::Terminal
-        ])
+        Settings {
+            shell: None,
+            font: "Synthetic".into(),
+            font_size: 17,
+            color_mode: ColorMode::System,
+            dark_theme: Theme::Dark,
+            light_theme: Theme::Light,
+            new_buttons,
+            notifications: true,
+            notification_sounds,
+            copy_on_select,
+        }
     );
     assert!(!client.updates()?.automatic);
     let rows = history::totals(&client)?;
@@ -41,54 +71,7 @@ pub(super) fn current() -> io::Result<()> {
     assert!(rows.iter().any(|r| r.model == "deleted" && r.tokens == 37));
     assert!(rows.iter().any(|r| r.model == "present" && r.tokens == 21));
     assert_eq!(saved_output(root, 3)?, b"before");
-    client.quit_all()
-}
-
-fn synthetic_settings(new_buttons: [NewButton; 2]) -> Settings {
-    Settings {
-        shell: None,
-        font: "Synthetic".into(),
-        font_size: 17,
-        color_mode: ColorMode::System,
-        dark_theme: Theme::Dark,
-        light_theme: Theme::Light,
-        new_buttons,
-        notifications: true,
-        notification_sounds: true,
-    }
-}
-
-pub(super) fn previous_settings() -> io::Result<()> {
-    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/preservation");
-    for (name, first, sounds) in [
-        (
-            "settings-1",
-            NewButton::Agent(gsp_agents::DEFAULT.kind()),
-            true,
-        ),
-        (
-            "settings-2",
-            NewButton::Agent(gsp_agents::DEFAULT.kind()),
-            false,
-        ),
-        ("settings-2-terminal", NewButton::Terminal, true),
-        ("settings-2-unset", NewButton::Unset, false),
-    ] {
-        let home = Home::new()?;
-        fs::copy(samples.join(name), home.path().join("settings"))?;
-        let _daemon = start(home.path(), &env::current_exe()?)?;
-        let client = connect(home.path())?;
-        assert_eq!(
-            client.settings()?,
-            Settings {
-                notification_sounds: sounds,
-                ..synthetic_settings([first, NewButton::Unset])
-            },
-            "{name}"
-        );
-        client.quit_all()?;
-    }
-    Ok(())
+    disable_and_restart(root, daemon, client)
 }
 
 pub(super) fn check() -> io::Result<()> {
@@ -101,7 +84,7 @@ pub(super) fn check() -> io::Result<()> {
     old.0.kill()?;
     old.0.wait()?;
     install(root)?;
-    let _daemon = start(root, &binary)?;
+    let daemon = start(root, &binary)?;
     let client = connect(root)?;
     sidebar(&client)?;
     settings(&client)?;
@@ -125,7 +108,18 @@ pub(super) fn check() -> io::Result<()> {
     assert_eq!(saved_output(root, 3)?, b"Final shell");
     let earlier = previous_shells(root, 3).collect::<io::Result<Vec<_>>>()?;
     assert_eq!(earlier, [b"First shell".as_slice(), b"Second shell"]);
-    client.quit_all()
+    disable_and_restart(root, daemon, client)
+}
+
+fn disable_and_restart(root: &Path, daemon: super::Daemon, client: Client) -> io::Result<()> {
+    let mut settings = client.settings()?;
+    settings.copy_on_select = false;
+    client.set_settings(&settings)?;
+    drop(daemon);
+    let _restarted = start(root, &env::current_exe()?)?;
+    let restored = connect(root)?;
+    assert_eq!(restored.settings()?, settings);
+    restored.quit_all()
 }
 
 fn install(root: &Path) -> io::Result<()> {
@@ -220,6 +214,7 @@ fn settings(client: &Client) -> io::Result<()> {
             ],
             notifications: false,
             notification_sounds: true,
+            copy_on_select: true,
         }
     );
     assert!(!client.updates()?.automatic);

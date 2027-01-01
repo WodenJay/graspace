@@ -339,6 +339,7 @@ pub async fn drive(
         window.render_frame(cx);
     })?;
     let mut remembered = None;
+    let mut held_button = MouseButton::Left;
     for step in steps {
         let (op, value) = step.split_once(' ').unwrap_or((&step, ""));
         match op {
@@ -348,6 +349,7 @@ pub async fn drive(
                 match op {
                     "hover" => w.hover(id, cx),
                     "hold" => {
+                        held_button = MouseButton::Left;
                         w.hover(id, cx);
                         w.dispatch_event(
                             MouseDownEvent {
@@ -364,11 +366,73 @@ pub async fn drive(
                     _ => w.click(id, cx),
                 }
             })?,
+            "press-cell" | "drag-cell" | "selected" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                let pane = desktop
+                    .read(cx)
+                    .pane
+                    .as_ref()
+                    .context("no terminal")?
+                    .read(cx);
+                let (coords, mode) = value.split_once(':').unwrap_or((value, ""));
+                let (x, y) = coords.split_once(' ').context("expected column and row")?;
+                let (x, y) = (x.parse::<usize>()?, y.parse::<usize>()?);
+                let position = pane.reading.origin.get()
+                    + point(
+                        px((x as f32 + 0.5) * pane.metrics.width),
+                        px((y as f32 + 0.5) * pane.metrics.height),
+                    );
+                match op {
+                    "selected" => {
+                        ensure!(pane.frame.rows[y][x].selected, "not selected at {x} {y}")
+                    }
+                    "press-cell" => {
+                        let mut event = MouseDownEvent {
+                            position,
+                            button: MouseButton::Left,
+                            click_count: 1,
+                            ..Default::default()
+                        };
+                        match mode {
+                            "" => (),
+                            "double" => event.click_count = 2,
+                            "triple" => event.click_count = 3,
+                            "shift" => event.modifiers.shift = true,
+                            "ctrl" => event.modifiers.control = true,
+                            "right" => event.button = MouseButton::Right,
+                            "middle" => event.button = MouseButton::Middle,
+                            _ => bail!("unknown mouse gesture: {mode}"),
+                        }
+                        held_button = event.button;
+                        w.dispatch_event(event.to_platform_input(), cx);
+                    }
+                    _ => {
+                        w.dispatch_event(
+                            MouseMoveEvent {
+                                position,
+                                pressed_button: Some(MouseButton::Left),
+                                ..Default::default()
+                            }
+                            .to_platform_input(),
+                            cx,
+                        );
+                    }
+                }
+                anyhow::Ok(())
+            })??,
+            "select-all" => cx.update(|cx| {
+                let pane = desktop.read(cx).pane.clone().expect("terminal");
+                pane.update(cx, |pane, _| pane.select_all());
+            }),
             "release" => handle.update(cx, |_, w, cx| {
                 w.dispatch_event(
                     MouseUpEvent {
-                        position: w.mouse_position(),
-                        button: MouseButton::Left,
+                        position: if value == "outside" {
+                            Point::default()
+                        } else {
+                            w.mouse_position()
+                        },
+                        button: held_button,
                         click_count: 1,
                         ..Default::default()
                     }
@@ -524,12 +588,14 @@ pub async fn drive(
                 let element = w.try_find(SharedString::from(value.to_owned()));
                 ensure!(
                     element.is_some_and(|el| {
-                        let bounds = el.bounds();
+                        // Revealing focus at a viewport edge can leave fractional layout noise.
+                        let bounds = el.bounds().to_device_pixels(w.scale_factor());
+                        let viewport = w.viewport_size().to_device_pixels(w.scale_factor());
                         el.visible()
-                            && bounds.left() >= px(0.)
-                            && bounds.right() <= w.viewport_size().width
-                            && bounds.top() >= px(0.)
-                            && bounds.bottom() <= w.viewport_size().height + px(0.001)
+                            && bounds.left() >= DevicePixels(0)
+                            && bounds.right() <= viewport.width
+                            && bounds.top() >= DevicePixels(0)
+                            && bounds.bottom() <= viewport.height
                             && el.focused() == Some(true)
                     }),
                     "expected focus on {value}, bounds {:?}, viewport {:?}",
@@ -630,6 +696,17 @@ pub async fn drive(
                     let pane = desktop.read(cx).pane.clone().expect("live terminal");
                     text_input(op, value, pane, w, cx)
                 })??,
+            "clipboard" => {
+                cx.update(|cx| cx.set_global(Clipboard(ClipboardItem::new_string(value.into()))))
+            }
+            "expect-clipboard" => cx.update(|cx| {
+                let actual = cx.try_global::<Clipboard>().and_then(|item| item.0.text());
+                ensure!(
+                    actual.as_deref() == Some(value),
+                    "expected clipboard {value:?}, got {actual:?}"
+                );
+                anyhow::Ok(())
+            })?,
             "paste" | "paste-image" => handle.update(cx, |_, w, cx| {
                 let mut item = ClipboardItem { entries: vec![] };
                 if !value.is_empty() {
