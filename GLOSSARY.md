@@ -5,7 +5,7 @@
 ## Language
 
 **Session**:
-One row in the sidebar, which can be pinned and renamed. It belongs to exactly one **Workspace** and is either an **Agent Session** or a **Terminal Session**.
+One row in the **Sidebar**, which can be pinned and renamed. It belongs to exactly one **Workspace** and is either an **Agent Session** or a **Terminal Session**.
 _Avoid_: Chat, tab
 
 **Agent Session**:
@@ -20,8 +20,16 @@ _Avoid_: Shell session
 The area of the window that displays one **Session**.
 _Avoid_: Panel, view
 
+**Sidebar**:
+The strip on the left of the window that lists **Workspaces** and their open **Sessions**.
+_Avoid_: Navigation, left panel
+
+**Quick Search**:
+The box over the window that finds a **Session**, open or archived, by its name or its **Workspace** and opens it.
+_Avoid_: Search, command palette, finder
+
 **Workspace**:
-A directory in the sidebar that its **Sessions** start in. A directory has at most one **Workspace**.
+A directory in the **Sidebar** that its **Sessions** start in. A directory has at most one **Workspace**.
 _Avoid_: Project, folder, root
 
 **Overview**:
