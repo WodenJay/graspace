@@ -7,6 +7,7 @@ use crate::{
     backend::{Feed, Terminals},
     foreground::Foreground,
     records::Store,
+    sessions::{Endings, Exit},
 };
 use gsp_agents::{Conversations, Messages, Parser, Report};
 use gsp_core::{Activity, Notification, Session, Status};
@@ -17,7 +18,7 @@ use std::{
     sync::{Arc, Weak},
     time::{Duration, Instant},
 };
-use tracker::{Event, Tracker};
+use tracker::{Event, Seen, Tracker};
 pub use turn::View;
 
 type Tagged = (gsp_core::AgentKind, Report);
@@ -39,12 +40,6 @@ struct Viewed {
     attention: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Exit {
-    TerminalClosed,
-    ReturnedToShell,
-}
-
 pub struct Observers {
     pub(crate) conversations: Conversations,
     terminals: HashMap<String, Observer>,
@@ -53,8 +48,6 @@ pub struct Observers {
     // The feeds have moved past these, so both outlive a failed check.
     due: Vec<(String, Vec<Tagged>)>,
     notifications: Vec<Notification>,
-    pub exited: Vec<(String, Exit)>,
-    pub waiting: HashMap<String, Instant>,
 }
 
 impl Observers {
@@ -66,8 +59,6 @@ impl Observers {
             check_at: None,
             due: Vec::new(),
             notifications: Vec::new(),
-            exited: Vec::new(),
-            waiting: HashMap::new(),
         }
     }
 
@@ -158,12 +149,12 @@ impl Observers {
         &mut self,
         terminals: &impl Terminals,
         records: &mut Store,
-        output: &crate::output::Output,
+        endings: &mut Endings,
         now: Instant,
     ) -> io::Result<Vec<Notification>> {
         records.flush()?;
         if self.notifications.is_empty() {
-            self.check(terminals, records, output, now)?;
+            self.check(terminals, records, endings, now)?;
             records.flush()?;
         }
         Ok(std::mem::take(&mut self.notifications))
@@ -173,7 +164,7 @@ impl Observers {
         &mut self,
         terminals: &impl Terminals,
         records: &mut Store,
-        output: &crate::output::Output,
+        endings: &mut Endings,
         now: Instant,
     ) -> io::Result<()> {
         let periodic = self.check_at.is_none_or(|at| at <= now);
@@ -182,7 +173,7 @@ impl Observers {
             if periodic {
                 self.check_at = Some(now + Duration::from_millis(500));
             }
-            self.collect(terminals, records, output, periodic, now);
+            self.collect(terminals, records, &endings.output, periodic, now);
         }
         let lost = periodic && self.terminals.values().any(|o| o.feed.is_none());
         if self.due.is_empty() && !lost {
@@ -194,7 +185,8 @@ impl Observers {
             .map(|(terminal, reports)| {
                 let row = records.at(&terminal);
                 let (Some(row), Some(state)) = (row, live.get(&terminal)) else {
-                    return (terminal, Foreground::Unknown, Vec::new());
+                    let (foreground, events) = (Foreground::Unknown, Vec::new());
+                    return (terminal, Seen { foreground, events });
                 };
                 let foreground = Foreground::read(terminals, row, state);
                 let trust = |(kind, report)| {
@@ -211,21 +203,22 @@ impl Observers {
                         &mut events,
                     );
                 }
-                (terminal, foreground, events)
+                (terminal, Seen { foreground, events })
             })
             .collect();
+        let mut closed = Vec::new();
         if !due.is_empty() {
             records.observe(|records| {
-                for (terminal, foreground, events) in due {
+                for (terminal, seen) in due {
+                    let foreground = seen.foreground;
                     let observer = self.terminals.get_mut(&terminal).unwrap();
 
                     let messages = &mut observer.messages;
                     self.notifications.extend(observer.tracker.check(
                         records,
                         &terminal,
-                        events,
+                        seen,
                         &live,
-                        foreground,
                         now,
                         |row| {
                             let kind = row.agent.as_ref().map(|a| a.kind);
@@ -238,7 +231,10 @@ impl Observers {
                     ));
                     if let Some(agent) = records.at(&terminal).and_then(|r| r.agent.as_ref()) {
                         match live.get(&terminal) {
-                            None => self.exited.push((terminal, Exit::TerminalClosed)),
+                            None => {
+                                endings.exited(terminal.clone(), Exit::TerminalClosed);
+                                closed.push(terminal);
+                            }
                             Some(_)
                                 if matches!(foreground, Foreground::Prompt)
                                     && let gsp_core::Launch::InShell(pid) = agent.launch
@@ -247,7 +243,7 @@ impl Observers {
                                         .reporter
                                         .is_some_and(|p| p != pid && terminals.alive(p)) =>
                             {
-                                self.exited.push((terminal, Exit::ReturnedToShell));
+                                endings.exited(terminal, Exit::ReturnedToShell);
                                 observer.tracker.turn.reset();
                                 observer.messages = None;
                             }
@@ -257,10 +253,8 @@ impl Observers {
                 }
             });
         }
-        for (terminal, exit) in &self.exited {
-            if *exit == Exit::TerminalClosed {
-                self.terminals.remove(terminal);
-            }
+        for terminal in closed {
+            self.terminals.remove(&terminal);
         }
         if lost {
             self.terminals.retain(|terminal, observer| {

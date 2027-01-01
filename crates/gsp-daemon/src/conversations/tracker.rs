@@ -25,6 +25,12 @@ pub enum Event {
     },
 }
 
+/// What a terminal runs, and what it reported about that.
+pub struct Seen {
+    pub foreground: Foreground,
+    pub events: Vec<(gsp_core::AgentKind, Event)>,
+}
+
 /// Decides what one terminal's reports and state mean for its session.
 #[derive(Default)]
 pub struct Tracker {
@@ -43,9 +49,8 @@ impl Tracker {
         &mut self,
         records: &mut Records,
         terminal: &str,
-        events: Vec<(gsp_core::AgentKind, Event)>,
+        Seen { foreground, events }: Seen,
         live: &Live,
-        foreground: Foreground,
         now: Instant,
         sent: impl FnOnce(&Session) -> bool,
     ) -> Option<Notification> {
@@ -261,12 +266,14 @@ mod tests {
             self.tracker.check(
                 records,
                 terminal,
-                events
-                    .into_iter()
-                    .map(|e| (gsp_agents::DEFAULT.kind(), e))
-                    .collect(),
+                Seen {
+                    foreground,
+                    events: events
+                        .into_iter()
+                        .map(|e| (gsp_agents::DEFAULT.kind(), e))
+                        .collect(),
+                },
                 &self.live,
-                foreground,
                 now,
                 |_| false,
             )

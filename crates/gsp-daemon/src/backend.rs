@@ -266,6 +266,23 @@ impl Backend {
     }
 }
 
+const AGENT_ATTEMPTS: u32 = 120;
+
+/// Whether all of them closed by themselves in time.
+fn closed(rpc: &mut Connection, terminals: &[&String], attempts: u32) -> io::Result<bool> {
+    for _ in 0..attempts {
+        std::thread::sleep(Duration::from_millis(25));
+        let live = rpc.live_terminals()?;
+        if terminals
+            .iter()
+            .all(|terminal| !live.contains_key(*terminal))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Terminals for Backend {
     fn query(
         &self,
@@ -452,12 +469,13 @@ impl Terminals for Backend {
             let exit = if at_prompt { "\x03\x04" } else { "\x03" };
             let _ = rpc.send(terminal, exit);
         }
-        let attempts = if session.agent.is_some() { 120 } else { 20 };
-        for _ in 0..attempts {
-            std::thread::sleep(Duration::from_millis(25));
-            if !rpc.live_terminals()?.contains_key(terminal) {
-                return Ok(());
-            }
+        let attempts = if session.agent.is_some() {
+            AGENT_ATTEMPTS
+        } else {
+            20
+        };
+        if closed(&mut rpc, &[terminal], attempts)? {
+            return Ok(());
         }
         rpc.kill(terminal)
     }
@@ -474,13 +492,8 @@ impl Terminals for Backend {
             drop(rpc);
             self.interrupt_agents(agents.iter().map(|&row| (row, &live[&row.terminal])));
             rpc = self.control()?;
-            for _ in 0..120 {
-                std::thread::sleep(Duration::from_millis(25));
-                let live = rpc.live_terminals()?;
-                if agents.iter().all(|row| !live.contains_key(&row.terminal)) {
-                    break;
-                }
-            }
+            let terminals: Vec<_> = agents.iter().map(|row| &row.terminal).collect();
+            closed(&mut rpc, &terminals, AGENT_ATTEMPTS)?;
         }
         rpc.stop(self.pid)?;
         if let Some(child) = &mut self.child {

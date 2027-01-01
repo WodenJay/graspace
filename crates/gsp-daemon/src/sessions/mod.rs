@@ -1,10 +1,10 @@
 //! Keeps running terminals, their observers and the saved records in step.
 use crate::{
     backend::{Backend, Terminals},
-    conversations::{Exit, Observers, View},
+    conversations::{Observers, View},
     foreground::Foreground,
     output::Output,
-    records::{Store, relaunch},
+    records::{Records, Store, relaunch},
 };
 use gsp_core::{ListTarget, Notification, Organize, Removal, Session, SessionRow, Sidebar};
 use std::{
@@ -13,14 +13,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod endings;
 mod lifecycle;
+pub use endings::{Endings, Exit};
 
 #[cfg(test)]
 mod tests;
 
 pub struct Sessions<B = Backend> {
     backend: B,
-    output: Output,
+    endings: Endings,
     records: Store,
     observers: Observers,
     retry: Retry,
@@ -84,47 +86,8 @@ impl<B: Terminals> Sessions<B> {
         self.keep_ended();
         *notifications =
             self.observers
-                .drain(&self.backend, &mut self.records, &self.output, now)?;
-        while let Some((terminal, exit)) = self.observers.exited.last().cloned() {
-            if let Some(row) = self.records.at(&terminal) {
-                if self.observers.conversations.unused(row) {
-                    let id = row.id;
-                    let direct = row
-                        .agent
-                        .as_ref()
-                        .is_some_and(|a| a.launch == gsp_core::Launch::Direct);
-                    self.records.change(|r| r.drop_agent(id))?;
-                    if direct {
-                        self.observers
-                            .waiting
-                            .insert(terminal, now + Duration::from_secs(1));
-                    }
-                } else if exit == Exit::ReturnedToShell {
-                    let mut shell = row.clone();
-                    shell.agent = None;
-                    self.stop_terminal(&shell, true)?;
-                    self.output.keep(row);
-                }
-            }
-            self.observers.exited.pop();
-        }
-        // herdr-core may publish the snapshot just after removing the PTY.
-        // Retain its address without blocking unrelated sessions.
-        let mut waiting = std::mem::take(&mut self.observers.waiting);
-        waiting.retain(|terminal, deadline| {
-            let Some(row) = self.records.at(terminal) else {
-                return false;
-            };
-            self.output.keep(row);
-            if now < *deadline && !self.output.copied(row) {
-                return true;
-            }
-            // Failed launches leave the ended row available for New shell.
-            let _ = self.reopen(row.id, true, shell);
-            false
-        });
-        self.observers.waiting = waiting;
-        Ok(())
+                .drain(&self.backend, &mut self.records, &mut self.endings, now)?;
+        self.settle(now, shell)
     }
 
     pub fn running(&self) -> io::Result<usize> {

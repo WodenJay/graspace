@@ -128,7 +128,7 @@ impl Terminals for Fake {
 fn open(home: &Path, backend: Fake) -> io::Result<Sessions<Fake>> {
     Ok(Sessions {
         records: Store::load(home)?,
-        output: Output::new(home, Some(backend.screens.clone())),
+        endings: Endings::new(Output::new(home, Some(backend.screens.clone()))),
         backend,
         observers: Observers::new(Conversations::in_agent_directory(home.join("adapter"))),
         retry: Retry::default(),
@@ -252,20 +252,29 @@ fn typed_pi_keeps_resume_when_its_first_report_is_unreadable() {
 }
 
 #[test]
-fn a_shell_that_cannot_stop_does_not_swallow_a_notification() {
+fn a_shell_that_cannot_stop_holds_up_nothing_else() {
     let mut desk = Desk::new();
     let shell = desk.start(false).id;
     desk.enter_pi();
     desk.report("t1", &desk.resume("missing"));
     let agent = desk.start(true).id;
+    let unused = desk.start(true).id;
     desk.sessions.backend.stuck = true;
+    desk.sessions.backend.live.borrow_mut().remove("t3");
     desk.set("t1", |t| t.at_root = Some(true));
     desk.status("t2", "done", 1);
     let heard: Vec<_> = desk.tick().iter().map(|n| n.session).collect();
     assert_eq!(heard, [agent]);
     assert!(desk.tick().is_empty());
+    desk.tick();
+    desk.tick();
+    assert!(desk.row(unused).live, "continues as a shell");
 
+    desk.enter_pi();
     desk.sessions.backend.stuck = false;
+    desk.tick();
+    assert!(desk.row(shell).live, "in use again");
+    desk.set("t1", |t| t.at_root = Some(true));
     desk.tick();
     assert!(!desk.row(shell).live);
 }
