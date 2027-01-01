@@ -3,8 +3,11 @@ param([string]$Name)
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $PSScriptRoot 'ui-smoke'
 $all = @(Get-ChildItem "$root/scenarios" -Filter '*.ps1' -File | Sort-Object Name)
-$selected = @($all | Where-Object { !$Name -or $_.BaseName -eq $Name })
-if (!$selected -or $args) { throw "Choose a scenario: $($all.BaseName -join ', ')" }
+$names = $PSBoundParameters.ContainsKey('Name') ? ($Name -split ',').Trim() : $all.BaseName
+foreach ($scenario in $names) {
+    if ($args -or $scenario -notin $all.BaseName) { throw "Choose scenarios: $($all.BaseName -join ', ')" }
+}
+$selected = @($all | Where-Object { $_.BaseName -in $names })
 . "$root/fixture.ps1"
 . "$root/window.ps1"
 Invoke-SmokeTests $selected

@@ -16,7 +16,17 @@ fn hidden() -> io::Result<Command> {
 // The supervisor owns the files outside the test process tree. Its stdin reaches
 // EOF even when the runner is forcibly terminated and no destructors run.
 pub fn run() -> io::Result<()> {
-    let mut supervisor = hidden()?.arg("supervise").stdin(Stdio::piped()).spawn()?;
+    let mut command = hidden()?;
+    command.arg("--gsp-supervise");
+    // Cargo also forwards unrelated workspace filters and libtest flags here.
+    let mut args = env::args().skip(1);
+    if args.next().as_deref() == Some("--scenario") {
+        if args.len() == 0 {
+            return Err(io::Error::other("expected background scenario name"));
+        }
+        command.args(args);
+    }
+    let mut supervisor = command.stdin(Stdio::piped()).spawn()?;
     let _lease = supervisor.stdin.take();
     check(supervisor.wait()?)
 }
@@ -37,7 +47,8 @@ pub fn supervise() -> io::Result<()> {
     let log = root.path().join("upgrade.log");
     std::fs::File::create(&log)?;
     let mut tests = hidden()?
-        .arg("tests")
+        .arg("--gsp-tests")
+        .args(env::args_os().skip(2))
         .env("GSP_TEST_ROOT", root.path())
         .env("OPENCODE_DB", root.path().join("opencode.db"))
         .env_remove("OPENCODE_CLI_CONFIG_CONTENT")

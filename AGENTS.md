@@ -3,7 +3,7 @@
 ## Development Rules
 
 - Follow `CODING_STANDARDS.md` when writing code.
-- Before creating or switching branches or working with worktrees, read `docs/agents/worktree-rules.md`.
+- Before creating or switching branches or working with worktrees, read `docs/agents/worktree-rules.md`. For worktree implementation (including /implement-worktree), follow **Finish the task** there through branch CI and linked issue closure.
 - Follow /caveman-commit skill for commit messages.
 - Before completing a Rust task, run `cargo fmt --all` and `cargo clippy --all-targets --all-features -- -D warnings`.
 - Test Windows locally. Test Linux and macOS only in GitHub Actions, never in local WSL or VMs.

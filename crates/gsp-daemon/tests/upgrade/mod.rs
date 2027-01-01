@@ -96,7 +96,7 @@ pub fn cleanup() -> io::Result<()> {
         (blocked, handle)
     };
     let exe = active.join(format!("{bin}{daemon}"));
-    fs::copy(env!("CARGO_BIN_EXE_gsp-daemon"), &exe)?;
+    fs::copy(super::daemon_exe(), &exe)?;
     let mut running = Daemon(command(&exe, home.path()).env("GSP_HERDR", &stub).spawn()?);
     let client = connect(home.path())?;
     assert!(old.is_dir());

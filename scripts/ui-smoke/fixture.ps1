@@ -46,14 +46,9 @@ function Invoke-Scenario($Scenario, $snapshot, $fixture) {
 }
 
 function Invoke-SmokeTests($Scenarios) {
-    $suite = Join-Path ([IO.Path]::GetTempPath()) "graspace-$([guid]::NewGuid())"
-    $start = [Diagnostics.ProcessStartInfo]::new("$PSHOME/pwsh.exe")
-    $start.CreateNoWindow = $true
-    $start.UseShellExecute = $false
-    $start.RedirectStandardInput = $true
-    foreach ($arg in '-NoProfile','-File',"$PSScriptRoot/cleanup.ps1",$suite) { $start.ArgumentList.Add($arg) }
-    $cleaner = [Diagnostics.Process]::Start($start)
-    try {
+    . "$PSScriptRoot/../test-directory.ps1"
+    Invoke-WithTestDirectory {
+        param($suite)
         $snapshot = "$suite/bin"
         $null = New-Item -ItemType Directory $snapshot -Force
         Build-Fixture $snapshot
@@ -65,15 +60,5 @@ function Invoke-SmokeTests($Scenarios) {
             Remove-Item -Recurse -Force -LiteralPath $fixture -ErrorAction SilentlyContinue
             Write-Host "Passed $($scenario.BaseName)"
         }
-    } finally {
-        $cleaner.StandardInput.Close()
-        if (!$cleaner.WaitForExit(15000)) {
-            $cleaner.Kill()
-            Remove-Item -Recurse -Force -LiteralPath $suite
-            throw 'Fixture cleanup timed out'
-        }
-        $code = $cleaner.ExitCode
-        $cleaner.Dispose()
-        if ($code -or (Test-Path $suite)) { throw "Could not clean $suite" }
     }
 }

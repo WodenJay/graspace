@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   changes:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
+    if: github.event_name == 'push' && !github.event.deleted
     runs-on: ubuntu-latest
     outputs:
       package: ${{ steps.changes.outputs.package }}
@@ -28,13 +28,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Test installs when installation or stored data changes. Releases always test them.
-          # A cancelled push may have changed the installer even if this push didn't.
-          base=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty')
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            # Include changes from cancelled pushes.
+            base=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty')
+          else
+            # Local main can be ahead of origin/main. Compare the whole task, not just its last push.
+            base=$(git log -1 --format='%(trailers:key=CI-Base,valueonly)')
+            if [[ -z "$base" ]]; then base=$(git merge-base origin/main HEAD || true); fi
+          fi
           package=true
-          if [[ -n "$base" ]] && git merge-base --is-ancestor "$base" HEAD &&
+          if [[ "$base" =~ ^[0-9a-f]{40}$ && "$base" != "$GITHUB_SHA" ]] &&
+            git merge-base --is-ancestor "$base" HEAD &&
             git diff --quiet "$base" HEAD -- \
+              Cargo.lock Cargo.toml ':(glob)crates/**/Cargo.toml' \
               .github/workflows icons scripts/icons.py scripts/release scripts/bundle-herdr.ps1 \
-              crates/{gsp-core,gsp-agents,gsp-terminal,gsp-daemon}/src crates/gsp-daemon/tests/{updates,upgrade*,preservation}; then
+              crates/{gsp-core,gsp-agents,gsp-terminal,gsp-daemon}/src \
+              crates/gsp-daemon/tests/{background.rs,common,updates,upgrade*,preservation}; then
             package=false
           fi
           echo "package=$package" >> "$GITHUB_OUTPUT"

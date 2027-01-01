@@ -11,8 +11,40 @@ $main = Split-Path $common
 $isolated = $args[0] -eq '-Isolated'
 $arguments = $args
 if ($isolated) { $arguments = @($args | Select-Object -Skip 1) }
+# Only intercept the standard invocation. Leave custom profiles, targets and Cargo flags to Cargo.
+$backgroundTest = $arguments[0] -eq 'test' -and $arguments[1] -eq '--test' -and
+    $arguments[2] -eq 'background' -and ($arguments.Count -eq 3 -or $arguments[3] -eq '--')
+if ($backgroundTest -and $arguments.Count -gt 4 -and $arguments[4] -notlike '-*') {
+    $arguments = $arguments[0..3] + '--scenario' + $arguments[4..($arguments.Count - 1)]
+}
+if ($backgroundTest -and !$isolated -and $repo -ne $main) {
+    . "$PSScriptRoot/test-directory.ps1"
+    Invoke-WithTestDirectory {
+        param($suite)
+        & "$PSScriptRoot/cargo-worktree.ps1" build-background $suite
+        if ($LASTEXITCODE) { throw 'Background build failed' }
+        $filters = @($arguments | Select-Object -Skip 4)
+        $oldDaemon = $env:GSP_TEST_DAEMON
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        Push-Location "$repo/crates/gsp-daemon"
+        try {
+            $env:GSP_TEST_DAEMON = "$suite/gsp-daemon.exe"
+            # PowerShell otherwise returns immediately for this Windows GUI-subsystem binary.
+            & "$suite/background.exe" @filters | Out-Host
+        } finally {
+            Pop-Location
+            $env:GSP_TEST_DAEMON = $oldDaemon
+            [Console]::Error.WriteLine("[worktree] Background tests outside lock: $($timer.Elapsed.TotalSeconds.ToString('F1'))s")
+        }
+    }
+    exit $LASTEXITCODE
+}
 $snapshot = $null
-if ($arguments[0] -eq 'build-smoke') {
+$background = $arguments[0] -eq 'build-background'
+if ($background) {
+    $snapshot = $arguments[1]
+    $arguments = @('test', '--test', 'background', '--no-run', '--message-format=json-render-diagnostics')
+} elseif ($arguments[0] -eq 'build-smoke') {
     $snapshot = $arguments[1]
     $arguments = @('build', '--workspace')
 }
@@ -103,7 +135,9 @@ function Invoke-SharedCargo {
     }
     if ($clean -and [IO.Directory]::Exists($target)) {
         # Cargo handles downstream rebuilds. Cleaning also resolves Cargo.lock.
+        $cleanTimer = [Diagnostics.Stopwatch]::StartNew()
         & cargo.exe clean @clean --profile $profile @targetFlags @resolutionFlags
+        [Console]::Error.WriteLine("[worktree] Clean: $($cleanTimer.Elapsed.TotalSeconds.ToString('F1'))s")
         if ($LASTEXITCODE) { return }
     }
 
@@ -181,10 +215,12 @@ try {
     $retry = $false
     $locked = $null
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
-        # Cargo drops its own lock before tests exit. UI smoke locks only through the fixture copy.
+        # Snapshot runs need the lock only through the fixture copy.
+        $executables = @{}
         $mutex = $null
         if ($program -eq 'cargo.exe') {
             $mutex = & "$PSScriptRoot\enter-worktree-lock.ps1" -Target ($explicitTarget ?? $env:CARGO_TARGET_DIR)
+            $held = [Diagnostics.Stopwatch]::StartNew()
         }
         try {
             # Only repeated builds benefit from incremental state. sccache still caches dependencies.
@@ -210,17 +246,27 @@ try {
                 if ($_ -is [System.Management.Automation.ErrorRecord]) {
                     if ("$_" -match 'sccache:.*os error 206') { $retry = $true }
                     [Console]::Error.WriteLine("$_")
+                } elseif ($background) {
+                    $artifact = $_ | ConvertFrom-Json
+                    if ($artifact.executable) { $executables[$artifact.target.name] = $artifact.executable }
                 } else {
                     $_
                 }
             }
-            if (!$LASTEXITCODE -and $snapshot) {
+            if (!$LASTEXITCODE -and $background) {
+                Copy-Item -LiteralPath $executables['background'] "$snapshot/background.exe"
+                Copy-Item -LiteralPath $executables['gsp-daemon'] "$snapshot/gsp-daemon.exe"
+            } elseif (!$LASTEXITCODE -and $snapshot) {
                 # Snapshot the successful target (including a retry) before releasing its lock.
                 $debug = Join-Path $env:CARGO_TARGET_DIR 'debug'
                 Copy-Item "$debug/gsp-gui.exe","$debug/gsp-daemon.exe" $snapshot
             }
         } finally {
-            if ($mutex) { $mutex.ReleaseMutex(); $mutex.Dispose() }
+            if ($mutex) {
+                $mutex.ReleaseMutex()
+                $mutex.Dispose()
+                [Console]::Error.WriteLine("[worktree] Held build lock: $($held.Elapsed.TotalSeconds.ToString('F1'))s")
+            }
         }
         if ($attempt -or !$LASTEXITCODE -or !($locked -or $retry)) { exit $LASTEXITCODE }
         if ($locked) {

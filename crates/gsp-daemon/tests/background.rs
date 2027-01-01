@@ -55,8 +55,15 @@ impl Drop for Daemon {
     }
 }
 
+fn daemon_exe() -> std::path::PathBuf {
+    // The worktree wrapper releases the shared build lock after copying both binaries.
+    env::var_os("GSP_TEST_DAEMON")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_gsp-daemon").into())
+        .into()
+}
+
 fn daemon_command(home: &Path, binary: &Path) -> io::Result<Command> {
-    configured_command(home, binary, Command::new(env!("CARGO_BIN_EXE_gsp-daemon")))
+    configured_command(home, binary, Command::new(daemon_exe()))
 }
 
 fn configured_command(home: &Path, binary: &Path, mut command: Command) -> io::Result<Command> {
@@ -98,9 +105,7 @@ fn start(home: &Path, binary: &Path) -> io::Result<Daemon> {
 
 fn upgrade_command(home: &Path, binary: &Path) -> io::Result<Command> {
     let mut command = daemon_command(home, binary)?;
-    command
-        .arg("--upgrade")
-        .arg(env!("CARGO_BIN_EXE_gsp-daemon"));
+    command.arg("--upgrade").arg(daemon_exe());
     Ok(command)
 }
 
@@ -120,8 +125,8 @@ fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
         Some("serve") => return stub(),
         Some("sound-daemon") => return sounds::daemon(),
-        Some("supervise") => return common::supervise(),
-        Some("tests") => {}
+        Some("--gsp-supervise") => return common::supervise(),
+        Some("--gsp-tests") => {}
         _ => return common::run(),
     }
     #[cfg(windows)]
@@ -129,8 +134,6 @@ fn main() -> io::Result<()> {
     if let Some(installer) = env::var_os("GSP_TEST_INSTALLER") {
         return upgrade::run(Path::new(&installer));
     }
-    // Copies executables. On Linux, a concurrent fork could still hold one open for writing.
-    upgrade::cleanup()?;
     // Slowest first, so a long scenario doesn't start last and run alone.
     let mut scenarios: Vec<(&str, Scenario)> = vec![
         ("conversations", Box::new(conversations)),
@@ -169,6 +172,20 @@ fn main() -> io::Result<()> {
         ("sidebar_order", Box::new(sidebar_order)),
         ("lifecycle", Box::new(lifecycle)),
     ]);
+    let names: Vec<_> = env::args().skip(2).collect();
+    for name in &names {
+        if name != "cleanup" && !scenarios.iter().any(|(key, _)| key == name) {
+            return Err(io::Error::other(format!(
+                "unknown background scenario: {name}"
+            )));
+        }
+    }
+    let selected = |key: &str| names.is_empty() || names.iter().any(|name| name == key);
+    // Copies executables. On Linux, a concurrent fork could still hold one open for writing.
+    if selected("cleanup") {
+        upgrade::cleanup()?;
+    }
+    scenarios.retain(|(key, _)| selected(key));
     run_all(scenarios)
 }
 
