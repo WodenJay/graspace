@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NewButton {
-    Agent,
+    Unset,
+    Agent(crate::AgentKind),
     Terminal,
 }
 
@@ -112,7 +113,7 @@ impl Default for Settings {
             color_mode: ColorMode::System,
             dark_theme: Theme::Dark,
             light_theme: Theme::Light,
-            new_button: NewButton::Agent,
+            new_button: NewButton::Unset,
             notifications: true,
         }
     }

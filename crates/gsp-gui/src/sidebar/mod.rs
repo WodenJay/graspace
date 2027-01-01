@@ -414,23 +414,40 @@ impl Desktop {
         "Session ended"
     }
 
+    fn session_choices(&self) -> impl Iterator<Item = (Option<gsp_core::AgentKind>, &'static str)> {
+        self.installed
+            .iter()
+            .filter_map(|&kind| Some((Some(kind), gsp_agents::adapter(kind).ok()?.name())))
+            .chain([(None, "Terminal")])
+    }
+
     fn new_button(&self) -> Kind {
-        if self.installed.contains(&gsp_agents::DEFAULT.kind()) {
-            self.settings.new_button
-        } else {
-            Kind::Terminal
+        match self.settings.new_button {
+            Kind::Unset => match self.installed.as_slice() {
+                [] => Kind::Terminal,
+                [only] => Kind::Agent(*only),
+                _ => Kind::Unset,
+            },
+            Kind::Agent(kind) if !self.installed.contains(&kind) => Kind::Terminal,
+            saved => saved,
         }
     }
 
-    fn default_agent(&self) -> Option<gsp_core::AgentKind> {
-        (self.new_button() == Kind::Agent).then(|| gsp_agents::DEFAULT.kind())
+    fn new_session(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.start_in(self.sidebar.start_workspace(), w, cx);
     }
 
-    fn new_session(&mut self, cx: &mut Context<Self>) {
-        self.send(
-            Command::Create(self.sidebar.start_workspace(), self.default_agent()),
-            cx,
-        );
+    fn start_in(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        let agent = match self.new_button() {
+            Kind::Unset => {
+                let size = w.viewport_size();
+                let position = point(size.width * 0.5 - px(105.), size.height * 0.4);
+                return self.open_menu(menus::Target::Default(id), position, w, cx);
+            }
+            Kind::Agent(kind) => Some(kind),
+            Kind::Terminal => None,
+        };
+        self.send(Command::Create(id, agent), cx);
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -450,7 +467,7 @@ impl Desktop {
                     self.search_focus.focus(window, cx);
                 }
                 "p" if mods.shift => self.open_quick(window, cx),
-                "n" if mods.shift => self.new_session(cx),
+                "n" if mods.shift => self.new_session(window, cx),
                 "b" if mods.shift => self.toggle(window, cx),
                 "tab" => {
                     if self.sidebar.step(mods.shift) {

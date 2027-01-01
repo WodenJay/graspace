@@ -537,6 +537,13 @@ pub async fn drive(
                 cx.set_global(Clipboard(item));
                 w.press("ctrl-v", cx);
             })?,
+            "terminal" => ensure!(
+                cx.update(|cx| desktop.read(cx).pane.as_ref().is_some_and(|pane| {
+                    let pane = pane.read(cx);
+                    pane.live && pane.running_agent.is_none()
+                })),
+                "expected a terminal session"
+            ),
             "wait-child" | "wait-agent" => {
                 let home = PathBuf::from(std::env::var_os("GSP_DATA_DIR").unwrap());
                 let client = gsp_daemon::Client::connect(&home)?;
