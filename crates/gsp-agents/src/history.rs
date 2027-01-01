@@ -70,7 +70,7 @@ pub struct Conversation {
 
 // Adapters supply an agent-wide identity shared by copies and forks.
 // An empty id means there is no reliable deduplication key.
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub id: String,
     pub timestamp: i64,
@@ -114,9 +114,18 @@ pub trait History: Send + Sync {
 }
 
 pub trait Scan {
-    fn visit(&self, add: &mut dyn FnMut(PathBuf, SystemTime, u64, bool));
-    fn read(&self, path: &Path, nested: bool) -> io::Result<Option<Conversation>>;
-    fn resumable(&self, path: &Path, record: &Conversation) -> bool;
+    /// A database publishes a complete snapshot, not one record per file.
+    /// An error leaves the last successful snapshot in place.
+    fn snapshot(&self) -> io::Result<Vec<Conversation>> {
+        Ok(Vec::new())
+    }
+    fn visit(&self, _: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {}
+    fn read(&self, _: &Path, _: bool) -> io::Result<Option<Conversation>> {
+        Ok(None)
+    }
+    fn resumable(&self, _: &Path, _: &Conversation) -> bool {
+        false
+    }
 }
 
 pub trait Messages {

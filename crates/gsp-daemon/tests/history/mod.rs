@@ -284,7 +284,10 @@ fn claude_usage() -> io::Result<()> {
     client.quit_all()
 }
 
+mod opencode;
+
 pub fn check() -> io::Result<()> {
+    opencode::check()?;
     claude_usage()?;
     claude()?;
     usage()?;

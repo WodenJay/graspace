@@ -1,10 +1,11 @@
-use crate::{Adapter, Conversation, History, Identity, Messages, Report, Resume, Scan};
+mod history;
+
+use crate::{Adapter, History, Identity, Messages, Report, Resume, Scan};
 use gsp_core::{AgentKind, Failure, Session, Status};
 use rusqlite::{Connection, OpenFlags};
 use std::{
     env, io,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 use uuid::Uuid;
 
@@ -130,9 +131,16 @@ fn config(input: &str) -> io::Result<serde_json::Value> {
     Ok(settings)
 }
 
+#[derive(Clone)]
 struct Database(Option<PathBuf>);
 
 impl Database {
+    fn open(path: &Path) -> rusqlite::Result<Connection> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::from_millis(100))?;
+        Ok(db)
+    }
+
     // --session creates a missing conversation. Only the current store can
     // confirm it; a stale pre-migration row is not enough.
     fn exists(&self, id: &str) -> io::Result<bool> {
@@ -142,10 +150,7 @@ impl Database {
         if !path.try_exists()? {
             return Ok(false);
         }
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(io::Error::other)?;
-        db.busy_timeout(std::time::Duration::from_millis(100))
-            .map_err(io::Error::other)?;
+        let db = Self::open(path).map_err(io::Error::other)?;
         db.query_row(
             "SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id = ? COLLATE BINARY)",
             [id],
@@ -174,20 +179,10 @@ impl History for Database {
         Ok(vec!["--session", id])
     }
     fn scan(&self, _: &[PathBuf]) -> Box<dyn Scan> {
-        Box::new(OpenCode)
+        Box::new(self.clone())
     }
     fn messages(&self) -> Box<dyn Messages> {
         Box::new(OpenCode)
-    }
-}
-
-impl Scan for OpenCode {
-    fn visit(&self, _: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {}
-    fn read(&self, _: &Path, _: bool) -> io::Result<Option<Conversation>> {
-        Ok(None)
-    }
-    fn resumable(&self, _: &Path, _: &Conversation) -> bool {
-        false
     }
 }
 
