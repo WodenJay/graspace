@@ -298,6 +298,14 @@ impl<B: Terminals> Sessions<B> {
             .collect()
     }
 
+    pub fn directory(&self, id: u64) -> io::Result<std::path::PathBuf> {
+        self.workspaces()
+            .into_iter()
+            .find(|w| w.id == id)
+            .map(|w| w.directory)
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
     pub fn workspaces(&self) -> Vec<gsp_core::Workspace> {
         self.records.workspaces()
     }

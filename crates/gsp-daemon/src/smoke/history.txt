@@ -1,4 +1,4 @@
-c14fe6b 1013 553ed4e : fix(daemon): qualify Unix shell file lookup
+c14fe6b 1020 553ed4e : fix(daemon): qualify Unix shell file lookup
 03613a1 1500 ec58929 : docs(glossary): give the Playground an Overview
 19ec8f0 1509 553ed4e : fix(gui): reserve focus rings for keyboard use
 ec58929 2110 d36d1e6 : fix(daemon): wait for a title only on pi clear

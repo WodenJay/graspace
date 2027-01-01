@@ -1,31 +1,30 @@
 $repo = (New-Item -ItemType Directory "$fixture/Graspace/Notes").FullName
 function Commit($path, $subject) {
-    git -C $path -c user.email=test@example.org -c user.name=Test -c commit.gpgsign=false commit --quiet --allow-empty -m $subject
-    if ($LASTEXITCODE) { throw 'Failed to create graph fixture' }
+    Invoke-FixtureGit -C $path commit --quiet --allow-empty -m $subject
 }
-git -C $repo init -q -b main
+Invoke-FixtureGit -C $repo init -q -b main
 $notes = 1..18 | ForEach-Object { "Build $_" }
 Set-Content "$repo/Notes.md" $notes
-git -C $repo add Notes.md
+Invoke-FixtureGit -C $repo add Notes.md
 1..20 | ForEach-Object { Commit $repo "docs: update release notes for build $_" }
 Commit $repo 'Keep the keyboard focus on the active row'
-git -C $repo tag v0.3.0
-git -C $repo switch -q -c review
+Invoke-FixtureGit -C $repo tag v0.3.0
+Invoke-FixtureGit -C $repo switch -q -c review
 Commit $repo 'fix: restore the page on startup'
 Commit $repo 'test: cover keyboard shortcuts'
-git -C $repo switch -q main
+Invoke-FixtureGit -C $repo switch -q main
 Commit $repo 'refactor: separate page data from rendering'
-git -C $repo -c user.email=test@example.org -c user.name=Test -c commit.gpgsign=false merge --quiet --no-ff review -m 'Merge review'
+Invoke-FixtureGit -C $repo merge --quiet --no-ff review -m 'Merge review'
 Commit $repo 'ci: run the GUI window tests'
-git -C $repo worktree add -q -b fix/session-exit-resume "$fixture/resume"
+Invoke-FixtureGit -C $repo worktree add -q -b fix/session-exit-resume "$fixture/resume"
 Commit $repo 'fix(daemon): keep pi resumable on slow exit'
-git -C $repo worktree add -q -b fix/frames73 "$fixture/frames"
+Invoke-FixtureGit -C $repo worktree add -q -b fix/frames73 "$fixture/frames"
 Set-Content "$fixture/frames/Notes.md" "Initial notes"
 New-Item -ItemType Directory "$fixture/frames/src" | Out-Null
 foreach ($file in 'view','commands','keyboard','sidebar','navigation') {
     Set-Content "$fixture/frames/src/$file.rs" "fn $file() {}"
 }
-git -C "$fixture/frames" add .
+Invoke-FixtureGit -C "$fixture/frames" add .
 $oldDate = $env:GIT_COMMITTER_DATE
 try {
     $env:GIT_COMMITTER_DATE = '2030-01-01T00:00:00Z'
@@ -33,8 +32,8 @@ try {
 } finally {
     $env:GIT_COMMITTER_DATE = $oldDate
 }
-git -C $repo worktree add -q -b feat/overview-worktrees "$fixture/feature"
-git -C $repo worktree add -q -b issue-76 "$fixture/issue"
+Invoke-FixtureGit -C $repo worktree add -q -b feat/overview-worktrees "$fixture/feature"
+Invoke-FixtureGit -C $repo worktree add -q -b issue-76 "$fixture/issue"
 Commit "$fixture/issue" 'fix(daemon): qualify Unix shell file lookup'
 Commit $repo 'docs(glossary): give the Playground an Overview'
 foreach ($folder in 'frames','feature','issue') {
@@ -46,7 +45,7 @@ foreach ($folder in 'frames','feature','issue') {
         } else { $line }
     }
     Set-Content "$fixture/$folder/Notes.md" $updated
-    git -C "$fixture/$folder" add .
+    Invoke-FixtureGit -C "$fixture/$folder" add .
     Set-Content "$fixture/$folder/Notes.md" "Revised notes"
     New-Item -ItemType Directory "$fixture/$folder/src" -Force | Out-Null
     if ($folder -ne 'issue') { Set-Content "$fixture/$folder/src/actions.rs" "fn actions() {}" }

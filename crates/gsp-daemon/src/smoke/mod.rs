@@ -1,5 +1,5 @@
-//! Recorded client replies for hidden Overview windows. No repository or agent
-//! installation is required; the real polling, navigation and rendering run.
+//! Serve the reference dataset over the normal daemon protocol. The graph
+//! and session-content scenarios exercise live repositories and agent records.
 use gsp_core::*;
 use std::{path::PathBuf, sync::LazyLock};
 
@@ -10,9 +10,12 @@ const PANE: &str = "refactor/pane-attachment";
 const ROOT: &str = r"D:\vibe_project\Graspace";
 static NOW: LazyLock<u64> = LazyLock::new(|| jiff::Timestamp::now().as_second() as u64);
 
-pub fn overview(request: &Request, theme: &str) -> Option<Reply> {
+pub fn overview(request: &Request, home: &std::path::Path) -> Option<Reply> {
+    std::env::var_os("GSP_SMOKE")?;
+    std::env::var_os("GSP_SMOKE_OVERVIEW")?;
     Some(match request {
         Request::Settings => {
+            let theme = std::fs::read_to_string(home.join("overview-theme")).ok()?;
             let theme = Theme::ALL
                 .into_iter()
                 .find(|t| format!("{t:?}") == theme)

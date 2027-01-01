@@ -17,7 +17,11 @@ function Invoke-Window([string[]]$Steps, [string]$Size, [switch]$UpgradeReopen, 
     $start.Environment['GSP_HERDR'] = "$fixture/herdr/herdr-core.exe"
     $start.Environment['GSP_SMOKE'] = $screenshots
     $start.Environment['GSP_SMOKE_SIZE'] = $Size
-    if ($OverviewTheme) { $start.Environment['GSP_SMOKE_OVERVIEW'] = $OverviewTheme }
+    if ($OverviewTheme) {
+        # Multiple windows share one daemon in this fixture.
+        Set-Content "$fixture/overview-theme" $OverviewTheme -NoNewline
+        $start.Environment['GSP_SMOKE_OVERVIEW'] = '1'
+    }
     if ($UpgradeReopen) { $start.Environment['GSP_UPGRADE_REOPEN'] = '1' }
     $start.Environment['CLAUDE_CONFIG_DIR'] = "$fixture/claude"
     $start.Environment['CODEX_HOME'] = "$fixture/codex"

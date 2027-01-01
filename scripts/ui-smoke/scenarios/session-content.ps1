@@ -2,14 +2,14 @@ $null = New-Item -ItemType File "$fixture/empty", "$fixture/claude.exe", "$fixtu
 $root = New-Item -ItemType Directory "$fixture/pi/sessions" -Force
 $project = New-Item -ItemType Directory "$fixture/claude/projects/opaque" -Force
 $cwd = (New-Item -ItemType Directory "$fixture/code/Graspace" -Force).FullName
-git -C $cwd init -q -b main
-git -C $cwd -c user.email=test@example.org -c user.name=Test -c commit.gpgsign=false commit -q --allow-empty -m 'ci: run the GUI window tests'
+Invoke-FixtureGit -C $cwd init -q -b main
+Invoke-FixtureGit -C $cwd commit -q --allow-empty -m 'ci: run the GUI window tests'
 $issue = "$fixture/issue"
-git -C $cwd worktree add -q -b issue-76 $issue
-git -C $cwd worktree add -q -b fix/frames73 "$fixture/frames"
-git -C $cwd worktree add -q -b feat/overview-worktrees "$fixture/feature"
+Invoke-FixtureGit -C $cwd worktree add -q -b issue-76 $issue
+Invoke-FixtureGit -C $cwd worktree add -q -b fix/frames73 "$fixture/frames"
+Invoke-FixtureGit -C $cwd worktree add -q -b feat/overview-worktrees "$fixture/feature"
 Set-Content "$issue/CHANGELOG.md" 'Update notes'
-git -C $issue add .
+Invoke-FixtureGit -C $issue add .
 Set-Content "$issue/CHANGELOG.md" 'Revised notes'
 Set-Content "$issue/settings.rs" 'fn settings() {}'
 $time = [DateTime]::UtcNow.AddHours(-1).ToString('o')

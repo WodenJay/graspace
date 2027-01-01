@@ -19,6 +19,25 @@ public sealed class SmokeJob : IDisposable {
 }
 '@
 
+function Invoke-FixtureGit {
+    $start = [Diagnostics.ProcessStartInfo]::new('git.exe')
+    $start.CreateNoWindow = $true
+    $start.UseShellExecute = $false
+    $start.Environment['HOME'] = $fixture
+    $start.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
+    foreach ($arg in @('-c','user.name=Test','-c','user.email=test@example.org') + $args) {
+        $start.ArgumentList.Add($arg)
+    }
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $job.Add($process.Handle)
+        $process.WaitForExit()
+        if ($process.ExitCode) { throw "Fixture git failed: $args" }
+    } finally {
+        $process.Dispose()
+    }
+}
+
 function Build-Fixture($snapshot) {
     $options = @()
     if ($env:CARGO_TARGET_DIR -eq "$env:GRASPACE_WORKTREE\target") { $options += '-Isolated' }

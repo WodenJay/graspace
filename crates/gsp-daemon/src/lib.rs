@@ -95,13 +95,6 @@ impl Client {
         Ok(Self { address, socket })
     }
     fn request(&self, request: Request) -> io::Result<Reply> {
-        #[cfg(all(debug_assertions, feature = "ui-smoke"))]
-        if std::env::var_os("GSP_SMOKE").is_some()
-            && let Ok(theme) = std::env::var("GSP_SMOKE_OVERVIEW")
-            && let Some(reply) = smoke::overview(&request, &theme)
-        {
-            return Ok(reply);
-        }
         Ok(self.exchange(request)?.0)
     }
     fn exchange(&self, request: Request) -> io::Result<(Reply, Stream)> {
@@ -423,37 +416,22 @@ pub fn serve(
         };
         let mut viewing = None;
         let result: io::Result<Reply> = (|| match request {
+            #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+            _ if let Some(reply) = smoke::overview(&request, home) => Ok(reply),
             Request::OpenConversation(workspace, kind, id) => Ok(Reply::Created(
                 sessions.open_conversation(&history, workspace, kind, id)?,
             )),
-            Request::Diff(id, key, group, path) => {
-                let workspace = sessions
-                    .workspaces()
-                    .into_iter()
-                    .find(|w| w.id == id)
-                    .ok_or(io::ErrorKind::NotFound)?;
-                Ok(Reply::Diff(graphs.diff(
-                    workspace.directory,
-                    key,
-                    group,
-                    path,
-                )?))
-            }
-            Request::Details(id, key) => {
-                let workspace = sessions
-                    .workspaces()
-                    .into_iter()
-                    .find(|w| w.id == id)
-                    .ok_or(io::ErrorKind::NotFound)?;
-                Ok(Reply::Details(graphs.details(workspace.directory, key)?))
-            }
+            Request::Diff(id, key, group, path) => Ok(Reply::Diff(graphs.diff(
+                sessions.directory(id)?,
+                key,
+                group,
+                path,
+            )?)),
+            Request::Details(id, key) => Ok(Reply::Details(
+                graphs.details(sessions.directory(id)?, key)?,
+            )),
             Request::Graph(id, limit) => {
-                let workspace = sessions
-                    .workspaces()
-                    .into_iter()
-                    .find(|w| w.id == id)
-                    .ok_or(io::ErrorKind::NotFound)?;
-                let mut graph = graphs.get(workspace.directory, limit);
+                let mut graph = graphs.get(sessions.directory(id)?, limit);
                 if let Some(gsp_core::Graph::Ready(repo)) = &mut graph {
                     sessions.place_sessions(id, &mut repo.trees);
                 }
