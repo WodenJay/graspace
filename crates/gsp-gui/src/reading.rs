@@ -4,7 +4,7 @@ use gpui_kit::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Styled,
     div, point, px,
 };
-use gsp_terminal::{MouseAction as Action, MouseButton as Button, MouseMods, Screen};
+use gsp_terminal::{MouseAction as Action, MouseButton as Button, MouseMods, Screen, ScrollTarget};
 use std::{cell::Cell, rc::Rc, sync::mpsc::Sender};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -36,6 +36,7 @@ pub enum Request {
     Press(u16, u16, usize),
     Drag(u16, u16),
     Scroll(isize),
+    ScrollTo(ScrollTarget),
     Mouse(Action, Option<Button>, MouseMods, f32, f32),
 }
 pub enum Response {
@@ -79,6 +80,7 @@ impl Request {
             Self::Press(x, y, n) => screen.press(x, y, n)?,
             Self::Drag(x, y) => screen.drag(x, y)?,
             Self::Scroll(n) => return screen.wheel(n),
+            Self::ScrollTo(row) => screen.scroll_to(row)?,
             Self::Mouse(action, button, mods, x, y) => {
                 return screen.mouse(action, button, mods, x, y);
             }
@@ -290,7 +292,16 @@ fn alternate_scroll_sends_arrow_keys() {
     let (tx, _rx) = std::sync::mpsc::channel();
     let scroll = |screen: &mut Screen, lines| Request::Scroll(lines).handle(screen, &tx).unwrap();
     assert_eq!(scroll(&mut screen, -1), None);
+    screen.write(b"a\r\nb\r\nc");
+    assert_eq!(screen.frame().unwrap().unwrap().scrollbar.max, 1);
     screen.write(b"\x1b[?1049h");
+    assert_eq!(screen.frame().unwrap().unwrap().scrollbar.max, 0);
+    assert_eq!(
+        Request::ScrollTo(ScrollTarget::Row(0))
+            .handle(&mut screen, &tx)
+            .unwrap(),
+        None
+    );
     assert_eq!(scroll(&mut screen, -2), Some(b"\x1b[A\x1b[A".to_vec()));
     screen.write(b"\x1b[?1h");
     assert_eq!(scroll(&mut screen, 1), Some(b"\x1bOB".to_vec()));

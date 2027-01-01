@@ -213,7 +213,22 @@ impl Desktop {
         .flex_1()
         .min_h_0()
         .w_full();
-        super::view::focus_scroll("overview-scroll", &past.list, rows)
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(super::view::focus_scroll(
+                "overview-scroll",
+                &past.list,
+                rows,
+            ))
+            .child(crate::scrollbar::bar(
+                "overview-scrollbar",
+                &past.list,
+                crate::scrollbar::Style::Regular,
+                cx,
+            ))
     }
 
     pub(super) fn past_filter(&self, past: &Past, cx: &Context<Self>) -> Div {

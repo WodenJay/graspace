@@ -119,8 +119,9 @@ impl Screen {
         };
         let Some(found) = found else { return Ok(None) };
         self.terminal.set_selection(Some(found.selection()?))?;
-        if self.viewport == Viewport::FollowShell {
-            self.viewport = Viewport::ReadingShell;
+        let mut renderer = self.renderer.borrow_mut();
+        if renderer.viewport == Viewport::FollowShell {
+            renderer.viewport = Viewport::ReadingShell;
         }
         Ok(Some((found.index()? + 1, search.total_matches()?)))
     }

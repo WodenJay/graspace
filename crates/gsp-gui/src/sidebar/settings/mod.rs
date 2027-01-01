@@ -67,6 +67,11 @@ pub(super) fn set_theme(theme: Theme, cx: &mut App) {
         ui.list_active = ui.accent;
         ui.list_hover = ui.accent;
     });
+    let bar = &mut base::Theme::global_mut(cx).scrollbar;
+    *bar = bar.clone().with_motion(
+        bar.motion()
+            .with_idle(std::time::Duration::from_millis(1100)),
+    );
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -432,6 +437,12 @@ impl Desktop {
             "settings-scroll",
             scroll,
             content,
+        ))
+        .child(crate::scrollbar::bar(
+            "settings-scrollbar",
+            scroll,
+            crate::scrollbar::Style::Regular,
+            cx,
         ))
     }
 

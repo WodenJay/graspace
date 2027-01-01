@@ -228,6 +228,7 @@ impl Desktop {
                             .relative()
                             .h(px(34.))
                             .w_full()
+                            .pr(px(space::ICON_GAP))
                             .when_some(selected.filter(|s| (s - index).abs() < 1.), |el, s| {
                                 el.child(
                                     div().absolute().inset_0().overflow_hidden().child(
@@ -283,7 +284,14 @@ impl Desktop {
             .child(focus_scroll(
                 "sidebar-scroll",
                 &self.scroll,
-                rows.mt(px(space::ICON_GAP)),
+                // Leave the outer four pixels to the resize handle.
+                rows.mt(px(space::ICON_GAP)).mr(px(-4.)),
+            ))
+            .child(crate::scrollbar::bar(
+                "sidebar-scrollbar",
+                &self.scroll,
+                crate::scrollbar::Style::Compact,
+                cx,
             ))
             .child(
                 line("settings", "Settings", colors.muted)

@@ -1,4 +1,4 @@
-use gsp_terminal::Screen;
+use gsp_terminal::{Screen, ScrollTarget};
 use libghostty_vt::terminal::Terminal;
 
 fn snapshot(output: &[u8]) -> Vec<u8> {
@@ -35,6 +35,27 @@ fn rows(screen: &mut Screen) -> Vec<String> {
         .iter()
         .map(|row| row.iter().map(|cell| cell.text.as_str()).collect())
         .collect()
+}
+
+#[test]
+fn scrollbar_ends_at_the_continued_prompt() {
+    let mut screen = Screen::from_snapshot(&snapshot(b"a\r\nb\r\nc\r\nd\r\ne")).unwrap();
+    screen.begin_shell().unwrap();
+    screen.write(b">");
+    let bar = screen.frame().unwrap().unwrap().scrollbar;
+    assert_eq!(bar.offset, 2);
+    assert_eq!(bar.max, 2);
+    screen.write(b"\r\nnext\x1b[?2026h");
+    let held = screen.frame().unwrap().unwrap().scrollbar;
+    assert_eq!(held.max, 3);
+    assert_eq!(held.offset, held.max);
+    screen.write(b"\x1b[?2026l");
+    screen.scroll_to(ScrollTarget::Row(1)).unwrap();
+    screen.write(b"one\r\ntwo");
+    assert_eq!(rows(&mut screen), ["b", "c", "d", "e"]);
+    screen.scroll_to(ScrollTarget::Bottom).unwrap();
+    screen.write(b"\r\nthree");
+    assert_eq!(rows(&mut screen), [">", "nextone", "two", "three"]);
 }
 
 #[test]

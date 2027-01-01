@@ -7,6 +7,7 @@ mod pane;
 mod pane_input;
 mod reading;
 mod render;
+mod scrollbar;
 mod shell;
 mod sidebar;
 #[cfg(all(debug_assertions, feature = "ui-smoke"))]

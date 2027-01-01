@@ -6,7 +6,7 @@ use crate::{
     shell::{Grid, Input, Shell},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
-use gsp_terminal::Frame;
+use gsp_terminal::{Frame, ScrollTarget};
 use std::{
     sync::{Arc, mpsc::Sender},
     time::{Duration, Instant},
@@ -59,6 +59,40 @@ fn drag_coalesces_terminal_resizes_and_delivers_the_last_grid() {
         .collect();
     assert!(sizes.len() <= 3);
     assert_eq!(sizes.last(), Some(&(87, 25)));
+}
+
+#[derive(Clone)]
+struct History {
+    bar: gsp_terminal::Scrollbar,
+    rows: usize,
+    tx: Sender<Input>,
+}
+
+impl base::ScrollbarHandle for History {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        Bounds::new(Point::default(), size(px(0.), px(self.rows as f32)))
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        size(px(0.), px((self.rows + self.bar.max) as f32))
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        point(px(0.), -px(self.bar.offset as f32))
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        let row = (-f32::from(offset.y)).round() as usize;
+        // Output can advance between the drag and the reader handling it.
+        let target = if row < self.bar.max {
+            ScrollTarget::Row(row)
+        } else {
+            ScrollTarget::Bottom
+        };
+        let _ = self
+            .tx
+            .send(Input::Read(crate::reading::Request::ScrollTo(target)));
+    }
 }
 
 pub struct Submitted;
@@ -326,6 +360,15 @@ impl Render for Pane {
                         )
                     }),
             )
+            .child(crate::scrollbar::page(
+                "terminal-scrollbar",
+                History {
+                    bar: self.frame.scrollbar,
+                    rows: self.frame.rows.len(),
+                    tx: self.tx.clone(),
+                },
+                cx,
+            ))
             .when(self.live && self.error.is_some(), |el| {
                 el.child(
                     div()

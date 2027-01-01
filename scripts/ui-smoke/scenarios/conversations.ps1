@@ -18,6 +18,8 @@ foreach ($i in 1..1000) {
 }
 Invoke-Window @(
     'settle 40', 'key enter', 'settle 30', 'expect-workspace api-gateway', 'capture past',
+    'drag-scrollbar down', 'settle', 'capture dragged', 'hover past-trace-1000',
+    'drag-scrollbar up', 'settle',
     'scroll past-trace-2 -1450', 'settle', 'capture scrolled', 'scroll past-trace-39 2000', 'settle',
     'click past-filter', 'key down', 'key end', 'settle', 'capture last', 'focused past-trace-1000',
     'key home', 'settle', 'focused past-trace-1', 'key up', 'settle', 'type RETRY', 'settle', 'capture filtered',

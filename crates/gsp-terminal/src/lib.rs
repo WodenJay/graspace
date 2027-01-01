@@ -34,8 +34,20 @@ fn links_vendored_vt() {
     assert!(vt_version().to_bytes().starts_with(b"1."));
 }
 
+pub enum ScrollTarget {
+    Row(usize),
+    Bottom,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Scrollbar {
+    pub offset: usize,
+    pub max: usize,
+}
+
 #[derive(Clone, Default)]
 pub struct Frame {
+    pub scrollbar: Scrollbar,
     pub rows: Vec<Arc<Vec<Cell>>>,
     pub images: Vec<Image>,
     pub cursor: Option<Cursor>,
@@ -92,7 +104,6 @@ pub struct Screen {
     terminal: Terminal<'static>,
     renderer: Rc<RefCell<Renderer>>,
     dirty: bool,
-    viewport: Viewport,
 }
 #[derive(PartialEq)]
 enum Viewport {
@@ -108,11 +119,15 @@ impl OnRenderHold for Hold {
     fn on_render_hold(&mut self, terminal: &Terminal<'_>, held: bool) {
         if let Ok(mut r) = self.0.try_borrow_mut() {
             r.since = held.then(Instant::now);
-            r.pending = held.then(|| r.capture(terminal));
+            r.pending = held.then(|| {
+                let max = r.bottom(terminal)?;
+                r.capture(terminal, max)
+            });
         }
     }
 }
 struct Renderer {
+    viewport: Viewport,
     palette: gsp_core::Palette,
     since: Option<Instant>,
     pending: Option<Result<Frame>>,
@@ -145,6 +160,7 @@ impl Screen {
         terminal.set_scrollback_max_bytes(Some(limit))?;
         terminal.enable_resize_pull_scrollback(!cfg!(windows))?;
         let renderer = Rc::new(RefCell::new(Renderer {
+            viewport: Viewport::Native,
             palette: gsp_core::Theme::Dark.palette(),
             since: None,
             pending: None,
@@ -164,7 +180,6 @@ impl Screen {
             mouse: libghostty_vt::mouse::Encoder::new()?,
             renderer,
             dirty: true,
-            viewport: Viewport::Native,
         };
         screen.set_theme(gsp_core::Theme::Dark)?;
         Ok(screen)
@@ -191,14 +206,17 @@ impl Screen {
         self.write(b"\x1b[H");
         // Growing the PTY must not pull earlier shells into its addressable rows.
         self.terminal.enable_resize_pull_scrollback(false)?;
-        self.viewport = Viewport::FollowShell;
+        self.renderer.borrow_mut().viewport = Viewport::FollowShell;
         Ok(())
     }
 
     fn after_output(&mut self, lines: usize) -> Result<()> {
         self.terminal.scroll_viewport(ScrollViewport::Bottom)?;
         self.write(b"\x18\x1b[?1049l\x1b[!p\x1b[r\x1b[0m");
-        let frame = self.renderer.borrow_mut().capture(&self.terminal)?;
+        let frame = self
+            .renderer
+            .borrow_mut()
+            .capture(&self.terminal, self.terminal.scrollback_rows()?)?;
         if let Some(last) = frame
             .rows
             .iter()
@@ -231,40 +249,30 @@ impl Screen {
         self.dirty = true;
         Ok(())
     }
-    fn shell_bottom(&self) -> Result<usize> {
-        use libghostty_vt::point::{Coordinate, Point};
-        let history = self.terminal.scrollback_rows()?;
-        if history == 0 || self.terminal.is_mouse_tracking()? {
-            return Ok(history);
-        }
-        let cols = self.terminal.cols()?;
-        let mut top = history;
-        // A line editor may move the cursor above text it has already drawn.
-        // Only replace blank rows below it, and only while history remains.
-        for y in (self.terminal.cursor_y()? + 1..self.terminal.rows()?)
-            .rev()
-            .take(history)
-        {
-            for x in 0..cols {
-                let point = Point::Active(Coordinate { x, y: y.into() });
-                let ch = self.terminal.grid_ref(point)?.cell()?.codepoint()?;
-                if ch != '\0' && !ch.is_whitespace() {
-                    return Ok(top);
-                }
-            }
-            top -= 1;
-        }
-        Ok(top)
-    }
     pub fn scroll(&mut self, lines: isize) -> Result<()> {
-        self.terminal
-            .scroll_viewport(ScrollViewport::Delta(lines))?;
-        if self.viewport != Viewport::Native {
-            self.viewport = if self.terminal.scrollbar()?.offset >= self.shell_bottom()? as u64 {
-                Viewport::FollowShell
-            } else {
-                Viewport::ReadingShell
-            };
+        self.move_viewport(ScrollViewport::Delta(lines))
+    }
+
+    pub fn scroll_to(&mut self, target: ScrollTarget) -> Result<()> {
+        if self.terminal.active_screen()? == libghostty_vt::screen::Screen::Alternate {
+            return Ok(());
+        }
+        self.move_viewport(match target {
+            ScrollTarget::Row(row) => ScrollViewport::Row(row),
+            ScrollTarget::Bottom => ScrollViewport::Bottom,
+        })
+    }
+
+    fn move_viewport(&mut self, target: ScrollViewport) -> Result<()> {
+        self.terminal.scroll_viewport(target)?;
+        let mut renderer = self.renderer.borrow_mut();
+        if renderer.viewport != Viewport::Native {
+            renderer.viewport =
+                if self.terminal.scrollbar()?.offset >= renderer.bottom(&self.terminal)? as u64 {
+                    Viewport::FollowShell
+                } else {
+                    Viewport::ReadingShell
+                };
         }
         self.dirty = true;
         Ok(())
@@ -278,10 +286,11 @@ impl Screen {
     }
     pub fn follow_input(&mut self) -> Result<()> {
         self.clear_selection()?;
-        if self.viewport == Viewport::ReadingShell {
-            self.viewport = Viewport::FollowShell;
+        let mut renderer = self.renderer.borrow_mut();
+        if renderer.viewport == Viewport::ReadingShell {
+            renderer.viewport = Viewport::FollowShell;
             self.dirty = true;
-        } else if self.viewport == Viewport::Native && !self.terminal.viewport_active()? {
+        } else if renderer.viewport == Viewport::Native && !self.terminal.viewport_active()? {
             self.terminal.scroll_viewport(ScrollViewport::Bottom)?;
             self.dirty = true;
         }
@@ -309,23 +318,58 @@ impl Screen {
         if !self.dirty {
             return Ok(None);
         }
-        if self.viewport == Viewport::FollowShell {
+        let max = renderer.bottom(&self.terminal)?;
+        if renderer.viewport == Viewport::FollowShell {
             // Keep PTY coordinates intact: show history in place of unused rows
             // below the prompt, even when the new shell homes its cursor.
-            self.terminal
-                .scroll_viewport(ScrollViewport::Row(self.shell_bottom()?))?;
+            self.terminal.scroll_viewport(ScrollViewport::Row(max))?;
         }
         self.dirty = false;
-        renderer.capture(&self.terminal).map(Some)
+        renderer.capture(&self.terminal, max).map(Some)
     }
 }
 impl Renderer {
-    fn capture(&mut self, terminal: &Terminal<'_>) -> Result<Frame> {
+    fn bottom(&self, terminal: &Terminal<'_>) -> Result<usize> {
+        use libghostty_vt::point::{Coordinate, Point};
+        let history = terminal.scrollback_rows()?;
+        if self.viewport == Viewport::Native || history == 0 || terminal.is_mouse_tracking()? {
+            return Ok(history);
+        }
+        let cols = terminal.cols()?;
+        let mut top = history;
+        // A line editor may move the cursor above text it has already drawn.
+        // Only replace blank rows below it, and only while history remains.
+        for y in (terminal.cursor_y()? + 1..terminal.rows()?)
+            .rev()
+            .take(history)
+        {
+            for x in 0..cols {
+                let point = Point::Active(Coordinate { x, y: y.into() });
+                let ch = terminal.grid_ref(point)?.cell()?.codepoint()?;
+                if ch != '\0' && !ch.is_whitespace() {
+                    return Ok(top);
+                }
+            }
+            top -= 1;
+        }
+        Ok(top)
+    }
+
+    fn capture(&mut self, terminal: &Terminal<'_>, max: usize) -> Result<Frame> {
         let snap = self.state.update(terminal)?;
         self.images
             .update(terminal, &snap, &mut self.cached.images)?;
         let colors = snap.colors()?;
         let cursor = snap.cursor()?;
+        self.cached.scrollbar = Scrollbar {
+            // The read-only hold callback can run before frame() moves the viewport.
+            offset: if self.viewport == Viewport::FollowShell {
+                max
+            } else {
+                (terminal.scrollbar()?.offset as usize).min(max)
+            },
+            max,
+        };
         self.cached.mouse_tracking = terminal.is_mouse_tracking()?;
         self.cached.background = rgb(colors.background);
         // Full-screen programs may hide the cursor while still accepting text.

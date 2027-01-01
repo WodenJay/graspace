@@ -320,7 +320,13 @@ impl Desktop {
                     .p(px(space::SM))
                     .on_mouse_down_out(cx.listener(|this, _, w, cx| this.close_quick(w, cx)))
                     .child(Input::new(&q.input).prefix(Icon::default().path("icons/search.svg")))
-                    .child(results),
+                    .child(results)
+                    .child(crate::scrollbar::bar(
+                        "results-scrollbar",
+                        &q.scroll,
+                        crate::scrollbar::Style::Compact,
+                        cx,
+                    )),
             )
             .when(self.sidebar.quick.is_none(), |el| {
                 el.child(div().absolute().inset_0().occlude())
@@ -463,12 +469,15 @@ impl Desktop {
             page.sort,
             page.workspace,
         );
-        let mut list = div()
-            .id("page-rows")
-            .track_scroll(&page.scroll)
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
+        let padding = px(if compact { space::MD } else { space::PAGE_X });
+        let column = || {
+            div()
+                .w_full()
+                .max_w(px(756.) + padding * 2.)
+                .px(padding)
+                .flex_none()
+        };
+        let mut list = column();
         if rows.is_empty() {
             let msg = if archived && self.sidebar.archived.is_empty() {
                 "No archived sessions"
@@ -572,7 +581,6 @@ impl Desktop {
             .min_w_0()
             .flex()
             .flex_col()
-            .px(px(if compact { space::MD } else { space::PAGE_X }))
             .pt(px(if compact {
                 space::SM
             } else {
@@ -581,27 +589,35 @@ impl Desktop {
             .items_center()
             .gap(px(space::LG))
             .child(
-                div()
+                column()
                     .flex()
                     .items_center()
                     .gap(px(space::SM))
-                    .w_full()
-                    .max_w(px(756.))
                     .text_size(px(type_size::TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Sessions"),
             )
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(756.))
-                    .child(self.filters(page, compact, cx)),
-            )
+            .child(column().child(self.filters(page, compact, cx)))
             .when_some(self.error.clone(), |el, message| el.child(message))
             .child(focus_scroll(
                 "browse-scroll",
                 &page.scroll,
-                list.w_full().max_w(px(756.)),
+                div()
+                    .id("page-rows")
+                    .track_scroll(&page.scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(list),
+            ))
+            .child(crate::scrollbar::page(
+                "browse-scrollbar",
+                page.scroll.clone(),
+                cx,
             ))
     }
 }

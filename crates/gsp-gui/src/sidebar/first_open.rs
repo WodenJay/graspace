@@ -323,7 +323,7 @@ impl Desktop {
         } else {
             space::PAGE_Y
         };
-        container.pt(px(top)).pb(px(space::LG)).child(
+        let page = container.pt(px(top)).pb(px(space::LG)).child(
             body.flex_1()
                 .min_h_0()
                 .child(
@@ -371,7 +371,12 @@ impl Desktop {
                     el.child(div().text_color(rgb(c.muted)).child("No folders match"))
                 })
                 .child(rows),
-        )
+        );
+        page.child(crate::scrollbar::page(
+            "folder-scrollbar",
+            picker.scroll.clone(),
+            cx,
+        ))
     }
 }
 

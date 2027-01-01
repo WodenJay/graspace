@@ -324,6 +324,18 @@ pub async fn drive(
                     w.scroll(SharedString::from(target.to_owned()), delta, cx);
                 })?;
             }
+            "drag-scrollbar" => handle.update(cx, |_, w, cx| {
+                let size = w.viewport_size();
+                let x = size.width - px(6.);
+                let top = point(x, px(crate::tokens::space::HEADER + 12.));
+                let bottom = point(x, size.height - px(12.));
+                match value {
+                    "up" => w.drag(bottom, top, cx),
+                    "down" => w.drag(top, bottom, cx),
+                    _ => anyhow::bail!("expected up or down"),
+                }
+                Ok(())
+            })??,
             "drag-sidebar" | "reset-sidebar" | "sidebar-width" => {
                 handle.update(cx, |_, w, cx| {
                     w.render_frame(cx);
