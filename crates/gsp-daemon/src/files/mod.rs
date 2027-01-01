@@ -1,5 +1,6 @@
 //! Each window holds one connection. Closing it also releases all watches.
 mod save;
+pub(crate) mod tabs;
 mod text;
 use super::{Client, Stream, git::Git, receive, send};
 use gsp_core::{
@@ -29,6 +30,8 @@ enum Query {
     Watch(Vec<Location>),
     Changed,
     Save(Location, Revision, Vec<u8>),
+    Tabs,
+    StoreTabs,
 }
 
 pub struct Files(Stream);
@@ -72,7 +75,7 @@ impl Files {
     }
 }
 
-pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>) -> io::Result<()> {
+pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>, home: &Path) -> io::Result<()> {
     write(&mut stream, Response::Ok(Reply::Files))?;
     let mut trees = HashMap::<u64, Vec<FileTree>>::new();
     let mut statuses = HashMap::new();
@@ -110,6 +113,8 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>) -> io::Result<()>
     loop {
         let query = postcard::from_bytes(&receive(&mut stream)?).map_err(io::Error::other)?;
         match query {
+            Query::Tabs => tabs::restore(home, &mut stream)?,
+            Query::StoreTabs => tabs::store(home, &mut stream)?,
             Query::Trees(id) => {
                 statuses.clear();
                 trees.remove(&id);

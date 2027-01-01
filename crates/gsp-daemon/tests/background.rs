@@ -146,6 +146,7 @@ fn main() -> io::Result<()> {
         ("history", Box::new(history::check)),
         ("graph", Box::new(graph::check)),
         ("files", Box::new(files::check)),
+        ("editor_tabs", Box::new(editor_tabs)),
         ("preservation", Box::new(preservation::check)),
         ("current", Box::new(preservation::current)),
         ("remove_agent", Box::new(remove_agent)),
@@ -573,8 +574,79 @@ fn playground_resume() -> io::Result<()> {
     client.quit_all()
 }
 
+fn editor_tabs() -> io::Result<()> {
+    use gsp_core::FileContent;
+    use gsp_daemon::{OpenTab, Tabs};
+    let home = Home::new()?;
+    let root = home.path();
+    let binary = env::current_exe()?;
+    let mut daemon = start(root, &binary)?;
+    let client = connect(root)?;
+    let workspace = client.add_workspace(root)?.id;
+    let mut files = client.files()?;
+    assert_eq!(files.tabs()?, Tabs::default());
+    let path = root.join("draft.txt");
+    std::fs::write(&path, "before\r\n")?;
+    let FileContent::Text(original) = files.open(workspace, Path::new("draft.txt"))? else {
+        panic!()
+    };
+    let mut tabs = Tabs {
+        current: 1,
+        open: vec![
+            OpenTab {
+                workspace,
+                path: root.join("sessions"),
+                tree: None,
+                preview: true,
+                draft: None,
+            },
+            OpenTab {
+                workspace,
+                path,
+                tree: None,
+                preview: false,
+                draft: Some((original, "你好\n".into())),
+            },
+        ],
+    };
+    tabs.open.insert(
+        0,
+        OpenTab {
+            workspace,
+            path: root.join("gone"),
+            tree: None,
+            preview: false,
+            draft: None,
+        },
+    );
+    tabs.current = 2;
+    files.store_tabs(&tabs)?;
+    tabs.open.remove(0);
+    tabs.current = 1;
+    client.quit_all()?;
+    assert!(daemon.0.wait()?.success());
+    let daemon = start(root, &binary)?;
+    let mut files = connect(root)?.files()?;
+    assert_eq!(files.tabs()?, tabs);
+    // A snapshot can exceed one IPC frame.
+    tabs.open[1].draft.as_mut().unwrap().1 = "x".repeat(16 * 1024 * 1024);
+    files.store_tabs(&tabs)?;
+    drop(daemon);
+    let _daemon = start(root, &binary)?;
+    let mut files = connect(root)?.files()?;
+    assert_eq!(files.tabs()?, tabs);
+    files.store_tabs(&Tabs::default())?;
+    assert_eq!(files.tabs()?, Tabs::default());
+    let record = root.join("editor-tabs");
+    std::fs::write(&record, b"GSP2")?;
+    assert!(files.store_tabs(&tabs).is_err());
+    assert_eq!(std::fs::read(record)?, b"GSP2");
+    Ok(())
+}
+
 fn damaged_data() -> io::Result<()> {
     for name in [
+        "editor-tabs",
         "history-v6",
         "history-v7",
         "output/GSP11-1.gz",

@@ -293,7 +293,8 @@ fn validate(home: &Path, binary: &Path, lock: &File) -> io::Result<()> {
     result
 }
 
-const RECORDS: [&str; 5] = [
+const RECORDS: [&str; 6] = [
+    super::files::tabs::RECORD,
     "sessions",
     "settings",
     super::updates::PREFERENCE,

@@ -10,7 +10,10 @@ mod conversations;
 mod files;
 mod foreground;
 mod git;
-pub use files::Files;
+pub use files::{
+    Files,
+    tabs::{OpenTab, Tabs},
+};
 mod history;
 mod records;
 mod sessions;
@@ -364,6 +367,7 @@ pub fn serve(
         .name(address.as_path().to_fs_name::<GenericFilePath>()?)
         .create_sync()?;
     output::validate(home, &lock)?;
+    files::tabs::load(home)?;
     let mut settings = settings::load(home)?;
     let mut updates = updates::Checker::new(home)?;
     let conversations = gsp_agents::Conversations::from_env();
@@ -418,8 +422,9 @@ pub fn serve(
         };
         if matches!(request, Request::Files) {
             let roots = sessions.workspaces();
+            let home = home.to_owned();
             thread::spawn(move || {
-                let _ = files::serve(stream, roots);
+                let _ = files::serve(stream, roots, &home);
             });
             continue;
         }

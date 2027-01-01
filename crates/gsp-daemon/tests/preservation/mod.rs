@@ -12,13 +12,20 @@ pub(super) fn current() -> io::Result<()> {
     let root = home.path();
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/preservation/current");
     fs::copy(samples.join("settings-5"), root.join("settings"))?;
-    for name in ["sessions", "automatic-updates", "history-v7"] {
+    for name in ["sessions", "automatic-updates", "history-v7", "editor-tabs"] {
         fs::copy(samples.join(name), root.join(name))?;
     }
     fs::create_dir(root.join("output"))?;
     fs::copy(samples.join("output.gz"), root.join("output/GSP11-3.gz"))?;
     let daemon = start(root, &env::current_exe()?)?;
     let client = connect(root)?;
+    let tabs = client.files()?.tabs()?;
+    assert_eq!(tabs.open.len(), 1);
+    let tab = &tabs.open[0];
+    assert_eq!(tab.path, Path::new("//sample/project/notes.txt"));
+    let (doc, text) = tab.draft.as_ref().unwrap();
+    assert_eq!(doc.text, "before\r\n");
+    assert_eq!(text, "你好\n");
     // Same synthetic records as v0.3.0, with Orchard folded and Playground moved last.
     let list = client.sidebar()?;
     assert_eq!(
