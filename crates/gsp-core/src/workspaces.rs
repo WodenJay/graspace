@@ -67,6 +67,7 @@ pub enum Removal {
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidebar {
+    pub updates_delayed: bool,
     pub playground_folded: bool,
     pub temporary_playground: bool,
     pub selected: Option<u64>,

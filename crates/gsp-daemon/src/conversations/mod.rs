@@ -26,9 +26,28 @@ struct Observer {
 }
 
 #[derive(Default)]
+struct Batch {
+    due: Vec<(String, Vec<Report>)>,
+    closed: Vec<String>,
+}
+
+impl Batch {
+    fn ready(&mut self, live: impl FnOnce() -> io::Result<Live>) -> io::Result<(Self, Live)> {
+        let live = if self.due.is_empty() {
+            Live::default()
+        } else {
+            live()?
+        };
+        Ok((std::mem::take(self), live))
+    }
+}
+
+#[derive(Default)]
 pub struct Observers {
     terminals: HashMap<String, Observer>,
     check_at: Option<Instant>,
+    notifications: Vec<Notification>,
+    batch: Batch,
 }
 
 impl Observers {
@@ -79,14 +98,55 @@ impl Observers {
         records: &mut Store,
         output: &crate::output::Output,
     ) -> io::Result<Vec<Notification>> {
+        records.flush()?;
+        if !self.notifications.is_empty() {
+            return Ok(std::mem::take(&mut self.notifications));
+        }
         let now = Instant::now();
+        // Retry the same bounded batch before reading any more viewer output.
+        if self.batch.due.is_empty() {
+            self.collect(backend, records, output, now);
+        }
+        let (Batch { mut due, closed }, live) = self.batch.ready(|| backend.live())?;
+        if !due.is_empty() {
+            for (terminal, reports) in &mut due {
+                reports.retain(|report| from_foreground(report, terminal, &live));
+            }
+            records.observe(|records| {
+                for (terminal, reports) in due {
+                    let observer = self.terminals.get_mut(&terminal).unwrap();
+                    let messages = &mut observer.messages;
+                    self.notifications.extend(observer.tracker.check(
+                        records,
+                        &terminal,
+                        reports,
+                        &live,
+                        now,
+                        |row| messages.sent(row),
+                    ));
+                }
+            });
+        }
+        for terminal in closed {
+            self.terminals.remove(&terminal);
+        }
+        records.flush()?;
+        Ok(std::mem::take(&mut self.notifications))
+    }
+
+    fn collect(
+        &mut self,
+        backend: &Backend,
+        records: &Store,
+        output: &crate::output::Output,
+        now: Instant,
+    ) {
         let check = self.check_at.is_none_or(|at| at <= now);
         if check {
             self.check_at = Some(now + Duration::from_millis(500));
         }
         let mut accepted = None;
-        let mut closed = Vec::new();
-        let mut due = Vec::new();
+        let Batch { closed, due } = &mut self.batch;
         for (terminal, observer) in &mut self.terminals {
             let Some(row) = records.at(terminal) else {
                 closed.push(terminal.clone());
@@ -106,31 +166,6 @@ impl Observers {
                 due.push((terminal.clone(), reports));
             }
         }
-        let mut notifications = Vec::new();
-        if !due.is_empty() {
-            let live = backend.live()?;
-            for (terminal, reports) in &mut due {
-                reports.retain(|report| from_foreground(report, terminal, &live));
-            }
-            records.change(|records| {
-                for (terminal, reports) in due {
-                    let observer = self.terminals.get_mut(&terminal).unwrap();
-                    let messages = &mut observer.messages;
-                    notifications.extend(observer.tracker.check(
-                        records,
-                        &terminal,
-                        reports,
-                        &live,
-                        now,
-                        |row| messages.sent(row),
-                    ));
-                }
-            })?;
-        }
-        for terminal in closed {
-            self.terminals.remove(&terminal);
-        }
-        Ok(notifications)
     }
 }
 
@@ -250,6 +285,19 @@ fn belongs_to(reporter: u32, foreground: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_failure_keeps_the_last_report_of_a_closed_viewer() {
+        let mut batch = Batch::default();
+        batch.closed.push("a".into());
+        batch
+            .due
+            .push(("a".into(), vec![Report::Title(Some("last".into()))]));
+        assert!(batch.ready(|| Err(io::ErrorKind::TimedOut.into())).is_err());
+        let (retry, _) = batch.ready(|| Ok(Live::default())).unwrap();
+        assert_eq!(retry.closed, ["a"]);
+        assert!(matches!(&retry.due[0].1[..], [Report::Title(Some(title))] if title == "last"));
+    }
 
     #[test]
     fn waits_briefly_for_herdr_core_to_confirm_a_report_once() {
