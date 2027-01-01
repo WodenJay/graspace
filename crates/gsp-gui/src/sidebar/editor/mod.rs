@@ -1,5 +1,6 @@
 mod chooser;
 mod icons;
+mod manage;
 mod page;
 mod save;
 mod tabs;
@@ -81,6 +82,8 @@ pub(super) struct Browser {
     rows: Vec<Row>,
     selected: usize,
     reveal: Option<Key>,
+    naming: Option<manage::Naming>,
+    moving: Option<Key>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     segments: [FocusHandle; 2],
@@ -105,6 +108,8 @@ impl Browser {
             rows: Vec::new(),
             selected: 0,
             reveal: None,
+            naming: None,
+            moving: None,
             scroll: Default::default(),
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             segments: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
@@ -137,6 +142,17 @@ impl Browser {
                 .scroll_to_item(index + 1, ScrollStrategy::Nearest);
         }
         self.rows = rows;
+        if let Some(n) = &mut self.naming {
+            if let Some(i) = self.rows.iter().position(|r| r.key == n.key && !r.chooser) {
+                n.index = if n.rename {
+                    i
+                } else {
+                    i + 1 + usize::from(self.rows.get(i + 1).is_some_and(|r| r.chooser))
+                };
+            } else {
+                self.naming = None;
+            }
+        }
     }
 
     pub(super) fn showing(&self) -> bool {
@@ -339,6 +355,14 @@ impl Desktop {
         }
         self.save_on_blur(w, cx);
         self.editor.active = active;
+        self.editor.naming = None;
+        if active && self.editor.tabs.is_empty() && self.editor.expanded.is_empty() {
+            self.editor.selected = self
+                .sidebar
+                .active_workspaces()
+                .position(|r| r.id == self.sidebar.start_workspace())
+                .unwrap_or(0);
+        }
         self.cancel_drag(cx);
         if active {
             self.editor.tab_scroll.scroll_to_item(self.editor.current);

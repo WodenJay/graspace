@@ -97,6 +97,15 @@ impl Desktop {
     }
 
     fn save_tab(&mut self, i: usize, intent: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        // A save to a missing path recreates it, so wait for the new key.
+        if self
+            .editor
+            .moving
+            .as_ref()
+            .is_some_and(|key| self.editor.tabs[i].under(key))
+        {
+            return;
+        }
         let tab = &mut self.editor.tabs[i];
         let (Some(Preview::Text(state)), Some(original)) =
             (&tab.content, tab.edits.original.clone())

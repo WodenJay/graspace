@@ -489,6 +489,11 @@ impl Desktop {
             Some(Overlay::Quick) => return self.quick_key(key, window, cx),
             None => {}
         }
+        if self.editor.active && self.manage_key(key, window, cx) {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         let mods = key.modifiers;
         if key.key == "escape"
             && mods == Modifiers::default()

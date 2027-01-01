@@ -24,6 +24,7 @@ pub(crate) fn init(cx: &mut App) {
 
 #[derive(Clone, Copy)]
 pub(super) enum Target {
+    File,
     Session(u64),
     Workspace(u64),
     Overview(u64),
@@ -77,7 +78,7 @@ impl Menu {
     }
 }
 
-fn item(text: &'static str, icon: impl std::fmt::Display) -> PopupMenuItem {
+pub(super) fn item(text: &'static str, icon: impl std::fmt::Display) -> PopupMenuItem {
     PopupMenuItem::new(text).icon(Icon::default().path(format!("icons/{icon}.svg")))
 }
 
@@ -257,6 +258,9 @@ impl Desktop {
                 )));
             }
         }
+        if self.editor.active && matches!(target, Target::Workspace(_) | Target::File) {
+            entries.extend(self.file_actions(matches!(target, Target::File), cx));
+        }
         for action in self.menu_actions(target) {
             if matches!(action, MenuAction::Archive(_)) {
                 entries.push(PopupMenuItem::separator());
@@ -319,6 +323,9 @@ impl Desktop {
                 self.dismiss_kinds(w, cx);
                 cx.stop_propagation();
                 w.prevent_default();
+                return;
+            }
+            if matches!(menu.target, Target::File) {
                 return;
             }
             let actions = self.menu_actions(menu.target);

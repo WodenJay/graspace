@@ -32,6 +32,12 @@ pub fn copy(text: String, cx: &mut App) {
     cx.write_to_clipboard(item);
 }
 
+pub fn reveal(path: &std::path::Path, cx: &App) {
+    if !smoke() {
+        cx.reveal_path(path);
+    }
+}
+
 pub fn open_url(url: &str, cx: &App) {
     if !smoke() {
         cx.open_url(url);
