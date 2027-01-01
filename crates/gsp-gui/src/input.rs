@@ -195,17 +195,18 @@ impl EntityInputHandler for Pane {
             }
             return;
         }
-        // pi reads the image itself, even when the clipboard also advertises text.
-        if item
-            .entries()
-            .iter()
-            .any(|e| matches!(e, ClipboardEntry::Image(_)))
+        // Spreadsheets can include a bitmap alongside the copied cells.
+        if let Some(text) = item.text().filter(|text| !text.is_empty()) {
+            self.pending_chars += text.trim().chars().count();
+            let _ = self.tx.send(Input::Paste(text));
+        } else if self.running_agent
+            && item
+                .entries()
+                .iter()
+                .any(|e| matches!(e, ClipboardEntry::Image(_)))
         {
             self.pending_chars += 1;
             let _ = self.tx.send(Input::Bytes(vec![0x16]));
-        } else if let Some(text) = item.text() {
-            self.pending_chars += text.trim().chars().count();
-            let _ = self.tx.send(Input::Paste(text));
         }
     }
 

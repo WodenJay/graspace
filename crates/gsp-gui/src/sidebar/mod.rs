@@ -412,6 +412,12 @@ impl Desktop {
                 if remember {
                     self.remember_selection();
                 }
+                // pi can start or exit without replacing the terminal pane.
+                if !close && let (Some(pane), Some(row)) = (&self.pane, self.sidebar.current()) {
+                    pane.update(cx, |pane, _| {
+                        pane.running_agent = row.session.running_agent().is_some()
+                    });
+                }
                 if close && self.pane.take().is_some() && self.can_focus_content(window, cx) {
                     self.focus.focus(window, cx);
                 }
