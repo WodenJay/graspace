@@ -53,12 +53,7 @@ impl crate::Messages for Messages {
     }
 
     fn sent(&mut self, row: &Session) -> bool {
-        let Some(id) = row
-            .agent
-            .as_ref()
-            .filter(|a| a.duplicate.is_none())
-            .and_then(|a| a.conversation.as_deref())
-        else {
+        let Some(id) = crate::preview::conversation(row) else {
             if self.current.take().is_some() {
                 self.since = jiff::Timestamp::now();
             }
@@ -265,13 +260,9 @@ impl Thread {
                 let mut args = if item["type"] == "local_shell_call" {
                     item["action"].clone()
                 } else if name == "apply_patch" {
-                    let path = item["input"].as_str().and_then(|s| {
-                        s.lines().find_map(|line| {
-                            ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
-                                .iter()
-                                .find_map(|prefix| line.strip_prefix(prefix))
-                        })
-                    });
+                    let path = item["input"]
+                        .as_str()
+                        .and_then(|s| crate::preview::patch_paths(s).next());
                     json!({"path":path,"patchText":item["input"]})
                 } else {
                     item["arguments"]

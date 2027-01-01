@@ -197,12 +197,7 @@ impl crate::Messages for Messages {
     }
 
     fn sent(&mut self, row: &Session) -> bool {
-        let id = row
-            .agent
-            .as_ref()
-            .filter(|a| a.duplicate.is_none())
-            .and_then(|a| a.conversation.as_deref())
-            .unwrap_or_default();
+        let id = crate::preview::conversation(row).unwrap_or_default();
         if self.session != id {
             if !self.session.is_empty() {
                 *self = Self::new(self.database.clone());

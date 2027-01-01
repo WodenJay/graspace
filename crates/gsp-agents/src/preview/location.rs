@@ -35,18 +35,8 @@ impl Location {
             "write" | "edit" | "multiedit" | "notebookedit" | "apply_patch" | "patch" => {
                 self.file(target);
                 if let Some(patch) = args["patchText"].as_str() {
-                    for line in patch.lines() {
-                        if let Some(path) = [
-                            "*** Add File: ",
-                            "*** Update File: ",
-                            "*** Delete File: ",
-                            "*** Move to: ",
-                        ]
-                        .iter()
-                        .find_map(|prefix| line.strip_prefix(prefix))
-                        {
-                            self.file(path);
-                        }
+                    for path in super::patch_paths(patch) {
+                        self.file(path);
                     }
                 }
             }

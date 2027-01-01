@@ -10,6 +10,27 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) fn conversation(row: &gsp_core::Session) -> Option<&str> {
+    row.agent
+        .as_ref()
+        .filter(|a| a.duplicate.is_none())?
+        .conversation
+        .as_deref()
+}
+
+pub(crate) fn patch_paths(patch: &str) -> impl Iterator<Item = &str> {
+    patch.lines().filter_map(|line| {
+        [
+            "*** Add File: ",
+            "*** Update File: ",
+            "*** Delete File: ",
+            "*** Move to: ",
+        ]
+        .iter()
+        .find_map(|prefix| line.strip_prefix(prefix))
+    })
+}
+
 pub(crate) const TAIL: i64 = 8 * 1024 * 1024;
 
 pub(crate) trait Source {
@@ -48,12 +69,7 @@ impl<S: Source> crate::Messages for Messages<S> {
     }
 
     fn sent(&mut self, row: &gsp_core::Session) -> bool {
-        let Some(id) = row
-            .agent
-            .as_ref()
-            .filter(|a| a.duplicate.is_none())
-            .and_then(|a| a.conversation.as_ref())
-        else {
+        let Some(id) = conversation(row) else {
             if self.current.take().is_some() {
                 self.since = SystemTime::now();
                 self.preview = Default::default();
@@ -79,7 +95,7 @@ impl<S: Source> crate::Messages for Messages<S> {
                 let _ = reader.skip_until(b'\n');
             }
             self.preview.location.cwd = row.workspace.clone();
-            self.current = Some((id.clone(), reader));
+            self.current = Some((id.to_owned(), reader));
         }
         let since = self
             .since
