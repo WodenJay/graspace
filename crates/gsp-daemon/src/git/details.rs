@@ -28,6 +28,7 @@ impl Git {
                     .split_terminator('\0')
                 {
                     data.files.push(FileChange {
+                        previous: None,
                         also: vec![],
                         path: name.into(),
                         status: 'A',
@@ -202,11 +203,14 @@ impl Git {
                 .last()
                 .and_then(|s| s.chars().next())
                 .ok_or(io::ErrorKind::InvalidData)?;
-            if matches!(status, 'R' | 'C') {
-                records.next();
-            }
+            let previous = if matches!(status, 'R' | 'C') {
+                Some(records.next().ok_or(io::ErrorKind::InvalidData)?.into())
+            } else {
+                None
+            };
             let path = records.next().ok_or(io::ErrorKind::InvalidData)?;
             data.files.push(FileChange {
+                previous,
                 also: vec![],
                 group: group.into(),
                 path: path.into(),

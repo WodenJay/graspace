@@ -1,4 +1,5 @@
 mod details;
+mod diff;
 mod layout;
 mod paint;
 mod rows;
@@ -29,6 +30,7 @@ struct Page {
     details: Option<gsp_core::Details>,
     files: ScrollHandle,
     file: Option<usize>,
+    diff: Option<diff::Preview>,
     file_focus: Vec<FocusHandle>,
     tabs: [FocusHandle; 2],
     focus: FocusHandle,
@@ -49,6 +51,7 @@ impl Page {
             details: None,
             files: ScrollHandle::new(),
             file: None,
+            diff: None,
             file_focus: vec![],
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -79,6 +82,7 @@ impl Page {
             if self.rows.get(self.selected).map(|r| &r.key) != rows.get(index).map(|r| &r.key) {
                 self.details = None;
                 self.file = None;
+                self.diff = None;
                 self.files = ScrollHandle::new();
                 self.drill_down = false;
             }
@@ -92,6 +96,7 @@ impl Page {
             self.lanes = lanes;
         } else {
             self.rows.clear();
+            self.diff = None;
             self.drill_down = false;
             self.details = None;
         }
@@ -118,18 +123,22 @@ impl Desktop {
                             .filter(|p| p.active)
                             .and_then(|p| p.rows.get(p.selected))
                             .map(|row| row.key.clone());
-                        (page.map_or(PAGE, |page| page.limit), key)
+                        (
+                            page.map_or(PAGE, |page| page.limit),
+                            key,
+                            page.and_then(Page::diff_target),
+                        )
                     })
                 }) else {
                     return;
                 };
-                let Some((limit, key)) = request else {
+                let Some((limit, key, target)) = request else {
                     cx.background_executor()
                         .timer(Duration::from_millis(500))
                         .await;
                     continue;
                 };
-                if previous.as_ref() == Some(&(limit, key.clone()))
+                if previous.as_ref() == Some(&(limit, key.clone(), target.clone()))
                     && std::time::Instant::now() < next_poll
                 {
                     cx.background_executor()
@@ -137,7 +146,7 @@ impl Desktop {
                         .await;
                     continue;
                 }
-                previous = Some((limit, key.clone()));
+                previous = Some((limit, key.clone(), target.clone()));
                 let reader = client.clone();
                 let graph = cx
                     .background_executor()
@@ -196,6 +205,9 @@ impl Desktop {
                                                     f.group == old.group && f.path == old.path
                                                 })
                                             });
+                                        if page.file.is_none() {
+                                            page.diff = None;
+                                        }
                                         page.details = Some(details);
                                         cx.notify();
                                     }
@@ -209,6 +221,30 @@ impl Desktop {
                         Ok(None) => 100,
                         Err(_) => 1000,
                     };
+                }
+                if let Some((key, group, path)) = target {
+                    let reader = client.clone();
+                    let request = (key.clone(), group.clone(), path.clone());
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { reader.diff(id, key, group, path) })
+                        .await;
+                    if matches!(result, Ok(None)) {
+                        delay = 100;
+                    } else if this
+                        .update_in(cx, |this, _, cx| {
+                            if let Some(page) = this.graphs.pages.get_mut(&id)
+                                && page.diff_target() == Some(request)
+                                && let Some(diff) = &mut page.diff
+                                && diff.update(result.ok().flatten())
+                            {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
                 next_poll = std::time::Instant::now() + Duration::from_millis(delay);
             }
@@ -242,6 +278,14 @@ impl Desktop {
         let compact = f32::from(window.viewport_size().width) - self.width(window) < 510.;
         let narrow = f32::from(window.viewport_size().width) - self.width(window) < 820.;
         let margin = if compact { space::LG } else { space::XL };
+        if let Some(diff) = &page.diff
+            && let Some(file) = page.diff_file()
+        {
+            return outer
+                .items_center()
+                .px(px(margin))
+                .child(self.diff_page(id, page, diff, file, cx));
+        }
         if page.active && narrow && page.drill_down {
             return outer
                 .px(px(margin))

@@ -209,6 +209,7 @@ pub enum Request {
     Usage,
     Graph(u64, usize),
     Details(u64, Selection),
+    Diff(u64, Selection, String, String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +266,7 @@ pub enum Selection {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
+    pub previous: Option<String>,
     pub also: Vec<PathBuf>,
     pub group: String,
     pub path: String,
@@ -277,6 +279,13 @@ pub struct Details {
     pub owner: Option<PathBuf>,
     pub standing: String,
     pub files: Vec<FileChange>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diff {
+    pub lines: Vec<String>,
+    pub more: usize,
+    pub binary: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -301,6 +310,7 @@ pub enum Reply {
     Usage(Usage),
     Graph(Option<Graph>),
     Details(Option<Details>),
+    Diff(Option<Diff>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

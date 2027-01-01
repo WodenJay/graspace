@@ -4,6 +4,9 @@ function Commit($path, $subject) {
     if ($LASTEXITCODE) { throw 'Failed to create graph fixture' }
 }
 git -C $repo init -q -b main
+$notes = 1..18 | ForEach-Object { "Build $_" }
+Set-Content "$repo/Notes.md" $notes
+git -C $repo add Notes.md
 1..20 | ForEach-Object { Commit $repo "docs: update release notes for build $_" }
 Commit $repo 'Keep the keyboard focus on the active row'
 git -C $repo tag v0.3.0
@@ -35,7 +38,14 @@ git -C $repo worktree add -q -b issue-76 "$fixture/issue"
 Commit "$fixture/issue" 'fix(daemon): qualify Unix shell file lookup'
 Commit $repo 'docs(glossary): give the Playground an Overview'
 foreach ($folder in 'frames','feature','issue') {
-    Set-Content "$fixture/$folder/Notes.md" "Updated notes"
+    $updated = foreach ($line in $notes) {
+        if ($line -in "Build 4","Build 14") {
+            "## $line"
+            "- Restore keyboard focus after switching tabs."
+            "- Keep the selected file in view."
+        } else { $line }
+    }
+    Set-Content "$fixture/$folder/Notes.md" $updated
     git -C "$fixture/$folder" add .
     Set-Content "$fixture/$folder/Notes.md" "Revised notes"
     New-Item -ItemType Directory "$fixture/$folder/src" -Force | Out-Null
@@ -81,6 +91,11 @@ Invoke-Window -Size large -Steps @(
         'settle 50'
         'tab-to graph-file-0'
         'key enter'
+        'settle 50'
+        'focused diff-back'
+        "capture $mode-diff"
+        'key escape'
+        'settle'
         'focused graph-file-0'
         'click graph-row-3'
         'settle 70'
@@ -107,6 +122,12 @@ Invoke-Window -Size narrow -Steps @(
         'tab-to graph-file-0'
         'settle'
         "capture $mode-details"
+        'click graph-file-0'
+        'settle 50'
+        "capture $mode-narrow-diff"
+        'click diff-back'
+        'settle'
+        'focused graph-file-0'
         'shift-tab-to graph-back'
         'key enter'
         'settle'

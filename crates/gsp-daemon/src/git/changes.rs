@@ -122,8 +122,12 @@ pub(super) fn untracked(root: &Path, name: &str, git: &Git) -> io::Result<Option
     Ok(lines(&root.join(name), git)?.map(|n| (n, 0)))
 }
 
-fn lines(path: &Path, git: &Git) -> io::Result<Option<usize>> {
-    let mut buf = [0; 8192];
+pub(super) fn open_untracked(root: &Path, name: &str) -> io::Result<fs::File> {
+    regular_file(root, name)?;
+    open(&root.join(name))
+}
+
+fn open(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::File::options();
     options.read(true);
     #[cfg(windows)]
@@ -132,10 +136,16 @@ fn lines(path: &Path, git: &Git) -> io::Result<Option<usize>> {
         // FILE_FLAG_OPEN_REPARSE_POINT keeps a replaced link from redirecting this open.
         options.custom_flags(0x0020_0000);
     }
-    let mut file = options.open(path)?;
+    let file = options.open(path)?;
     if !file.metadata()?.is_file() {
-        return Ok(None);
+        return Err(io::ErrorKind::InvalidInput.into());
     }
+    Ok(file)
+}
+
+fn lines(path: &Path, git: &Git) -> io::Result<Option<usize>> {
+    let mut buf = [0; 8192];
+    let mut file = open(path)?;
     let mut lines = 0;
     let mut partial = false;
     loop {

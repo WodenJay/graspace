@@ -475,6 +475,15 @@ impl Desktop {
             None => {}
         }
         let mods = key.modifiers;
+        if key.key == "escape"
+            && mods == Modifiers::default()
+            && let Page::Overview(id) = self.sidebar.visible_page()
+            && self.close_diff(id, window, cx)
+        {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if crate::keys::shortcut_modifiers(key, cfg!(target_os = "macos")) {
             match key.key.to_ascii_lowercase().as_str() {
                 "f6" if mods.shift => {

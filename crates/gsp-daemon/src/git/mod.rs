@@ -2,8 +2,9 @@ mod changes;
 mod command;
 mod details;
 mod history;
+mod patch;
 
-use gsp_core::{Details, Graph, Selection};
+use gsp_core::{Details, Diff, FileChange, Graph, Selection};
 use std::{
     io,
     path::PathBuf,
@@ -65,6 +66,7 @@ type DetailKey = (PathBuf, Selection, Arc<Graph>);
 pub struct Cache {
     graph: Worker<(PathBuf, usize), Arc<Graph>>,
     files: Worker<DetailKey, io::Result<Details>>,
+    patch: Worker<(DetailKey, FileChange), io::Result<Diff>>,
 }
 
 impl Cache {
@@ -83,6 +85,43 @@ impl Cache {
                 })
             })
             .map(|g| g.as_ref().clone())
+    }
+
+    pub fn diff(
+        &mut self,
+        directory: PathBuf,
+        key: Selection,
+        group: String,
+        path: String,
+    ) -> io::Result<Option<Diff>> {
+        let entry = self
+            .files
+            .current
+            .as_ref()
+            .filter(|e| e.key.0 == directory && e.key.1 == key)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let file = entry
+            .value
+            .as_ref()
+            .ok()
+            .and_then(|d| d.files.iter().find(|f| f.group == group && f.path == path))
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        self.patch
+            .poll(
+                (entry.key.clone(), file.clone()),
+                |git, ((dir, key, graph), file)| {
+                    let Graph::Ready(repo) = graph.as_ref() else {
+                        unreachable!()
+                    };
+                    git.patch(dir, repo, key, file)
+                },
+            )
+            .map(|v| {
+                v.as_ref()
+                    .cloned()
+                    .map_err(|e| io::Error::new(e.kind(), e.to_string()))
+            })
+            .transpose()
     }
 
     pub fn details(&mut self, directory: PathBuf, key: Selection) -> io::Result<Option<Details>> {

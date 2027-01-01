@@ -11,6 +11,22 @@ fn details(client: &Client, id: u64, key: Selection) -> io::Result<Details> {
     Err(io::Error::other("details not ready"))
 }
 
+fn diff(
+    client: &Client,
+    id: u64,
+    key: Selection,
+    group: &str,
+    path: &str,
+) -> io::Result<gsp_core::Diff> {
+    for _ in 0..300 {
+        if let Some(data) = client.diff(id, key.clone(), group.into(), path.into())? {
+            return Ok(data);
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    Err(io::Error::other("diff not ready"))
+}
+
 fn read(client: &Client, id: u64, limit: usize) -> io::Result<Graph> {
     for _ in 0..300 {
         if let Some(graph) = client.graph(id, limit)? {
@@ -174,6 +190,17 @@ pub fn check() -> io::Result<()> {
         ]
     );
     assert_eq!(files[3].also.len(), 2);
+    let change = |group, path| diff(&client, id, Selection::Tree(dirty.clone()), group, path);
+    assert_eq!(
+        change("Staged", "文件 name")?.lines,
+        ["@@ -0,0 +1 @@", "+one"]
+    );
+    assert_eq!(
+        change("Unstaged", "文件 name")?.lines,
+        ["@@ -1 +1,2 @@", " one", "+two"]
+    );
+    assert!(change("Untracked", "../private").is_err());
+    assert!(change("Staged", "new").is_err());
     let tree = |name: &str| details(&client, id, Selection::Tree(home.path().join(name)));
     assert_eq!(tree("merged")?.standing, "Merged");
     assert_eq!(tree("dirty")?.standing, "No commits");
@@ -182,10 +209,26 @@ pub fn check() -> io::Result<()> {
     assert_eq!(main.files[0].status, 'R');
     assert_eq!(main.files[0].path, "renamed");
     assert_eq!(main.files[1].status, 'D');
+    let renamed = diff(
+        &client,
+        id,
+        Selection::Tree(dir.clone()),
+        "Staged",
+        "renamed",
+    )?;
+    assert_eq!(renamed.lines, ["rename from old", "rename to renamed"]);
     let files = details(&client, id, Selection::Commit(merge.id.clone()))?.files;
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].path, "merged.txt");
     assert!(files[0].also.is_empty());
+    let merged_patch = diff(
+        &client,
+        id,
+        Selection::Commit(merge.id.clone()),
+        "",
+        "merged.txt",
+    )?;
+    assert_eq!(merged_patch.lines[1], "+merged");
     assert!(
         client
             .details(id, Selection::Tree(home.path().into()))
@@ -231,5 +274,38 @@ pub fn check() -> io::Result<()> {
                 .any(|f| f.path == "link" && f.lines.is_none())
         );
     }
+    std::fs::write(dirty.join("long"), "abc\n".repeat(100_000))?;
+    std::fs::write(dirty.join("wide"), "z".repeat(4_000_000))?;
+    let _ = read(&client, id, 104)?;
+    let _ = tree("dirty")?;
+    assert!(change("Untracked", "binary")?.binary);
+    assert_eq!(change("Untracked", "new")?.lines, ["+three"]);
+    let long = change("Untracked", "long")?;
+    assert!(long.more > 0);
+    assert_eq!(long.lines.len() + long.more, 100_000);
+    assert!(change("Untracked", "wide")?.lines[0].ends_with('…'));
+
+    let root = home.path().join("root");
+    std::fs::create_dir(&root)?;
+    git(&root, &["init", "-b", "main"]);
+    for name in ["[a]", "a"] {
+        std::fs::write(root.join(name), format!("{name}\n"))?;
+    }
+    std::fs::write(root.join("binary"), [0, 1])?;
+    std::fs::write(root.join(".gitattributes"), "* diff=custom\nbinary -diff\n")?;
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "Root"]);
+    git(&root, &["config", "diff.external", "touch external"]);
+    git(&root, &["config", "diff.custom.textconv", "touch textconv"]);
+    let id = client.add_workspace(&root)?.id;
+    let _ = read(&client, id, 100)?;
+    let key = Selection::Commit(git(&root, &["rev-parse", "HEAD"]));
+    let _ = details(&client, id, key.clone())?;
+    assert!(diff(&client, id, key.clone(), "", "binary")?.binary);
+    assert_eq!(
+        diff(&client, id, key, "", "[a]")?.lines,
+        ["@@ -0,0 +1 @@", "+[a]"]
+    );
+    assert!(!root.join("external").exists() && !root.join("textconv").exists());
     client.quit_all()
 }

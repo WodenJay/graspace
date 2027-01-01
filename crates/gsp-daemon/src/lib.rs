@@ -169,6 +169,18 @@ impl Client {
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
+    pub fn diff(
+        &self,
+        workspace: u64,
+        key: gsp_core::Selection,
+        group: String,
+        path: String,
+    ) -> io::Result<Option<gsp_core::Diff>> {
+        match self.request(Request::Diff(workspace, key, group, path))? {
+            Reply::Diff(data) => Ok(data),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
     pub fn details(
         &self,
         workspace: u64,
@@ -405,6 +417,19 @@ pub fn serve(
             Request::OpenConversation(workspace, kind, id) => Ok(Reply::Created(
                 sessions.open_conversation(&history, workspace, kind, id)?,
             )),
+            Request::Diff(id, key, group, path) => {
+                let workspace = sessions
+                    .workspaces()
+                    .into_iter()
+                    .find(|w| w.id == id)
+                    .ok_or(io::ErrorKind::NotFound)?;
+                Ok(Reply::Diff(graphs.diff(
+                    workspace.directory,
+                    key,
+                    group,
+                    path,
+                )?))
+            }
             Request::Details(id, key) => {
                 let workspace = sessions
                     .workspaces()

@@ -177,9 +177,11 @@ impl Desktop {
             .rounded(px(5.))
             .hover(move |s| s.bg(rgba(c.hover)))
             .tooltip(move |w, cx| component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, w, cx| {
                 if let Some(page) = this.graphs.pages.get_mut(&id) {
-                    page.file = (!selected).then_some(index);
+                    page.file = Some(index);
+                    page.diff = Some(Default::default());
+                    page.back.focus(w, cx);
                     cx.notify();
                 }
             }))
