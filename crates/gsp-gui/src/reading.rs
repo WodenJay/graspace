@@ -52,6 +52,9 @@ impl Request {
             Self::CopyOrInterrupt => match screen.copy()? {
                 Some(text) => {
                     let _ = tx.send(Response::Copy(text));
+                    if !cfg!(target_os = "macos") {
+                        screen.clear_selection()?;
+                    }
                 }
                 None if cfg!(target_os = "macos") => {}
                 None => {
@@ -288,7 +291,10 @@ fn copy_takes_precedence_over_interrupt() {
             .is_none()
     );
     assert!(matches!(rx.try_recv(), Ok(Response::Copy(s)) if s == "selected"));
-    screen.press(1, 0, 1).unwrap();
+    if cfg!(target_os = "macos") {
+        assert_eq!(screen.copy().unwrap().as_deref(), Some("selected"));
+        screen.press(1, 0, 1).unwrap();
+    }
     let ctrl = Modifiers {
         control: true,
         ..Default::default()
