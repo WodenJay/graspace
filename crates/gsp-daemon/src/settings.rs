@@ -39,7 +39,7 @@ pub fn shells() -> Vec<PathBuf> {
     }
     #[cfg(unix)]
     {
-        let listed = fs::read_to_string("/etc/shells").unwrap_or_default();
+        let listed = std::fs::read_to_string("/etc/shells").unwrap_or_default();
         for path in env::var_os("SHELL")
             .map(PathBuf::from)
             .into_iter()
