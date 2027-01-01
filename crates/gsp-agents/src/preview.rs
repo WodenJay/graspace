@@ -9,6 +9,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) const TAIL: i64 = 8 * 1024 * 1024;
+
 pub(crate) trait Source {
     fn open(&self, workspace: &Path, id: &str) -> Option<BufReader<fs::File>>;
     // A prompt's timestamp matters only on first attach.
@@ -61,7 +63,6 @@ impl<S: Source> crate::Messages for Messages<S> {
                 return false;
             };
             // Bound the initial read when resuming, then follow only appended records.
-            const TAIL: i64 = 8 * 1024 * 1024;
             if reader
                 .get_ref()
                 .metadata()
@@ -177,30 +178,7 @@ impl Preview {
                 Some("toolCall" | "tool_use") => {
                     if let (Some(id), Some(name)) = (part["id"].as_str(), part["name"].as_str()) {
                         let args = part.get("arguments").unwrap_or(&part["input"]);
-                        let target = args["path"]
-                            .as_str()
-                            .or_else(|| args["file_path"].as_str())
-                            .unwrap_or_default();
-                        let action = if let Some(command) = args["command"].as_str() {
-                            command.to_owned()
-                        } else {
-                            let mut name = name.to_owned();
-                            if let Some(first) = name.get_mut(..1) {
-                                first.make_ascii_uppercase();
-                            }
-                            format!("{name} {target}")
-                        };
-                        self.tools.push((
-                            id.into(),
-                            action
-                                .lines()
-                                .next()
-                                .unwrap_or_default()
-                                .trim()
-                                .chars()
-                                .take(240)
-                                .collect(),
-                        ));
+                        self.tool(id, name, args);
                     }
                 }
                 _ => {}
@@ -209,6 +187,39 @@ impl Preview {
         if !text.trim().is_empty() {
             self.last = plain_tail(&text);
         }
+    }
+
+    pub fn tool(&mut self, id: &str, name: &str, args: &Value) {
+        let target = args["path"]
+            .as_str()
+            .or_else(|| args["file_path"].as_str())
+            .or_else(|| args["filePath"].as_str())
+            .unwrap_or_default();
+        let action =
+            if let Some(command) = args["command"].as_str().or_else(|| args["cmd"].as_str()) {
+                command.to_owned()
+            } else {
+                let mut name = name.to_owned();
+                if let Some(first) = name.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                format!("{name} {target}")
+            };
+        self.tools.push((
+            id.into(),
+            action
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(240)
+                .collect(),
+        ));
+    }
+
+    pub fn finish(&mut self) {
+        self.tools.clear();
     }
 
     pub fn result(&mut self, id: &str) {

@@ -8,6 +8,7 @@ use std::{
 
 /// A thread's file, read up to the end of its header.
 pub(super) struct Rollout {
+    pub path: std::path::PathBuf,
     pub identity: Identity,
     pub meta: Value,
     pub reader: BufReader<Box<dyn Read>>,
@@ -30,6 +31,7 @@ impl Rollout {
         };
         let identity = header(&meta).filter(|found| thread_id(path).as_ref() == Some(&found.id));
         Ok(identity.map(|identity| Self {
+            path: path.to_owned(),
             identity,
             meta,
             reader,
@@ -42,6 +44,7 @@ pub(super) fn lookup(home: &Path, id: &str) -> Option<Identity> {
         mut identity,
         meta,
         reader,
+        ..
     } = locate(home, id)?;
     identity.title = names(home)
         .filter(|(thread, _)| thread == id)
@@ -71,6 +74,29 @@ pub(super) fn has_user_message(home: &Path, id: &str) -> Option<bool> {
 
 pub(super) fn locate(home: &Path, id: &str) -> Option<Rollout> {
     search(&home.join("sessions"), 3, id).or_else(|| search(&home.join("archived_sessions"), 0, id))
+}
+
+// The first recorder wrote flat files with no cwd. Only use a directory
+// supplied by an already identified session, never guess one for history.
+pub(super) fn bare(home: &Path, id: &str) -> Option<std::path::PathBuf> {
+    fs::read_dir(home.join("sessions"))
+        .ok()?
+        .flatten()
+        .find_map(|entry| {
+            let path = entry.path();
+            if path.extension()? != "jsonl"
+                || thread_id(&path)? != id
+                || !entry.file_type().ok()?.is_file()
+            {
+                return None;
+            }
+            let mut reader = BufReader::new(File::open(&path).ok()?);
+            let mut line = Vec::new();
+            next_line(&mut reader, &mut line).ok()?;
+            let header: Value = serde_json::from_slice(&line).ok()?;
+            (header["id"] == id && header["timestamp"].is_string() && header["type"].is_null())
+                .then_some(path)
+        })
 }
 
 fn search(dir: &Path, depth: usize, id: &str) -> Option<Rollout> {

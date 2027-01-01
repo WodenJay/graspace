@@ -8,6 +8,7 @@ use std::{
 mod history;
 #[cfg(windows)]
 mod locks;
+mod messages;
 mod rollout;
 mod usage;
 
@@ -127,6 +128,9 @@ fn checked(argv: Vec<String>, cwd: PathBuf) -> Option<Resume> {
 }
 
 impl History for Home {
+    fn messages(&self) -> Box<dyn crate::Messages> {
+        Box::new(messages::Messages::new(self.0.clone()))
+    }
     fn has_user_message(&self, _: &Path, id: Option<&str>) -> Option<bool> {
         rollout::has_user_message(self.0.as_ref()?, id?)
     }
@@ -172,7 +176,16 @@ impl History for Home {
         Ok(args)
     }
     fn identify(&self, _: &Path, resume: &Resume) -> Option<Identity> {
-        let mut identity = rollout::lookup(self.0.as_ref()?, &resume.id)?;
+        let home = self.0.as_ref()?;
+        let mut identity = rollout::lookup(home, &resume.id).or_else(|| {
+            rollout::bare(home, &resume.id)?;
+            Some(Identity {
+                id: resume.id.clone(),
+                directory: resume.cwd.clone(),
+                restricted: false,
+                title: None,
+            })
+        })?;
         identity.directory.clone_from(&resume.cwd);
         Some(identity)
     }

@@ -3,6 +3,241 @@ use super::*;
 const CODEX: gsp_core::AgentKind = gsp_core::AgentKind(2);
 
 #[test]
+fn codex_tracks_prompts_and_live_tools() {
+    let mut desk = Desk::new();
+    let other = desk.start(false);
+    let row = desk
+        .sessions
+        .create(desk.workspace.id, Some(CODEX), None)
+        .unwrap();
+    let cwd = desk.workspace.directory.clone();
+    let path = rollout(&desk, A, &cwd);
+    #[cfg(windows)]
+    let _writer = writer(&desk, A);
+    #[cfg(windows)]
+    desk.set(&row.terminal, |t| {
+        t.foreground_pid = Some(std::process::id())
+    });
+    #[cfg(unix)]
+    desk.report(
+        &row.terminal,
+        &Wire::new(&cwd, &["/bin/codex", "resume", A]),
+    );
+    desk.sessions.line_submitted(other.id).unwrap();
+    desk.status(&row.terminal, "working", 1);
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, other.id);
+    assert_eq!(
+        desk.row(row.id).activity.task.as_deref(),
+        Some("Trace the retry")
+    );
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    let mut append = |kind: &str, payload: Value| {
+        writeln!(
+            file,
+            "{}",
+            json!({"timestamp":"2026-05-02T10:00:01.000Z","type":kind,"payload":payload})
+        )
+        .unwrap();
+    };
+    append(
+        "event_msg",
+        json!({"type":"user_message","message":"Continue!"}),
+    );
+    append(
+        "event_msg",
+        json!({"type":"agent_message","message":"One\nTwo\nThree"}),
+    );
+    append(
+        "response_item",
+        json!({"type":"function_call","name":"exec_command","arguments":r#"{"cmd":"cargo test"}"#,"call_id":"call_7"}),
+    );
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, row.id);
+    let live = desk.row(row.id).activity;
+    assert_eq!(live.task.as_deref(), Some("Trace the retry"));
+    assert_eq!(live.progress.as_deref(), Some("Two\nThree"));
+    assert_eq!(live.action.as_deref(), Some("cargo test"));
+    append(
+        "response_item",
+        json!({"type":"function_call_output","call_id":"call_7","output":"ok"}),
+    );
+    desk.tick();
+    assert_eq!(desk.row(row.id).activity.action, None);
+    append("event_msg", json!({"type":"task_started"}));
+    append(
+        "response_item",
+        json!({"type":"message","role":"user","content":[{"type":"input_text","text":"go on"}]}),
+    );
+    desk.tick();
+    desk.sessions.line_submitted(other.id).unwrap();
+    append(
+        "event_msg",
+        json!({"type":"user_message","message":"go on"}),
+    );
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, other.id, "one send, two records");
+    desk.status(&row.terminal, "blocked", 1);
+    desk.tick();
+    assert_eq!(
+        desk.row(row.id).activity.progress.as_deref(),
+        Some("One\nTwo\nThree")
+    );
+    desk.status(&row.terminal, "idle", 1);
+    desk.tick();
+    assert_eq!(desk.row(row.id).activity.progress.as_deref(), Some("Three"));
+}
+
+#[test]
+fn codex_reads_paginated_and_raw_rollouts_plain_or_compressed() {
+    for compressed in [true, false] {
+        let mut desk = Desk::new();
+        let row = desk
+            .sessions
+            .create(desk.workspace.id, Some(CODEX), None)
+            .unwrap();
+        let cwd = desk.workspace.directory.clone();
+        let path = rollout(&desk, A, &cwd);
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        for entry in [
+            json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"Check the timeout"}]}}}),
+            json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a1","content":[{"type":"Text","text":"Reviewing."}]}}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /project\n<INSTRUCTIONS>secret</INSTRUCTIONS>"},{"type":"input_text","text":"<environment_context>secret</environment_context>"}]}}),
+            json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"patch","input":"*** Begin Patch\n*** Add File: notes.txt\n+ok\n*** End Patch"}}),
+        ] {
+            writeln!(file, "{entry}").unwrap();
+        }
+        drop(file);
+        if compressed {
+            let bytes = fs::read(&path).unwrap();
+            fs::write(
+                path.with_extension("jsonl.zst"),
+                zstd::encode_all(bytes.as_slice(), 1).unwrap(),
+            )
+            .unwrap();
+            fs::remove_file(&path).unwrap();
+        }
+        #[cfg(windows)]
+        let _writer = writer(&desk, A);
+        #[cfg(windows)]
+        desk.set(&row.terminal, |t| {
+            t.foreground_pid = Some(std::process::id())
+        });
+        #[cfg(unix)]
+        desk.report(
+            &row.terminal,
+            &Wire::new(&cwd, &["/bin/codex", "resume", A]),
+        );
+        desk.status(&row.terminal, "working", 1);
+        desk.tick();
+        let activity = desk.row(row.id).activity;
+        assert_eq!(activity.task.as_deref(), Some("Check the timeout"));
+        assert_eq!(activity.progress.as_deref(), Some("Reviewing."));
+        assert_eq!(activity.action.as_deref(), Some("Apply_patch notes.txt"));
+        if compressed {
+            let result = json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"patch","output":"ok"}});
+            let mut stream = fs::OpenOptions::new()
+                .append(true)
+                .open(path.with_extension("jsonl.zst"))
+                .unwrap();
+            stream
+                .write_all(&zstd::encode_all(result.to_string().as_bytes(), 1).unwrap())
+                .unwrap();
+            desk.tick();
+            assert_eq!(
+                desk.row(row.id).activity.action.as_deref(),
+                Some("Apply_patch notes.txt")
+            );
+            stream
+                .write_all(&zstd::encode_all(&b"\n"[..], 1).unwrap())
+                .unwrap();
+            desk.tick();
+            assert_eq!(desk.row(row.id).activity.action, None);
+        }
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        if compressed {
+            let bytes = zstd::decode_all(fs::File::open(path.with_extension("jsonl.zst")).unwrap())
+                .unwrap();
+            file.write_all(&bytes).unwrap();
+        }
+        for entry in [
+            json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"patch","output":"ok"}}),
+            json!({"type":"event_msg","payload":{"type":"task_started"}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<subagent_notification>secret</subagent_notification>"},{"type":"input_text","text":"# Context from my IDE setup:\n## My request for Codex:\nTrace the hang"}]}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Checking."}]}}),
+        ] {
+            writeln!(file, "{entry}").unwrap();
+        }
+        desk.tick();
+        let activity = desk.row(row.id).activity;
+        assert_eq!(activity.task.as_deref(), Some("Trace the hang"));
+        assert_eq!(activity.progress.as_deref(), Some("Checking."));
+        assert_eq!(activity.action, None);
+    }
+}
+
+#[test]
+fn codex_bare_records_ignore_runtime_context_and_retry_partial_writes() {
+    let mut desk = Desk::new();
+    let row = desk
+        .sessions
+        .create(desk.workspace.id, Some(CODEX), None)
+        .unwrap();
+    let dir = desk.home.path().join("adapter/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let mut file =
+        fs::File::create(dir.join(format!("rollout-2025-05-07T17-24-21-{A}.jsonl"))).unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"id":A,"timestamp":"2025-05-07T17:24:21Z"})
+    )
+    .unwrap();
+    for text in [
+        "Check the release",
+        "<user_shell_command>ls</user_shell_command>",
+        "<hook_prompt hook_run_id=\"1\">retry</hook_prompt>",
+        "<codex_internal_context source=\"goal\">hidden</codex_internal_context>",
+    ] {
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"message","role":"user","content":[{"type":"input_text","text":text}]})
+        )
+        .unwrap();
+    }
+    writeln!(file,"{}",json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Building."}]})).unwrap();
+    write!(file,"{}",json!({"type":"function_call","call_id":"c1","name":"shell","arguments":r#"{"command":["cargo","build"]}"#})).unwrap();
+    #[cfg(windows)]
+    let _writer = writer(&desk, A);
+    #[cfg(windows)]
+    desk.set(&row.terminal, |t| {
+        t.foreground_pid = Some(std::process::id())
+    });
+    #[cfg(unix)]
+    desk.report(
+        &row.terminal,
+        &Wire::new(&desk.workspace.directory, &["/bin/codex", "resume", A]),
+    );
+    desk.status(&row.terminal, "working", 1);
+    desk.tick();
+    let activity = desk.row(row.id).activity;
+    assert_eq!(activity.task.as_deref(), Some("Check the release"));
+    assert_eq!(activity.progress.as_deref(), Some("Building."));
+    assert_eq!(activity.action, None);
+    writeln!(file).unwrap();
+    desk.tick();
+    assert_eq!(
+        desk.row(row.id).activity.action.as_deref(),
+        Some("cargo build")
+    );
+}
+
+#[test]
 fn codex_exit_counts_only_user_messages() {
     for used in [false, true] {
         let mut desk = Desk::new();

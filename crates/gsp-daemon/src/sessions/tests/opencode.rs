@@ -3,6 +3,126 @@ use super::*;
 const KIND: gsp_core::AgentKind = gsp_core::AgentKind(3);
 
 #[test]
+fn opencode_tracks_prompts_and_mutable_tools_in_wal() {
+    let mut desk = Desk::new();
+    let other = desk.start(false);
+    let row = desk
+        .sessions
+        .create(desk.workspace.id, Some(KIND), None)
+        .unwrap();
+    let id = row.agent.unwrap().conversation.unwrap();
+    let dir = desk.home.path().join("adapter");
+    fs::create_dir_all(&dir).unwrap();
+    let db = rusqlite::Connection::open(dir.join("opencode.db")).unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL;
+        CREATE TABLE session_v2(id TEXT PRIMARY KEY,directory TEXT);
+        CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT,seq INTEGER,type TEXT,time_created INTEGER,data TEXT);
+        CREATE TABLE session_part(message_id TEXT,session_id TEXT,ordinal INTEGER,type TEXT,call_id TEXT,data TEXT);").unwrap();
+    db.execute(
+        "INSERT INTO session_v2 VALUES (?,?)",
+        rusqlite::params![id, desk.workspace.directory.to_str().unwrap()],
+    )
+    .unwrap();
+    let message = |seq: i64, kind: &str, data: Value| {
+        db.execute(
+            "INSERT INTO session_message VALUES (?1,?2,?3,?4,1777716001000,?5)",
+            rusqlite::params![format!("msg_{seq}"), id, seq, kind, data.to_string()],
+        )
+        .unwrap();
+    };
+    message(1, "user", json!({"text":"Check the tests"}));
+    desk.sessions.line_submitted(other.id).unwrap();
+    desk.status(&row.terminal, "working", 1);
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, other.id);
+    assert_eq!(
+        desk.row(row.id).activity.task.as_deref(),
+        Some("Check the tests")
+    );
+    message(2, "synthetic", json!({"text":"injected"}));
+    message(
+        3,
+        "assistant",
+        json!({"content":[{"type":"text","text":"Checking."}]}),
+    );
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, other.id);
+    assert_eq!(
+        desk.row(row.id).activity.progress.as_deref(),
+        Some("Checking.")
+    );
+    message(4, "user", json!({"text":"go on!"}));
+    message(5, "assistant", json!({"content":[]}));
+    db.execute(r#"INSERT INTO session_part VALUES ('msg_5',?,0,'text',NULL,'{"type":"text","text":"One\nTwo\nThree"}')"#,[&id]).unwrap();
+    let mut tool = json!({"type":"tool","name":"shell","id":"call_8","state":{"status":"running","input":{"command":"cargo test"}}});
+    db.execute(
+        "INSERT INTO session_part VALUES ('msg_5',?,1,'tool','call_8',?)",
+        [&id, &tool.to_string()],
+    )
+    .unwrap();
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, row.id);
+    let live = desk.row(row.id).activity;
+    assert_eq!(live.task.as_deref(), Some("Check the tests"));
+    assert_eq!(live.progress.as_deref(), Some("Two\nThree"));
+    assert_eq!(live.action.as_deref(), Some("cargo test"));
+    desk.sessions.line_submitted(other.id).unwrap();
+    tool["state"]["status"] = json!("completed");
+    db.execute(
+        "UPDATE session_part SET data=? WHERE call_id='call_8'",
+        [tool.to_string()],
+    )
+    .unwrap();
+    desk.tick();
+    assert_eq!(desk.row(row.id).activity.action, None);
+    assert_eq!(desk.rows()[0].session.id, other.id);
+    desk.status(&row.terminal, "blocked", 1);
+    desk.tick();
+    assert_eq!(
+        desk.row(row.id).activity.progress.as_deref(),
+        Some("One\nTwo\nThree")
+    );
+    desk.status(&row.terminal, "idle", 1);
+    desk.tick();
+    drop(desk.sessions.view(row.id).unwrap());
+    assert_eq!(desk.row(row.id).activity.progress.as_deref(), Some("Three"));
+}
+
+#[test]
+fn opencode_legacy_parts_exclude_synthetic_and_ignored_text() {
+    let mut desk = Desk::new();
+    let row = desk
+        .sessions
+        .create(desk.workspace.id, Some(KIND), None)
+        .unwrap();
+    let id = row.agent.unwrap().conversation.unwrap();
+    let dir = desk.home.path().join("adapter");
+    fs::create_dir_all(&dir).unwrap();
+    let db = rusqlite::Connection::open(dir.join("opencode.db")).unwrap();
+    db.execute_batch(&format!(r#"
+        CREATE TABLE session(id TEXT PRIMARY KEY,directory TEXT);
+        CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,data TEXT);
+        CREATE TABLE part(id TEXT PRIMARY KEY,session_id TEXT,message_id TEXT,data TEXT);
+        INSERT INTO session VALUES ('{id}','/src/main');
+        INSERT INTO message VALUES
+            ('msg_1','{id}',1777716001000,'{{"role":"user"}}'),
+            ('msg_2','{id}',1777716001001,'{{"role":"assistant"}}');
+        INSERT INTO part VALUES
+            ('prt_1','{id}','msg_1','{{"type":"text","synthetic":true,"text":"injected"}}'),
+            ('prt_2','{id}','msg_1','{{"type":"text","text":"Add a test"}}'),
+            ('prt_3','{id}','msg_1','{{"type":"text","ignored":true,"text":"ignored"}}'),
+            ('prt_4','{id}','msg_2','{{"type":"text","text":"Writing."}}'),
+            ('prt_5','{id}','msg_2','{{"type":"tool","tool":"edit","callID":"call_a","state":{{"status":"running","input":{{"filePath":"test.rs"}}}}}}');
+    "#)).unwrap();
+    desk.status(&row.terminal, "working", 1);
+    desk.tick();
+    let activity = desk.row(row.id).activity;
+    assert_eq!(activity.task.as_deref(), Some("Add a test"));
+    assert_eq!(activity.progress.as_deref(), Some("Writing."));
+    assert_eq!(activity.action.as_deref(), Some("Edit test.rs"));
+}
+
+#[test]
 fn opencode_exit_counts_only_user_messages() {
     for used in [false, true] {
         let mut desk = Desk::new();

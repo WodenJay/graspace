@@ -1,4 +1,5 @@
 mod history;
+mod messages;
 
 use crate::{Adapter, History, Identity, Report, Resume, Scan};
 use gsp_core::{AgentKind, Failure};
@@ -208,6 +209,9 @@ impl Database {
 }
 
 impl History for Database {
+    fn messages(&self) -> Box<dyn crate::Messages> {
+        Box::new(messages::Messages::new(self.clone()))
+    }
     fn has_user_message(&self, _: &Path, id: Option<&str>) -> Option<bool> {
         // Shell launches can have several tabs. An activity id is not a selection.
         let id = id?;

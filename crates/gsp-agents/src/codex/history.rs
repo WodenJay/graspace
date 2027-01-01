@@ -74,6 +74,7 @@ impl Scan for Rollouts {
             mut identity,
             meta,
             mut reader,
+            ..
         }) = Rollout::open(path)?
         else {
             return Ok(None);
@@ -120,7 +121,7 @@ impl Scan for Rollouts {
     }
 }
 
-fn timestamp(row: &Value) -> Option<i64> {
+pub(super) fn timestamp(row: &Value) -> Option<i64> {
     Some(
         row["timestamp"]
             .as_str()?
