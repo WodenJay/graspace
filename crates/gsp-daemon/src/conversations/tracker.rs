@@ -1,7 +1,7 @@
 use super::turn::Turn;
-use crate::{backend::Live, records::Records};
+use crate::{backend::Live, foreground::Foreground, records::Records};
 use gsp_agents::Identity;
-use gsp_core::{Agent, Launch, Notification, Session};
+use gsp_core::{Agent, Notification, Session};
 use gsp_herdr_client::LiveTerminal;
 use std::time::{Duration, Instant};
 
@@ -45,16 +45,20 @@ impl Tracker {
         terminal: &str,
         events: Vec<(gsp_core::AgentKind, Event)>,
         live: &Live,
+        foreground: Foreground,
         now: Instant,
         sent: impl FnOnce(&Session) -> bool,
     ) -> Option<Notification> {
         let state = live.get(terminal);
-        if let Some(state) = state {
+        // A shell can echo agent titles and reports, even with its own PID.
+        if state.is_some()
+            && let Some(owner) = foreground.owner()
+        {
             for event in events {
-                self.report(records, terminal, event, state, live, now);
+                self.report(records, terminal, event, owner, live, now);
             }
         }
-        self.foreground(records, terminal, state, now);
+        self.finish_clear(records, terminal, state, foreground, now);
 
         // The terminal can belong to another row by now.
         let row = records.at(terminal)?.clone();
@@ -76,15 +80,11 @@ impl Tracker {
         records: &mut Records,
         terminal: &str,
         (kind, event): (gsp_core::AgentKind, Event),
-        state: &LiveTerminal,
+        owner: u32,
         live: &Live,
         now: Instant,
     ) {
         let agent = records.at(terminal).and_then(|row| row.agent.as_ref());
-        // A shell can echo agent titles and reports, even with its own PID.
-        if agent.is_none_or(|a| a.launch != Launch::Direct) && state.at_root != Some(false) {
-            return;
-        }
         if agent.is_some_and(|a| a.kind != kind) {
             return;
         }
@@ -95,9 +95,6 @@ impl Tracker {
             }
             return;
         }
-        let Some(owner) = state.foreground_pid else {
-            return;
-        };
         let Some(agent) = records.start_reporting(terminal, kind, owner) else {
             return;
         };
@@ -166,11 +163,12 @@ impl Tracker {
         }
     }
 
-    fn foreground(
+    fn finish_clear(
         &mut self,
         records: &mut Records,
         terminal: &str,
         state: Option<&LiveTerminal>,
+        foreground: Foreground,
         now: Instant,
     ) {
         let Some(agent) = records.at(terminal).and_then(|row| row.agent.as_ref()) else {
@@ -178,7 +176,7 @@ impl Tracker {
         };
         let reporter = agent.reporter;
         let kind = agent.kind;
-        if agent.launch != Launch::Direct && state.is_some_and(|s| s.at_root == Some(true)) {
+        if matches!(foreground, Foreground::Prompt | Foreground::Busy) {
             self.clear = None;
         }
         if self.due(now) {
@@ -251,6 +249,15 @@ mod tests {
 
         fn check(&mut self, terminal: &str, events: Vec<Event>) -> Option<Notification> {
             let (records, now) = (&mut self.records, self.now);
+            let prompt = self.live.get(terminal).and_then(|t| t.at_root) == Some(true);
+            let foreground = if prompt {
+                Foreground::Prompt
+            } else {
+                Foreground::Agent {
+                    owner: PID,
+                    adapter: gsp_agents::DEFAULT,
+                }
+            };
             self.tracker.check(
                 records,
                 terminal,
@@ -259,6 +266,7 @@ mod tests {
                     .map(|e| (gsp_agents::DEFAULT.kind(), e))
                     .collect(),
                 &self.live,
+                foreground,
                 now,
                 |_| false,
             )

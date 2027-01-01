@@ -1,7 +1,8 @@
 //! Keeps running terminals, their observers and the saved records in step.
 use crate::{
-    backend::{Backend, Terminals, busy},
+    backend::{Backend, Terminals},
     conversations::{Exit, Observers, View},
+    foreground::Foreground,
     output::Output,
     records::{Store, relaunch},
 };
@@ -101,7 +102,7 @@ impl<B: Terminals> Sessions<B> {
                 } else if exit == Exit::ReturnedToShell {
                     let mut shell = row.clone();
                     shell.agent = None;
-                    self.backend.stop_session(&shell, true)?;
+                    self.stop_terminal(&shell, true)?;
                     self.output.keep(row);
                 }
             }
@@ -128,7 +129,10 @@ impl<B: Terminals> Sessions<B> {
 
     pub fn running(&self) -> io::Result<usize> {
         let live = self.backend.live()?;
-        let busy = |row: &&Session| live.get(&row.terminal).is_some_and(|t| busy(row, t));
+        let busy = |row: &&Session| {
+            live.get(&row.terminal)
+                .is_some_and(|t| Foreground::read(&self.backend, row, t).busy(row, t))
+        };
         Ok(self.records.rows().iter().filter(busy).count())
     }
 

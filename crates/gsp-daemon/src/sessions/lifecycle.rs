@@ -139,10 +139,24 @@ impl<B: Terminals> Sessions<B> {
         });
         if let Err(error) = recorded {
             // Nothing would ever show or stop a terminal without a row.
-            self.backend.stop_session(&session, true)?;
+            self.stop_terminal(&session, true)?;
             return Err(error);
         }
         Ok(session)
+    }
+
+    /// False if it has ongoing work and the user has yet to confirm.
+    pub(super) fn stop_terminal(&self, row: &Session, confirmed: bool) -> io::Result<bool> {
+        let Some(live) = self.backend.live()?.remove(&row.terminal) else {
+            return Ok(true);
+        };
+        // Stop what was checked, not what a later look would find.
+        let foreground = Foreground::read(&self.backend, row, &live);
+        if !confirmed && foreground.busy(row, &live) {
+            return Ok(false);
+        }
+        self.backend.stop_session(row, &live, foreground)?;
+        Ok(true)
     }
 
     /// False asks the caller to confirm stopping ongoing work.
@@ -162,7 +176,7 @@ impl<B: Terminals> Sessions<B> {
             if live
                 .as_ref()
                 .is_none_or(|list| list.contains_key(&row.terminal))
-                && !self.backend.stop_session(row, confirmed)?
+                && !self.stop_terminal(row, confirmed)?
             {
                 return Ok(false);
             }
@@ -217,7 +231,7 @@ impl<B: Terminals> Sessions<B> {
         let live = self.backend.live()?;
         for row in &rows {
             if live.contains_key(&row.terminal) {
-                self.backend.stop_session(row, true)?;
+                self.stop_terminal(row, true)?;
             }
         }
         self.records.change(|r| r.remove(target, None))?;

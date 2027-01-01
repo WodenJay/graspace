@@ -154,6 +154,10 @@ pub trait Adapter {
     }
     /// Desktop launches may lack PATH entries needed by a launcher or its shim.
     fn required_commands(&self) -> &'static [&'static str];
+    /// The name its process and its status reports go by.
+    fn command(&self) -> &'static str {
+        self.required_commands()[0]
+    }
     fn history(&self, directory: Option<PathBuf>) -> Box<dyn History>;
     fn kind(&self) -> gsp_core::AgentKind;
     fn parse(&self, osc: &str, workspace: &Path) -> Option<Report>;
@@ -170,7 +174,7 @@ pub trait Adapter {
     fn logo(&self) -> &'static [u8];
     fn name(&self) -> &'static str;
     fn launcher(&self) -> io::Result<PathBuf> {
-        launcher::find(self.required_commands()[0])
+        launcher::find(self.command())
     }
 }
 

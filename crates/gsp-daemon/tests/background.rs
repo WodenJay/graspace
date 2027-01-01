@@ -1272,6 +1272,25 @@ fn real(binary: &Path) -> io::Result<()> {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        // ConPTY may still name the shell as foreground while it waits on a program.
+        rpc.send(
+            &session.terminal,
+            if cfg!(windows) {
+                "ping -n 60 127.0.0.1\r"
+            } else {
+                "sh -c 'echo 127.0.0.1; sleep 60'\r"
+            },
+        )?;
+        for _ in 0..100 {
+            // Once as typed, then again once it runs.
+            let text = rpc.read(&session.terminal)?;
+            if text.matches("127.0.0.1").count() > 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!client.archive(session.id, false)?, "a command is running");
+        rpc.send(&session.terminal, "\x03")?;
         // A closed pane must leave its size behind, or reopening it reflows the program.
         gsp_daemon::set_detached_size(home.path(), (91, 31))?;
         Connection::connect(&client.socket)?

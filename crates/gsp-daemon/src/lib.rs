@@ -7,6 +7,7 @@ mod output;
 pub use output::{previous_shells, saved_output};
 mod cleanup;
 mod conversations;
+mod foreground;
 mod history;
 mod records;
 mod sessions;

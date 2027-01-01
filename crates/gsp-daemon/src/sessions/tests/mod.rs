@@ -25,7 +25,9 @@ struct Fake {
     screens: PathBuf,
     reject: bool,
     stuck: bool,
-    suspended: Option<u32>,
+    alive: Option<u32>,
+    /// What ConPTY does not tell about the shell.
+    children: RefCell<Vec<(u32, String)>>,
     listing: RefCell<Value>,
     queries: Cell<u32>,
     launched: Cell<u32>,
@@ -95,14 +97,18 @@ impl Terminals for Fake {
     }
 
     fn alive(&self, pid: u32) -> bool {
-        self.suspended == Some(pid)
+        self.alive == Some(pid)
+    }
+
+    fn children(&self, _: u32) -> Vec<(u32, String)> {
+        self.children.borrow().clone()
     }
 
     fn runs_under(&self, pid: u32, ancestor: u32) -> bool {
         pid == ancestor
     }
 
-    fn stop_session(&self, row: &Session, _: bool) -> io::Result<bool> {
+    fn stop_session(&self, row: &Session, _: &LiveTerminal, _: Foreground) -> io::Result<()> {
         if self.stuck {
             return Err(io::Error::other("stop failed"));
         }
@@ -110,8 +116,7 @@ impl Terminals for Fake {
         fs::write(
             self.screens.join(format!("{}.snap", row.terminal)),
             b"final",
-        )?;
-        Ok(true)
+        )
     }
 
     fn stop(&mut self, _: &[Session]) -> io::Result<()> {
@@ -155,7 +160,7 @@ fn an_unreadable_pi_report_does_not_discard_the_session() {
     let mut desk = Desk::new();
     let row = desk.start(true);
     desk.report("t1", &desk.resume("missing"));
-    desk.sessions.backend.stop_session(&row, true).unwrap();
+    desk.sessions.stop_terminal(&row, true).unwrap();
     desk.tick();
     let after = desk.row(row.id);
     assert!(!after.live && after.session.agent.is_some());
@@ -192,6 +197,45 @@ fn one_off_commands_never_take_over_a_shell() {
         desk.tick();
         assert!(desk.row(shell.id).live);
     }
+}
+
+#[test]
+fn a_program_hidden_behind_the_shell_is_still_running() {
+    let mut desk = Desk::new();
+    let shell = desk.start(false);
+    let target = ListTarget::Session(shell.id);
+    for names in [&["cargo.exe"][..], &["cargo.exe", "pi.exe"]] {
+        let children = names.iter().map(|name| (40, name.to_string())).collect();
+        desk.sessions.backend.children.replace(children);
+        desk.report("t1", &desk.resume("missing"));
+        assert!(desk.row(shell.id).session.agent.is_none());
+        assert_eq!(desk.sessions.running().unwrap(), 1);
+        assert!(!desk.sessions.archive(target, false).unwrap());
+    }
+
+    desk.sessions.backend.children.take();
+    assert_eq!(desk.sessions.running().unwrap(), 0);
+    assert!(desk.sessions.archive(target, false).unwrap());
+}
+
+#[cfg(windows)]
+#[test]
+fn an_agent_hidden_behind_the_shell_can_clear_its_conversation() {
+    let mut desk = Desk::new();
+    let shell = desk.start(false);
+    desk.save(&desk.workspace.directory, "abc", "Earlier");
+    let running = vec![(AGENT, "pi.exe".into())];
+    desk.sessions.backend.children.replace(running);
+    desk.sessions.backend.alive = Some(AGENT);
+    desk.report("t1", &desk.resume("abc"));
+    assert_eq!(conversation(&desk.row(shell.id)), Some("abc"));
+    desk.report("t1", &Wire::clear());
+    desk.tick();
+    desk.tick();
+    let rows = desk.rows();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].live && conversation(&rows[0]).is_none());
+    assert_eq!(conversation(&rows[1]), Some("abc"));
 }
 
 #[test]
@@ -233,7 +277,7 @@ fn a_shell_that_exits_with_an_unused_agent_stays_ended() {
     desk.enter_pi();
     desk.tick();
     assert!(desk.row(row.id).session.agent.is_some());
-    desk.sessions.backend.stop_session(&row, true).unwrap();
+    desk.sessions.stop_terminal(&row, true).unwrap();
     desk.tick();
     let after = desk.row(row.id);
     assert!(!after.live && after.session.agent.is_none());
@@ -265,14 +309,14 @@ fn typed_pi_survives_suspension_then_reuses_the_shell() {
             desk.row(row.id).session.agent.unwrap().kind,
             gsp_agents::DEFAULT.kind()
         );
-        desk.sessions.backend.suspended = Some(AGENT);
+        desk.sessions.backend.alive = Some(AGENT);
         desk.set("t1", |t| {
             t.command = None;
             t.at_root = Some(true)
         });
         desk.tick();
         assert!(desk.row(row.id).session.agent.is_some());
-        desk.sessions.backend.suspended = None;
+        desk.sessions.backend.alive = None;
         desk.tick();
         let after = desk.row(row.id);
         assert!(after.live && after.session.agent.is_none());
@@ -322,13 +366,17 @@ fn undo_retains_saved_output_until_the_deadline() -> io::Result<()> {
 }
 
 #[test]
-fn archive_keeps_the_snapshot_published_by_stop() -> io::Result<()> {
-    let home = tempfile::tempdir()?;
-    let mut sessions = fixture(home.path())?;
-    assert!(sessions.archive(ListTarget::Session(1), true)?);
-    assert!(sessions.sidebar()?.archived[0].session.is_dormant());
-    assert_eq!(crate::saved_output(home.path(), 1)?, b"final");
-    Ok(())
+fn archive_keeps_the_snapshot_published_by_stop() {
+    let mut desk = Desk::new();
+    let id = desk.start(false).id;
+    assert!(
+        desk.sessions
+            .archive(ListTarget::Session(id), true)
+            .unwrap()
+    );
+    let archived = desk.sessions.sidebar().unwrap().archived;
+    assert!(archived[0].session.is_dormant());
+    assert_eq!(crate::saved_output(desk.home.path(), id).unwrap(), b"final");
 }
 
 /// Drives sessions the way the daemon loop does, half a second at a time.
@@ -372,7 +420,7 @@ impl Desk {
     }
 
     fn check_exit(&mut self, row: &Session, used: bool) {
-        self.sessions.backend.stop_session(row, true).unwrap();
+        self.sessions.stop_terminal(row, true).unwrap();
         self.tick();
         let after = self.row(row.id);
         assert_eq!(after.live, !used);
@@ -885,7 +933,7 @@ fn an_unused_pi_continues_with_a_shell_in_place() {
     desk.sessions
         .organize(Organize::Rename(row.id, "Mine".into()))
         .unwrap();
-    desk.sessions.backend.stop_session(&row, true).unwrap();
+    desk.sessions.stop_terminal(&row, true).unwrap();
     desk.tick();
     let after = desk.row(row.id);
     assert!(after.live && after.session.agent.is_none());
@@ -909,7 +957,7 @@ fn clearing_then_exiting_keeps_only_the_first_conversation() {
     desk.report("t1", &Wire::clear());
     desk.tick();
     desk.tick();
-    desk.sessions.backend.stop_session(&old, true).unwrap();
+    desk.sessions.stop_terminal(&old, true).unwrap();
     desk.tick();
     let rows = desk.rows();
     assert_eq!(rows.len(), 2);

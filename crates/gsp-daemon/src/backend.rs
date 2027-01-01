@@ -1,3 +1,4 @@
+use crate::foreground::Foreground;
 use gsp_core::{Failure, Session};
 use gsp_herdr_client::{Accepted, Connection, LiveTerminal, Output};
 use std::{
@@ -30,13 +31,17 @@ pub trait Terminals {
     /// name a launcher as its foreground process rather than the agent itself.
     fn runs_under(&self, pid: u32, ancestor: u32) -> bool;
     fn argv(&self, pid: u32) -> Vec<String>;
-    /// ConPTY can still report the shell as foreground while it waits on a CLI.
-    fn shell_child(&self, _shell: u32) -> Option<(u32, String)> {
-        None
+    /// Empty where the terminal itself knows its foreground process.
+    fn children(&self, _shell: u32) -> Vec<(u32, String)> {
+        Vec::new()
     }
     fn alive(&self, pid: u32) -> bool;
-    /// False if it has ongoing work and the user has yet to confirm.
-    fn stop_session(&self, session: &Session, confirmed: bool) -> io::Result<bool>;
+    fn stop_session(
+        &self,
+        session: &Session,
+        live: &LiveTerminal,
+        foreground: Foreground,
+    ) -> io::Result<()>;
     fn stop(&mut self, sessions: &[Session]) -> io::Result<()>;
 }
 
@@ -45,17 +50,6 @@ pub struct Backend {
     instance: String,
     pid: u32,
     child: Option<Child>,
-}
-
-pub fn busy(session: &Session, live: &LiveTerminal) -> bool {
-    if session.agent.is_some() {
-        matches!(
-            gsp_agents::reported(session, live.status.as_deref()),
-            gsp_core::Status::Working | gsp_core::Status::Blocked
-        )
-    } else {
-        live.at_root == Some(false) || live.command.is_some()
-    }
 }
 
 const CONFIG: &str = "core-config";
@@ -379,20 +373,17 @@ impl Terminals for Backend {
     }
 
     #[cfg(windows)]
-    fn shell_child(&self, shell: u32) -> Option<(u32, String)> {
+    fn children(&self, shell: u32) -> Vec<(u32, String)> {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
         let mut system = System::new();
         system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
         let shell = Pid::from_u32(shell);
-        let mut children = system
+        system
             .processes()
             .values()
-            .filter(|p| p.parent() == Some(shell));
-        let child = children.next()?;
-        if children.next().is_some() {
-            return None;
-        }
-        Some((child.pid().as_u32(), child.name().to_str()?.to_owned()))
+            .filter(|p| p.parent() == Some(shell))
+            .map(|p| (p.pid().as_u32(), p.name().to_string_lossy().into_owned()))
+            .collect()
     }
 
     fn argv(&self, pid: u32) -> Vec<String> {
@@ -440,41 +431,35 @@ impl Terminals for Backend {
         false
     }
 
-    fn stop_session(&self, session: &Session, confirmed: bool) -> io::Result<bool> {
+    fn stop_session(
+        &self,
+        session: &Session,
+        live: &LiveTerminal,
+        foreground: Foreground,
+    ) -> io::Result<()> {
         let terminal = &session.terminal;
         let mut rpc = self.control()?;
-        let Some(live) = rpc.live_terminals()?.remove(terminal) else {
-            return Ok(true);
-        };
-        if !confirmed && busy(session, &live) {
-            return Ok(false);
-        }
+        let at_prompt = matches!(foreground, Foreground::Prompt);
         if session.agent.is_some() {
             drop(rpc);
-            self.interrupt_agents([(session, &live)]);
+            self.interrupt_agents([(session, live)]);
             rpc = self.control()?;
-        } else if cfg!(windows) && live.at_root == Some(true) {
+        } else if cfg!(windows) && at_prompt {
             // PowerShell can interpret Ctrl+D as command input instead of EOF.
-            rpc.kill(terminal)?;
-            return Ok(true);
+            return rpc.kill(terminal);
         } else {
             // EOF must not submit a partially typed command.
-            let exit = if live.at_root == Some(true) {
-                "\x03\x04"
-            } else {
-                "\x03"
-            };
+            let exit = if at_prompt { "\x03\x04" } else { "\x03" };
             let _ = rpc.send(terminal, exit);
         }
         let attempts = if session.agent.is_some() { 120 } else { 20 };
         for _ in 0..attempts {
             std::thread::sleep(Duration::from_millis(25));
             if !rpc.live_terminals()?.contains_key(terminal) {
-                return Ok(true);
+                return Ok(());
             }
         }
-        rpc.kill(terminal)?;
-        Ok(true)
+        rpc.kill(terminal)
     }
 
     fn stop(&mut self, sessions: &[Session]) -> io::Result<()> {

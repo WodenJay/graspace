@@ -4,7 +4,8 @@ mod tracker;
 mod turn;
 
 use crate::{
-    backend::{Feed, Live, Terminals},
+    backend::{Feed, Terminals},
+    foreground::Foreground,
     records::Store,
 };
 use gsp_agents::{Conversations, Messages, Parser, Report};
@@ -187,38 +188,35 @@ impl Observers {
         if self.due.is_empty() && !lost {
             return Ok(());
         }
-        let mut live = terminals.live()?;
+        let live = terminals.live()?;
         let due: Vec<_> = std::mem::take(&mut self.due)
             .into_iter()
             .map(|(terminal, reports)| {
                 let row = records.at(&terminal);
-                if let (Some(row), Some(state)) = (row, live.get_mut(&terminal))
-                    && !self.terminals[&terminal]
-                        .query
-                        .interactive(terminals, row, state)
-                {
-                    return (terminal, Vec::new());
-                }
+                let (Some(row), Some(state)) = (row, live.get(&terminal)) else {
+                    return (terminal, Foreground::Unknown, Vec::new());
+                };
+                let foreground = Foreground::read(terminals, row, state);
                 let trust = |(kind, report)| {
-                    self.trust(terminals, row?, &live, kind, report)
+                    self.trust(terminals, row, state, foreground, kind, report)
                         .map(|event| (kind, event))
                 };
                 let mut events: Vec<_> = reports.into_iter().filter_map(trust).collect();
-                if periodic && let (Some(row), Some(state)) = (row, live.get(&terminal)) {
+                if periodic {
                     self.terminals.get_mut(&terminal).unwrap().query.update(
                         terminals,
                         &self.conversations,
                         row,
-                        state,
+                        foreground,
                         &mut events,
                     );
                 }
-                (terminal, events)
+                (terminal, foreground, events)
             })
             .collect();
         if !due.is_empty() {
             records.observe(|records| {
-                for (terminal, events) in due {
+                for (terminal, foreground, events) in due {
                     let observer = self.terminals.get_mut(&terminal).unwrap();
 
                     let messages = &mut observer.messages;
@@ -227,6 +225,7 @@ impl Observers {
                         &terminal,
                         events,
                         &live,
+                        foreground,
                         now,
                         |row| {
                             let kind = row.agent.as_ref().map(|a| a.kind);
@@ -240,8 +239,8 @@ impl Observers {
                     if let Some(agent) = records.at(&terminal).and_then(|r| r.agent.as_ref()) {
                         match live.get(&terminal) {
                             None => self.exited.push((terminal, Exit::TerminalClosed)),
-                            Some(state)
-                                if state.at_root == Some(true)
+                            Some(_)
+                                if matches!(foreground, Foreground::Prompt)
                                     && let gsp_core::Launch::InShell(pid) = agent.launch
                                     && !terminals.alive(pid)
                                     && !agent
@@ -316,14 +315,15 @@ impl Observers {
         &self,
         terminals: &impl Terminals,
         row: &Session,
-        live: &Live,
+        state: &LiveTerminal,
+        foreground: Foreground,
         kind: gsp_core::AgentKind,
         report: Report,
     ) -> Option<Event> {
         let in_foreground = |pid| {
-            live.get(&row.terminal)
-                .and_then(|terminal| terminal.foreground_pid)
-                .is_some_and(|foreground| terminals.runs_under(pid, foreground))
+            foreground
+                .owner()
+                .is_some_and(|owner| terminals.runs_under(pid, owner))
         };
         match report {
             Report::Title(name) => Some(Event::Title(name)),
@@ -338,8 +338,7 @@ impl Observers {
                 None
             }
             Report::Activity { id, title, working } => {
-                let state = live.get(&row.terminal)?;
-                let command = gsp_agents::adapter(kind).ok()?.required_commands()[0];
+                let command = gsp_agents::adapter(kind).ok()?.command();
                 if state.app.as_deref() != Some(command) {
                     return None;
                 }
@@ -357,23 +356,9 @@ impl Observers {
                 }
                 Some(Event::Activity { id, title, working })
             }
-            Report::TerminalTitle(name) | Report::ShellTitle(name) => {
-                if row.agent.is_none() {
-                    let state = live.get(&row.terminal)?;
-                    let program = state
-                        .command
-                        .as_deref()
-                        .and_then(|s| std::path::Path::new(s).file_name()?.to_str())
-                        .unwrap_or_default();
-                    if !gsp_agents::adapter(kind)
-                        .ok()?
-                        .recognizes(program, state.app.as_deref())
-                    {
-                        return None;
-                    }
-                }
-                Some(Event::Title(Some(name)))
-            }
+            Report::TerminalTitle(name) | Report::ShellTitle(name) => foreground
+                .is_agent(kind)
+                .then_some(Event::Title(Some(name))),
             Report::Clear { pid, .. } => in_foreground(pid).then_some(Event::Clear { pid }),
             Report::Resume { pid, resume, .. } => {
                 if !in_foreground(pid) {
@@ -386,12 +371,7 @@ impl Observers {
                 Some(match identity {
                     Some(identity) => Event::Conversation { pid, identity },
                     // The first report can precede the next process scan.
-                    None if row.agent.as_ref().is_some_and(|a| a.kind == kind)
-                        || query::recognized(live.get(&row.terminal)?)
-                            .is_some_and(|a| a.kind() == kind) =>
-                    {
-                        Event::Unverified
-                    }
+                    None if foreground.is_agent(kind) => Event::Unverified,
                     None => return None,
                 })
             }
