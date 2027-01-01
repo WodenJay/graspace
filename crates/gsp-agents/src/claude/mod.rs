@@ -23,7 +23,8 @@ impl Adapter for Claude {
         &[b"\x03", b"\x03"]
     }
     fn paste_image(&self) -> Option<&'static [u8]> {
-        None
+        // Claude binds image paste to Alt+V on Windows and Ctrl+V on Unix.
+        Some(if cfg!(windows) { b"\x1bv" } else { b"\x16" })
     }
     fn required_commands(&self) -> &'static [&'static str] {
         &["claude"]
