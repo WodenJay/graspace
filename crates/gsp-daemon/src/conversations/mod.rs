@@ -298,8 +298,7 @@ impl Observer {
                             }
                         }
                     }
-                    self.parser
-                        .feed(&data, &row.workspace, |report| reports.push(report))
+                    self.parser.feed(&data, row, |report| reports.push(report))
                 }
                 Ok(None) => break,
                 Err(_) => {

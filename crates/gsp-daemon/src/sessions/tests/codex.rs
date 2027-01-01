@@ -215,5 +215,13 @@ fn a_switch_needs_a_confirmed_foreground_report_on_unix_and_a_writer_on_windows(
         assert_eq!(conversation(rows.iter().find(|r| r.live).unwrap()), Some(B));
         desk.report("t1", &first);
         assert!(desk.row(row.id).live);
+
+        // A clear has no argv to distinguish it from another agent's report.
+        desk.report("t1", &Wire::clear());
+        desk.tick();
+        desk.tick();
+        let rows = desk.rows();
+        assert!(!desk.row(row.id).live);
+        assert_eq!(conversation(rows.iter().find(|r| r.live).unwrap()), None);
     }
 }
