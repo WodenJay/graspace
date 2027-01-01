@@ -97,9 +97,41 @@ pub fn cleanup() -> io::Result<()> {
     };
     let exe = active.join(format!("{bin}{daemon}"));
     fs::copy(super::daemon_exe(), &exe)?;
+    let pin = gsp_herdr_client::VERSION;
+    let runtime = root.join(format!("herdr-{pin}"));
+    fs::write(exe.with_file_name("herdr-version.txt"), pin)?;
+    fs::create_dir(&runtime)?;
+    let core_name = format!("herdr-core{}", env::consts::EXE_SUFFIX);
+    let core = runtime.join(&core_name);
+    fs::copy(env::current_exe()?, &core)?;
+    let receipt = |dir: &Path, version: &str, file: &str| {
+        fs::write(
+            dir.join(".graspace-installed"),
+            format!("herdr-core {version}\n{file}\n"),
+        )
+    };
+    receipt(&runtime, pin, &core_name)?;
+    let obsolete = root.join("herdr-0.1.21");
+    fs::create_dir(&obsolete)?;
+    receipt(&obsolete, "0.1.21", &daemon)?;
+    let unknown = root.join("herdr-0.1.20");
+    fs::create_dir(&unknown)?;
+    receipt(&unknown, "0.1.20", &daemon)?;
+    fs::write(unknown.join("notes"), b"keep")?;
+    let busy = root.join("herdr-0.1.22");
+    fs::create_dir(&busy)?;
+    receipt(&busy, "0.1.22", &daemon)?;
+    let worker = busy.join(&daemon);
+    fs::copy(env::current_exe()?, &worker)?;
+    let mut child = Daemon(
+        command(&worker, home.path())
+            .arg("--wait-for-cleanup")
+            .spawn()?,
+    );
     let mut running = Daemon(command(&exe, home.path()).env("GSP_HERDR", &stub).spawn()?);
     let client = connect(home.path())?;
     assert!(old.is_dir());
+    assert!(obsolete.is_dir());
     activate(&active)?;
     wait_removed(&old)?;
     #[cfg(windows)]
@@ -108,14 +140,18 @@ pub fn cleanup() -> io::Result<()> {
         drop(handle);
         wait_removed(&blocked)?;
     }
+    wait_removed(&obsolete)?;
+    assert!(worker.is_file());
+    child.0.kill()?;
+    child.0.wait()?;
+    wait_removed(&busy)?;
+    assert_eq!(fs::read(unknown.join("notes"))?, b"keep");
+    assert!(runtime.join(".graspace-installed").is_file());
+    assert!(core.is_file());
     assert!(stub.is_file());
     client.quit_all()?;
     assert!(running.0.wait()?.success());
-    let mut restarted = Daemon(
-        command(&exe, home.path())
-            .env("GSP_HERDR", env::current_exe()?)
-            .spawn()?,
-    );
+    let mut restarted = Daemon(command(&exe, home.path()).spawn()?);
     let client = connect(home.path())?;
     wait_removed(&helper)?;
     assert!(extracted.is_dir(), "uninstalled archive deleted");
@@ -213,6 +249,11 @@ fn cold_start(home: &Path, executable: &Path, old: &Path) -> io::Result<()> {
     let mut restarted = Daemon(command(executable, home).spawn()?);
     let client = connect(home)?;
     wait_removed(old)?;
+    assert_eq!(
+        Connection::connect(&client.socket)?.identity()?.1,
+        gsp_herdr_client::VERSION
+    );
+    wait_removed(&old.parent().unwrap().join("herdr-0.1.22"))?;
     client.quit_all()?;
     assert!(restarted.0.wait()?.success());
     Ok(())
@@ -272,6 +313,20 @@ pub fn run(installer: &Path) -> io::Result<()> {
     {
         return Err(io::Error::other("upgrade requires a GitHub-hosted runner"));
     }
+    if env::var("GSP_TEST_UPGRADE").as_deref() == Ok("fresh") {
+        let home = Home::new()?;
+        let mut daemon = Daemon(command(installer, home.path()).spawn()?);
+        let client = connect(home.path())?;
+        let mut core = Connection::connect(&client.socket)?;
+        assert_eq!(core.identity()?.1, gsp_herdr_client::VERSION);
+        fs::write(home.path().join("pulse.ps1"), PULSE)?;
+        let session = client.create(client.add_workspace(home.path())?.id)?;
+        core.send(&session.terminal, "pwsh -NoProfile -File ./pulse.ps1\r")?;
+        pulse(&client.socket, &session.terminal, "before:")?;
+        client.quit_all()?;
+        assert!(daemon.0.wait()?.success());
+        return Ok(());
+    }
     let old = env::var_os("GSP_TEST_OLD_DAEMON").unwrap();
     let expected = env::var_os("GSP_TEST_NEW_DAEMON").unwrap();
     let rollback = expected == old;
@@ -281,7 +336,8 @@ pub fn run(installer: &Path) -> io::Result<()> {
     let depth = if cfg!(target_os = "macos") { 4 } else { 1 };
     let old_release = Path::new(&old).ancestors().nth(depth).unwrap();
     let mode = env::var("GSP_TEST_UPGRADE").unwrap();
-    let same_pin = env::var("GSP_TEST_FIXTURE").unwrap() == "same";
+    let fixture = env::var("GSP_TEST_FIXTURE").unwrap();
+    let same_pin = fixture != "changed";
     let mut setup = command(installer, home.path());
     #[cfg(windows)]
     setup.args(["/VERYSILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART"]);
@@ -426,13 +482,11 @@ pub fn run(installer: &Path) -> io::Result<()> {
         if same_pin {
             wait_removed(&idle)?;
             assert_eq!(pid, original_pid);
-            let old_bin = Path::new(&old).parent().unwrap();
-            assert!(
-                old_bin
-                    .join(format!("gsp-gui{}", env::consts::EXE_SUFFIX))
-                    .is_file()
-            );
-            assert!(Path::new(&old).is_file());
+            if fixture == "legacy" {
+                assert!(Path::new(&old).is_file());
+            } else {
+                wait_removed(old_release)?;
+            }
         }
     }
     drop(core);
@@ -440,13 +494,19 @@ pub fn run(installer: &Path) -> io::Result<()> {
     assert_eq!(pulse(&next.socket, &session.terminal, "after:")?, id);
     assert_eq!(next.settings()?, settings);
     let after = next.sidebar()?;
-    assert_eq!(next.sessions()?, [session]);
+    assert_eq!(next.sessions()?, std::slice::from_ref(&session));
     assert_eq!(after.workspaces, before.workspaces);
     assert!(after.rows[0].live);
     assert_eq!(after.rows[0].label, before.rows[0].label);
     #[cfg(target_os = "macos")]
     if mode == "app" && same_pin {
         open_bundle(home.path())?;
+    }
+    if !rollback {
+        let new = next.create(session.workspace_id)?;
+        Connection::connect(&next.socket)?
+            .send(&new.terminal, "pwsh -NoProfile -File ./pulse.ps1\r")?;
+        assert_ne!(pulse(&next.socket, &new.terminal, "after:")?, id);
     }
     next.quit_all()?;
     #[cfg(target_os = "macos")]

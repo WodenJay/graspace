@@ -34,6 +34,9 @@ try {
         cargo build --manifest-path $manifest --target-dir target/fixture/build --workspace --offline @features
         Copy-Item "target/fixture/build/debug/gsp-daemon$suffix", "target/fixture/build/debug/gsp-gui$suffix" target/fixture -Force
         & "$PSScriptRoot/stage.ps1" "v$version" -Profile fixture -Build "$build/debug/build" -OutputDir "target/upgrade/$case"
+        if ($case -eq 'same') {
+            & "$PSScriptRoot/stage.ps1" "v$version" -Profile fixture -Build "$build/debug/build" -OutputDir target/upgrade/legacy -Legacy
+        }
     }
 } finally {
     Remove-Item -Recurse -Force target/fixture
