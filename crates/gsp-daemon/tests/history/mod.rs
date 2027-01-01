@@ -73,7 +73,7 @@ fn usage() -> io::Result<()> {
     let rows = totals(&client)?;
     assert!(rows.iter().all(|r| r.kind == gsp_agents::DEFAULT.kind()));
     assert_eq!(rows.iter().map(|r| r.tokens).sum::<u64>(), 148);
-    assert_eq!(rows.iter().map(|r| r.cost).sum::<f64>(), 1.75);
+    assert_eq!(rows.iter().filter_map(|r| r.cost).sum::<f64>(), 1.75);
     assert_eq!(rows.iter().map(|r| r.sessions).sum::<u64>(), 2);
     assert_eq!(rows.iter().map(|r| r.turns).sum::<u64>(), 2);
     let folders = client.history_folders()?.unwrap();
@@ -118,7 +118,10 @@ fn usage() -> io::Result<()> {
         let client = connect(home.path())?;
         let rows = totals(&client)?;
         assert_eq!(rows.iter().map(|r| r.tokens).sum::<u64>(), expected_tokens);
-        assert_eq!(rows.iter().map(|r| r.cost).sum::<f64>(), expected_cost);
+        assert_eq!(
+            rows.iter().filter_map(|r| r.cost).sum::<f64>(),
+            expected_cost
+        );
         assert_eq!(rows.iter().map(|r| r.sessions).sum::<u64>(), 2);
         client.quit_all()?;
         daemon.0.wait()?;
@@ -212,7 +215,77 @@ fn claude() -> io::Result<()> {
     client.quit_all()
 }
 
+fn claude_usage() -> io::Result<()> {
+    use serde_json::json;
+    let home = Home::new()?;
+    let cwd = home.path();
+    let config = cwd.join("claude");
+    let project = config.join("projects/opaque");
+    let id = "8a50eeed-fadb-485a-9511-c62127e9f7ac";
+    let nested = project.join(id).join("subagents");
+    fs::create_dir_all(&nested)?;
+    let prompt = json!({"type":"user","uuid":"u","sessionId":id,"cwd":cwd,
+        "timestamp":"2026-01-01T11:00:00Z","message":{"content":"Explore"}});
+    let answer = json!({"type":"assistant","sessionId":id,"cwd":cwd,
+        "timestamp":"2026-01-01T11:01:00Z","message":{"id":"msg_1","model":"claude-sonnet-4-6",
+        "usage":{"input_tokens":1000,"output_tokens":2000,"cache_read_input_tokens":3000,
+        "cache_creation_input_tokens":4000,"cache_creation":{"ephemeral_5m_input_tokens":3000,
+        "ephemeral_1h_input_tokens":1000}}}});
+    let mut repeated = answer.clone();
+    repeated["timestamp"] = json!("2026-01-01T11:02:00Z");
+    fs::write(
+        project.join(format!("{id}.jsonl")),
+        format!("{prompt}\n{answer}\n{repeated}\n"),
+    )?;
+    let fork = "8a50eeed-fadb-485a-9511-c62127e9f7ad";
+    fs::write(
+        project.join(format!("{fork}.jsonl")),
+        repeated.to_string().replace(id, fork),
+    )?;
+    let mut child = answer.clone();
+    child["isSidechain"] = json!(true);
+    child["message"]["id"] = json!("msg_2");
+    child["timestamp"] = json!("2026-01-03T11:01:00Z");
+    let mut unknown = child.clone();
+    unknown["message"]["id"] = json!("msg_3");
+    unknown["message"]["model"] = json!("claude-unknown");
+    let mut recorded = child.clone();
+    recorded["message"]["id"] = json!("msg_4");
+    recorded["message"]["model"] = json!("claude-haiku-4-5");
+    recorded["costUSD"] = json!(0.75);
+    fs::write(
+        nested.join("agent-abc.jsonl"),
+        format!("{child}\n{unknown}\n{recorded}\n"),
+    )?;
+    let mut command = super::daemon_command(cwd, &env::current_exe()?)?;
+    let _daemon = super::Daemon(command.env("CLAUDE_CONFIG_DIR", config).spawn()?);
+    let client = connect(cwd)?;
+    let ws = client.add_workspace(cwd)?;
+    let rows = totals(&client)?;
+    let responses: Vec<_> = rows
+        .iter()
+        .filter(|r| r.tokens > 0 && r.model == "claude-sonnet-4-6")
+        .collect();
+    assert_eq!(responses.len(), 2);
+    assert_ne!(responses[0].date, responses[1].date);
+    for row in responses {
+        assert_eq!(row.kind, gsp_core::AgentKind(1));
+        assert_eq!(row.workspace, Some(ws.id));
+        assert_eq!(row.model, "claude-sonnet-4-6");
+        assert_eq!(row.tokens, 10_000);
+        assert_eq!(row.cost, Some(0.05115));
+    }
+    let unknown = rows.iter().find(|r| r.model == "claude-unknown").unwrap();
+    assert_eq!((unknown.tokens, unknown.cost), (10_000, None));
+    let recorded = rows.iter().find(|r| r.model == "claude-haiku-4-5").unwrap();
+    assert_eq!(recorded.cost, Some(0.75));
+    assert_eq!(rows.iter().map(|r| r.turns).sum::<u64>(), 1);
+    assert_eq!(rows.iter().map(|r| r.sessions).sum::<u64>(), 2);
+    client.quit_all()
+}
+
 pub fn check() -> io::Result<()> {
+    claude_usage()?;
     claude()?;
     usage()?;
     let home = Home::new()?;

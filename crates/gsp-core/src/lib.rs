@@ -232,7 +232,7 @@ pub struct UsageRow {
     pub tokens: u64,
     pub sessions: u64,
     pub turns: u64,
-    pub cost: f64,
+    pub cost: Option<f64>,
 }
 
 pub type Response = Result<Reply, Failure>;

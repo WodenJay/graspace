@@ -140,19 +140,30 @@ fn parse(mut reader: impl BufRead, subagent: bool) -> io::Result<Option<Conversa
         }
         let usage = usage.unwrap_or_default();
         // pi already includes reasoning in output.
-        let tokens = usage
-            .input
-            .saturating_add(usage.output)
-            .saturating_add(usage.cache_read)
-            .saturating_add(usage.cache_write);
+        let model = message.model.or(entry.model);
+        let tokens = crate::pricing::Tokens {
+            input: usage.input,
+            output: usage.output,
+            read: usage.cache_read,
+            write: usage.cache_write,
+            long_write: 0,
+        };
         record.events.push(Event {
-            id: entry.id.unwrap_or_default(),
+            // Short entry IDs are only unique together with their original time.
+            id: entry
+                .id
+                .filter(|id| !id.is_empty())
+                .map(|id| format!("{timestamp}:{id}"))
+                .unwrap_or_default(),
             timestamp,
             turn,
-            model: message.model.or(entry.model),
+            cost: usage
+                .cost
+                .map(|c| c.total)
+                .or_else(|| tokens.cost(model.as_deref())),
+            model,
             provider: message.provider.or(entry.provider),
-            tokens,
-            cost: usage.cost.map_or(0., |c| c.total),
+            tokens: tokens.total(),
         });
     })?
     .unwrap_or_else(|| "Untitled".into());
@@ -193,10 +204,10 @@ mod tests {
         let entry = parse(file.as_slice(), true)?.unwrap();
         assert_eq!(entry.title, "Find tests");
         assert_eq!(entry.events.len(), 2);
-        assert_eq!(entry.events[0].id, "q");
+        assert!(!entry.events[0].id.is_empty());
         assert!(entry.events[0].turn);
         assert_eq!(entry.events[1].tokens, 61);
-        assert_eq!(entry.events[1].cost, 0.);
+        assert_eq!(entry.events[1].cost, Some(0.));
         assert_eq!(entry.events[1].model.as_deref(), Some("test"));
         assert!(entry.subagent);
         Ok(())

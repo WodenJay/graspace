@@ -335,10 +335,6 @@ impl Desktop {
                     })),
             );
         }
-        let usage = format!(
-            "All {} conversations on this computer, including those started outside Graspace",
-            gsp_agents::DEFAULT.name()
-        );
         let (subtitle, rows) = match page.section {
             Section::General => (
                 "Choose how sessions start and when to get notified",
@@ -349,7 +345,7 @@ impl Desktop {
                 self.appearance(cx),
             ),
             Section::Usage => (
-                usage.as_str(),
+                "Conversations on this computer, including those started outside Graspace",
                 page.usage.as_ref().unwrap().render(self, window, cx),
             ),
             Section::Updates => (

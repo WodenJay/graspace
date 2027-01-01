@@ -68,9 +68,8 @@ pub struct Conversation {
     pub events: Vec<Event>,
 }
 
-// Keep entry identity, not just per-file totals: forks copy (id, timestamp)
-// pairs. Usage can count these once without losing abandoned branches or
-// subagent costs. Turns are counted only for non-subagent conversations.
+// Adapters supply an agent-wide identity shared by copies and forks.
+// An empty id means there is no reliable deduplication key.
 #[derive(Serialize, Deserialize)]
 pub struct Event {
     pub id: String,
@@ -79,7 +78,7 @@ pub struct Event {
     pub model: Option<String>,
     pub provider: Option<String>,
     pub tokens: u64,
-    pub cost: f64,
+    pub cost: Option<f64>,
 }
 
 /// A confirmed report's conversation, as found on disk.

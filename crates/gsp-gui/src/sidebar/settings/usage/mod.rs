@@ -7,13 +7,14 @@ use crate::{
     tokens::{radius, space, type_size},
 };
 use gpui_kit::{base::A11yDisabledExt, prelude::FluentBuilder, *};
-use gsp_core::Usage;
+use gsp_core::{AgentKind, Usage};
 use jiff::{Zoned, civil::Date};
 use report::{Measure, Period, Report};
 use std::time::Duration;
 
 pub(super) struct Dashboard {
     data: Option<Usage>,
+    agent: Option<AgentKind>,
     today: Date,
     date: Date,
     period: Period,
@@ -78,6 +79,7 @@ impl Dashboard {
             period: Period::Month,
             measure: Measure::Tokens,
             data: Some(Usage::Scanning(0)),
+            agent: None,
             bar: 0,
             day: today,
             calendar: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -91,21 +93,18 @@ impl Dashboard {
     pub fn render(&self, desktop: &Desktop, window: &Window, cx: &Context<Desktop>) -> Div {
         let c = desktop.colors();
         let root = div().mt(px(space::XL));
-        let rows = match &self.data {
-            None => return root.child("Couldn’t load usage. Retrying…"),
-            Some(Usage::Scanning(n)) => {
-                return root.child(format!(
-                    "Scanning {} history… {n} files checked",
-                    gsp_agents::DEFAULT.name()
-                ));
-            }
-            Some(Usage::Ready(rows)) if rows.is_empty() => return root.child(format!(
-                "No {} conversations yet. Usage will appear here after your first conversation.",
-                gsp_agents::DEFAULT.name()
-            )),
-            Some(Usage::Ready(rows)) => rows,
-        };
-        let report = Report::new(rows, self.date, self.period, self.measure);
+        let rows =
+            match &self.data {
+                None => return root.child("Couldn’t load usage. Retrying…"),
+                Some(Usage::Scanning(n)) => {
+                    return root.child(format!("Scanning history… {n} files checked"));
+                }
+                Some(Usage::Ready(rows)) if rows.is_empty() => return root.child(
+                    "No conversations yet. Usage will appear here after your first conversation.",
+                ),
+                Some(Usage::Ready(rows)) => rows,
+            };
+        let report = Report::new(rows, self.agent, self.date, self.period, self.measure);
         let narrow = window.viewport_size().width < px(880.);
         let workspace_name = |id: Option<u64>| {
             desktop
@@ -119,21 +118,51 @@ impl Dashboard {
         let workspaces = report
             .workspaces
             .iter()
-            .map(|(&id, &n)| (workspace_name(id), n));
-        let models = report.models.iter().map(|(&name, &n)| (name.to_owned(), n));
+            .map(|(&id, &n)| (workspace_name(id), n, None));
+        let models = report
+            .models
+            .iter()
+            .map(|(&name, &n)| (name.to_owned(), n, report.model_costs.get(name).copied()));
         let notes = div()
             .mt(px(space::XL))
             .text_color(rgb(c.secondary))
-            .child(format!("Recorded cost: ${:.2} · May be incomplete", report.cost))
+            .when_some(report.cost, |notes, cost| notes.child(format!("Cost: ${cost:.2}")))
             .child(div().mt(px(space::SM)).child(
                 "Sessions count when started. Each user message is one turn. Subagents count toward tokens and cost only.",
             ));
-        root.child(self.controls(&report, c, cx))
+        root.child(self.filter(rows, c, cx))
+            .child(self.controls(&report, c, cx))
             .child(self.bars(&report, c, narrow, cx))
             .child(self.calendar(&report, c, narrow, cx))
             .child(breakdown("By workspace", workspaces, c))
             .child(breakdown("By model", models, c))
             .child(notes)
+    }
+
+    fn filter(&self, rows: &[gsp_core::UsageRow], c: Colors, cx: &Context<Desktop>) -> Div {
+        let mut agents: Vec<_> = gsp_agents::ALL
+            .iter()
+            .filter(|agent| rows.iter().any(|row| row.kind == agent.kind()))
+            .map(|agent| (agent.name(), Some(agent.kind())))
+            .collect();
+        agents.sort_by_key(|(name, _)| name.to_lowercase());
+        let mut choices = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(space::XS))
+            .mb(px(space::MD));
+        for (name, kind) in std::iter::once(("All agents", None)).chain(agents) {
+            choices = choices.child(
+                button(name, self.agent == kind, c)
+                    .test_support()
+                    .px(px(space::CHOICE_X))
+                    .h(px(28.))
+                    .rounded_full()
+                    .child(name)
+                    .on_click(change(cx, move |page| page.agent = kind)),
+            );
+        }
+        choices
     }
 
     fn controls(&self, r: &Report, c: Colors, cx: &Context<Desktop>) -> Div {
@@ -272,20 +301,25 @@ fn title(text: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(text.into())
 }
 
-fn breakdown(label: &'static str, values: impl Iterator<Item = (String, u64)>, c: Colors) -> Div {
+fn breakdown(
+    label: &'static str,
+    values: impl Iterator<Item = (String, u64, Option<f64>)>,
+    c: Colors,
+) -> Div {
     let mut rows: Vec<_> = values.collect();
-    rows.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    rows.sort_by_key(|(_, n, _)| std::cmp::Reverse(*n));
     let mut list = div()
         .mt(px(space::SECTION))
         .child(title(label).mb(px(space::SM)));
-    let Some(&(_, peak)) = rows.first() else {
+    let Some(&(_, peak, _)) = rows.first() else {
         return list.child(
             div()
                 .text_color(rgb(c.secondary))
                 .child("No activity in this period"),
         );
     };
-    for (i, (name, n)) in rows.into_iter().enumerate() {
+    let show_costs = rows.iter().any(|(_, _, cost)| cost.is_some());
+    for (i, (name, n, cost)) in rows.into_iter().enumerate() {
         let detail = format!("{name}: {n}");
         list = list.child(
             div()
@@ -311,7 +345,15 @@ fn breakdown(label: &'static str, values: impl Iterator<Item = (String, u64)>, c
                             .bg(rgb(c.chart)),
                     ),
                 )
-                .child(div().w(px(78.)).text_right().child(short(n))),
+                .child(div().w(px(78.)).text_right().child(short(n)))
+                .when(show_costs, |row| {
+                    row.child(
+                        div()
+                            .w(px(78.))
+                            .text_right()
+                            .children(cost.map(|cost| format!("${cost:.2}"))),
+                    )
+                }),
         );
     }
     list

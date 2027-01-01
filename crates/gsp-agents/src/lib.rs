@@ -2,6 +2,7 @@ mod claude;
 mod history;
 mod launcher;
 mod pi;
+mod pricing;
 pub use history::*;
 use std::{
     io,

@@ -90,10 +90,12 @@ fn summarize(index: &Index, workspaces: &[Workspace]) -> Vec<UsageRow> {
                     tokens: 0,
                     sessions: 0,
                     turns: 0,
-                    cost: 0.,
+                    cost: None,
                 });
             row.tokens = row.tokens.saturating_add(tokens);
-            row.cost += cost;
+            if let Some(cost) = cost {
+                *row.cost.get_or_insert(0.) += cost;
+            }
             row.sessions += u64::from(session);
             row.turns += u64::from(turn);
         };
@@ -102,17 +104,17 @@ fn summarize(index: &Index, workspaces: &[Workspace]) -> Vec<UsageRow> {
         let mut turns = Vec::new();
         let mut first = None;
         for event in &c.events {
-            if !event.id.is_empty() && !seen.insert((kind, &event.id, event.timestamp)) {
+            if !event.id.is_empty() && !seen.insert((kind, &event.id)) {
                 continue;
             }
             if event.turn && !c.subagent {
                 turns.push(event.timestamp);
             }
-            if !event.turn || event.tokens != 0 || event.cost != 0. {
+            if !event.turn || event.tokens != 0 || event.cost.is_some() {
                 let model = event.model.as_deref();
                 first = first.or(model);
                 for timestamp in turns.drain(..) {
-                    bucket(timestamp, model, 0, 0., false, true);
+                    bucket(timestamp, model, 0, None, false, true);
                 }
                 bucket(
                     event.timestamp,
@@ -125,10 +127,10 @@ fn summarize(index: &Index, workspaces: &[Workspace]) -> Vec<UsageRow> {
             }
         }
         for timestamp in turns {
-            bucket(timestamp, None, 0, 0., false, true);
+            bucket(timestamp, None, 0, None, false, true);
         }
         if !c.subagent {
-            bucket(c.started, first, 0, 0., true, false);
+            bucket(c.started, first, 0, None, true, false);
         }
     }
     rows.into_values().collect()
