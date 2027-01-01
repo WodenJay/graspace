@@ -17,11 +17,38 @@ impl Files {
         text: &str,
         expected: Revision,
     ) -> io::Result<Save> {
+        self.write_text((id, path.to_owned()), original, text, expected, false)
+    }
+
+    pub fn auto_save(
+        &mut self,
+        id: u64,
+        path: &Path,
+        original: &Document,
+        text: &str,
+    ) -> io::Result<Save> {
+        self.write_text(
+            (id, path.to_owned()),
+            original,
+            text,
+            original.revision,
+            true,
+        )
+    }
+
+    fn write_text(
+        &mut self,
+        location: super::Location,
+        original: &Document,
+        text: &str,
+        expected: Revision,
+        automatic: bool,
+    ) -> io::Result<Save> {
         let text = super::text::restore(original, text);
         let bytes = super::text::encode(&original.encoding, &text)?;
         let revision = Sha256::digest(&bytes).into();
         let conflict: Option<Revision> =
-            self.ask(Query::Save((id, path.to_owned()), expected, bytes))?;
+            self.ask(Query::Save(location, expected, bytes, automatic))?;
         Ok(match conflict {
             Some(actual) => Save::Changed(actual),
             None => Save::Saved(Document {
@@ -37,6 +64,7 @@ pub(super) fn replace(
     path: PathBuf,
     expected: Revision,
     bytes: Vec<u8>,
+    automatic: bool,
 ) -> io::Result<Option<Revision>> {
     if bytes.len() as u64 > LIMIT {
         return Err(io::Error::other("File too large"));
@@ -56,7 +84,7 @@ pub(super) fn replace(
     // Serialize the final check and replacement across window connections.
     static COMMIT: Mutex<()> = Mutex::new(());
     let _guard = COMMIT.lock().unwrap();
-    if !target.try_exists()? {
+    if !automatic && !target.try_exists()? {
         tmp.persist_noclobber(target)?;
         return Ok(None);
     }

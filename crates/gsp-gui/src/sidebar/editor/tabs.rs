@@ -72,6 +72,9 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.editor.current != i {
+            self.save_on_blur(w, cx);
+        }
         let browser = &mut self.editor;
         browser.current = i;
         if keep {

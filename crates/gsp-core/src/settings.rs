@@ -65,6 +65,13 @@ pub enum ColorMode {
     Light,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AutoSave {
+    Off,
+    OnFocusChange,
+    AfterDelay,
+}
+
 // The daemon saves these by name: a file from before a setting existed takes its
 // default, and one from a later version is refused so that saving cannot drop a value.
 // Renaming a field, theme or other choice therefore needs a conversion.
@@ -81,6 +88,10 @@ pub struct Settings {
     pub notifications: bool,
     pub notification_sounds: bool,
     pub copy_on_select: bool,
+    pub editor_font: String,
+    pub editor_font_size: u8,
+    pub word_wrap: bool,
+    pub auto_save: AutoSave,
 }
 
 impl Settings {
@@ -123,6 +134,10 @@ impl Default for Settings {
             notifications: true,
             notification_sounds: true,
             copy_on_select: true,
+            editor_font: Self::BUNDLED_FONT.into(),
+            editor_font_size: 13,
+            word_wrap: false,
+            auto_save: AutoSave::Off,
         }
     }
 }

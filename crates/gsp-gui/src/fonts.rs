@@ -16,11 +16,12 @@ pub fn families(window: &Window, cx: &App) -> Vec<String> {
 }
 
 pub fn resolve_saved(settings: &mut Settings, window: &Window, cx: &App) {
-    let name = &settings.font;
-    if name != Settings::BUNDLED_FONT
-        && (!cx.text_system().all_font_names().contains(name) || !usable(name, window, cx))
-    {
-        settings.font = Settings::BUNDLED_FONT.into();
+    for name in [&mut settings.font, &mut settings.editor_font] {
+        if name != Settings::BUNDLED_FONT
+            && (!cx.text_system().all_font_names().contains(name) || !usable(name, window, cx))
+        {
+            *name = Settings::BUNDLED_FONT.into();
+        }
     }
 }
 

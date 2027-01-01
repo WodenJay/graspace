@@ -4,7 +4,7 @@ mod themes;
 mod workspaces;
 pub use failure::Failure;
 use serde::{Deserialize, Serialize};
-pub use settings::{ColorMode, NewButton, Settings, Theme};
+pub use settings::{AutoSave, ColorMode, NewButton, Settings, Theme};
 use std::path::PathBuf;
 pub use themes::Palette;
 pub use workspaces::*;

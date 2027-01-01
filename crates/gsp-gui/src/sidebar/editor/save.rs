@@ -8,22 +8,95 @@ use gpui_kit::{
     },
     *,
 };
-use gsp_core::{Revision, Save};
+use gsp_core::{AutoSave, Revision, Save, Settings};
 use std::sync::Arc;
 
-impl Desktop {
-    pub(in crate::sidebar) fn save_current(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.save_tab(self.editor.current, None, false, w, cx);
-    }
-
-    fn save_tab(
-        &mut self,
-        i: usize,
+enum Intent {
+    Automatic,
+    Manual {
         overwrite: Option<Revision>,
         close: bool,
+    },
+}
+
+impl Desktop {
+    pub(in crate::sidebar) fn apply_editor_settings(
+        &mut self,
+        next: &Settings,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        for i in 0..self.editor.tabs.len() {
+            let tab = &mut self.editor.tabs[i];
+            if self.settings.word_wrap != next.word_wrap
+                && let Some(Preview::Text(state)) = &tab.content
+            {
+                state.update(cx, |s, cx| s.set_soft_wrap(next.word_wrap, w, cx));
+            }
+            if self.settings.auto_save != next.auto_save {
+                tab.edits.delay = None;
+                tab.edits.save_again = false;
+                if next.auto_save == AutoSave::AfterDelay {
+                    self.delay_save(i, w, cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn delay_save(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let tab = &mut self.editor.tabs[i];
+        let Some(Preview::Text(state)) = &tab.content else {
+            return;
+        };
+        let id = state.entity_id();
+        tab.edits.save_again = false;
+        tab.edits.delay = (tab.edits.dirty || tab.edits.saving).then(|| {
+            cx.spawn_in(w, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let _ = this.update_in(cx, |this, w, cx| {
+                    if let Some(i) = this.editor.tabs.iter().position(
+                        |t| matches!(&t.content, Some(Preview::Text(s)) if s.entity_id() == id),
+                    ) {
+                        this.auto_save(i, w, cx);
+                    }
+                });
+            })
+        });
+    }
+
+    pub(in crate::sidebar) fn save_on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.auto_save == AutoSave::OnFocusChange && self.editor.showing() {
+            self.auto_save(self.editor.current, w, cx);
+        }
+    }
+
+    pub(super) fn auto_save(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let edits = &mut self.editor.tabs[i].edits;
+        if edits.changed || edits.missing || w.has_active_dialog(cx) {
+            return;
+        }
+        if edits.saving {
+            edits.save_again = true;
+            return;
+        }
+        self.save_tab(i, Intent::Automatic, w, cx);
+    }
+
+    pub(in crate::sidebar) fn save_current(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.save_tab(
+            self.editor.current,
+            Intent::Manual {
+                overwrite: None,
+                close: false,
+            },
+            w,
+            cx,
+        );
+    }
+
+    fn save_tab(&mut self, i: usize, intent: Intent, w: &mut Window, cx: &mut Context<Self>) {
         let tab = &mut self.editor.tabs[i];
         let (Some(Preview::Text(state)), Some(original)) =
             (&tab.content, tab.edits.original.clone())
@@ -36,11 +109,17 @@ impl Desktop {
         {
             return;
         }
+        tab.edits.delay = None;
         tab.edits.saving = true;
         let text = state.read(cx).value();
         let key = location(&tab.key, tab.tree.as_ref());
         let client = self.client.clone();
-        let expected = overwrite.unwrap_or(original.revision);
+        let (automatic, close, expected) = match intent {
+            Intent::Automatic => (true, false, original.revision),
+            Intent::Manual { overwrite, close } => {
+                (false, close, overwrite.unwrap_or(original.revision))
+            }
+        };
         cx.spawn_in(w, async move |this, cx| {
             let (key, text, result) = cx
                 .background_executor()
@@ -49,7 +128,11 @@ impl Desktop {
                         if key.1.is_absolute() {
                             files.trees(key.0)?;
                         }
-                        files.save(key.0, &key.1, &original, &text, expected)
+                        if automatic {
+                            files.auto_save(key.0, &key.1, &original, &text)
+                        } else {
+                            files.save(key.0, &key.1, &original, &text, expected)
+                        }
                     });
                     (key, text, result)
                 })
@@ -65,6 +148,7 @@ impl Desktop {
                 };
                 let tab = &mut this.editor.tabs[i];
                 tab.edits.saving = false;
+                let again = std::mem::take(&mut tab.edits.save_again);
                 match result {
                     Ok(Save::Saved(doc)) => {
                         tab.edits.original = Some(Arc::new(doc));
@@ -78,13 +162,22 @@ impl Desktop {
                             this.remove_tab(i, w, cx);
                         } else {
                             this.refresh_files(w, cx);
+                            if again {
+                                this.auto_save(i, w, cx);
+                            }
                         }
                     }
                     Ok(Save::Changed(actual)) => {
                         tab.edits.changed = true;
-                        this.ask_save(i, Some(actual), close, w, cx);
+                        if automatic {
+                            this.refresh_files(w, cx);
+                        } else {
+                            this.ask_save(i, Some(actual), close, w, cx);
+                        }
                     }
                     Err(error) => {
+                        // A delete can race the watcher between editing and committing.
+                        this.refresh_files(w, cx);
                         w.open_alert_dialog(cx, move |d, _, _| {
                             d.title("Cannot save file").child(error.to_string())
                         });
@@ -147,7 +240,7 @@ impl Desktop {
                             return;
                         };
                         if save {
-                            this.save_tab(i, overwrite, close, w, cx);
+                            this.save_tab(i, Intent::Manual { overwrite, close }, w, cx);
                         } else if close {
                             this.remove_tab(i, w, cx);
                         } else {

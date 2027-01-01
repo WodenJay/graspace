@@ -1,5 +1,5 @@
 use super::{Desktop, Keyboard, Page, WIDTH};
-use crate::tokens::{radius, space, type_size};
+use crate::tokens::{radius, space};
 use gpui_kit::{base::A11yDisabledExt, prelude::FluentBuilder, *};
 use gsp_core::{Diff, FileChange, Selection};
 
@@ -70,6 +70,8 @@ impl Desktop {
     ) -> Div {
         let c = self.colors();
         let scroll = diff.scroll.clone();
+        let size = px(self.settings.editor_font_size as f32);
+        let line_height = size * 1.5;
         let back = div()
             .id("diff-back")
             .keyboard(c)
@@ -87,11 +89,11 @@ impl Desktop {
                 if event.keystroke.modifiers != Modifiers::default() {
                     return;
                 }
-                let step = scroll.bounds().size.height - px(18.);
+                let step = scroll.bounds().size.height - line_height;
                 let mut offset = scroll.offset();
                 offset.y = match event.keystroke.key.as_str() {
-                    "up" => offset.y + px(18.),
-                    "down" => offset.y - px(18.),
+                    "up" => offset.y + line_height,
+                    "down" => offset.y - line_height,
                     "pageup" => offset.y + step,
                     "pagedown" => offset.y - step,
                     "home" => px(0.),
@@ -142,16 +144,16 @@ impl Desktop {
             .border_color(rgb(c.edge))
             .rounded(px(radius::ROW))
             .py(px(space::SM))
-            .font_family(self.settings.font.clone())
-            .text_size(px(type_size::LABEL))
-            .line_height(px(18.));
+            .font_family(self.settings.editor_font.clone())
+            .text_size(size)
+            .line_height(line_height);
         let note = |s: String| div().px(px(space::MD)).text_color(rgb(c.muted)).child(s);
         if let Some(Ok(data)) = &diff.data {
             if data.binary {
                 code = code.child(note("Binary file".into()));
             }
             for (i, line) in data.lines.iter().enumerate() {
-                let row = div().px(px(space::MD)).min_h(px(18.));
+                let row = div().px(px(space::MD)).min_h(line_height);
                 let row = match line.as_bytes().first() {
                     Some(b'+') => row.bg(rgb(c.ready).opacity(0.10)),
                     Some(b'-') => row.bg(rgb(c.danger).opacity(0.10)),

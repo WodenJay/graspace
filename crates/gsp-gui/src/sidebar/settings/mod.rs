@@ -1,3 +1,4 @@
+mod editor;
 mod usage;
 
 use super::{
@@ -81,6 +82,7 @@ pub(super) fn set_theme(theme: Theme, cx: &mut App) {
 enum Section {
     General,
     Appearance,
+    Editor,
     Usage,
     Updates,
 }
@@ -90,15 +92,17 @@ impl Section {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
+            Self::Editor => "Editor",
             Self::Usage => "Usage",
             Self::Updates => "Updates",
         }
     }
 }
 
-const SECTIONS: [(Section, &str, &str); 4] = [
+const SECTIONS: [(Section, &str, &str); 5] = [
     (Section::General, "general", "sliders-horizontal"),
     (Section::Appearance, "appearance", "palette"),
+    (Section::Editor, "editor", "pencil"),
     (Section::Usage, "usage", "chart-column"),
     (Section::Updates, "updates", "refresh-cw"),
 ];
@@ -195,13 +199,19 @@ impl Desktop {
     }
 
     /// Takes effect only once the daemon has saved it.
-    pub(super) fn apply_settings(&mut self, next: Settings, cx: &mut Context<Self>) {
+    pub(super) fn apply_settings(
+        &mut self,
+        next: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let old = self.settings.active_theme(self.system_light);
         if let Some(pane) = &self.pane {
             pane.update(cx, |pane, cx| {
                 pane.apply_settings(&self.settings, &next, cx)
             });
         }
+        self.apply_editor_settings(&next, window, cx);
         self.settings = next;
         self.refresh_theme(old, cx);
         cx.notify();
@@ -362,6 +372,7 @@ impl Desktop {
                 "Choose the colors and fonts you see in the app",
                 self.appearance(page, cx),
             ),
+            Section::Editor => ("", self.editor_settings(cx)),
             Section::Usage => (
                 "Conversations on this computer, including those started outside Graspace",
                 page.usage.as_ref().unwrap().render(self, window, cx),
@@ -393,7 +404,9 @@ impl Desktop {
             } else {
                 space::PAGE_X
             }))
-            .py(px(if compact || window.viewport_size().height < px(800.) {
+            .py(px(if page.section == Section::Editor && !compact {
+                space::INDENT
+            } else if compact || window.viewport_size().height < px(800.) {
                 space::XL
             } else {
                 space::PAGE_Y
@@ -401,20 +414,29 @@ impl Desktop {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(756.))
+                    .max_w(px(if page.section == Section::Editor {
+                        862.
+                    } else {
+                        756.
+                    }))
+                    .when(page.section == Section::Editor && !compact, |el| {
+                        el.mr(px(space::LG))
+                    })
                     .flex_none()
                     .child(
                         div()
                             .text_size(px(type_size::TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .mb(px(space::XS))
+                            .when(!subtitle.is_empty(), |el| el.mb(px(space::XS)))
                             .child(page.section.title()),
                     )
-                    .child(
-                        div()
-                            .text_color(rgb(colors.secondary))
-                            .child(subtitle.to_owned()),
-                    )
+                    .when(!subtitle.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_color(rgb(colors.secondary))
+                                .child(subtitle.to_owned()),
+                        )
+                    })
                     .child(rows)
                     .when_some(self.error(), |el, message| {
                         el.child(div().mt(px(space::LG)).child(message))
@@ -731,33 +753,7 @@ impl Desktop {
                     .a11y_disabled(false),
             );
         }
-        let step = |id: &'static str, symbol, label: &'static str, delta: i8| {
-            use component::{
-                Disableable,
-                button::{Button, ButtonVariants},
-            };
-            let current = self.settings.font_size;
-            let resize = move |size: u8| size.saturating_add_signed(delta).clamp(8, 32);
-            Button::new(id)
-                .ghost()
-                .size(px(26.))
-                .rounded_full()
-                .icon(component::Icon::default().path(format!("icons/{symbol}.svg")))
-                .accessibility_label(label)
-                .disabled(resize(current) == current)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.change(move |s| s.font_size = resize(s.font_size), cx)
-                }))
-        };
-        let size = group(colors)
-            .child(step("smaller", "minus", "Decrease font size", -1))
-            .child(
-                div()
-                    .w(px(35.))
-                    .text_center()
-                    .child(self.settings.font_size.to_string()),
-            )
-            .child(step("larger", "plus", "Increase font size", 1));
+        let size = self.font_size(false, cx);
         div()
             .child(heading(colors, "Theme"))
             .child(row(
@@ -783,10 +779,53 @@ impl Desktop {
                 colors,
                 "Font",
                 "Icons missing from a font come from the included Nerd Font",
-                self.font_picker(cx),
+                self.font_picker(false, cx),
             ))
             .child(row(colors, "Font size", "Text size inside sessions", size))
             .child(self.font_sample())
+    }
+
+    fn font_size(&self, editor: bool, cx: &Context<Self>) -> Div {
+        let (smaller, larger, current) = if editor {
+            (
+                "editor-smaller",
+                "editor-larger",
+                self.settings.editor_font_size,
+            )
+        } else {
+            ("smaller", "larger", self.settings.font_size)
+        };
+        let step = |id: &'static str, symbol, label: &'static str, delta: i8| {
+            use component::{
+                Disableable,
+                button::{Button, ButtonVariants},
+            };
+            let resize = move |size: u8| size.saturating_add_signed(delta).clamp(8, 32);
+            Button::new(id)
+                .ghost()
+                .size(px(if editor { 32. } else { 26. }))
+                .rounded_full()
+                .icon(component::Icon::default().path(format!("icons/{symbol}.svg")))
+                .accessibility_label(label)
+                .disabled(resize(current) == current)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change(
+                        move |s| {
+                            let size = if editor {
+                                &mut s.editor_font_size
+                            } else {
+                                &mut s.font_size
+                            };
+                            *size = resize(*size);
+                        },
+                        cx,
+                    )
+                }))
+        };
+        group(self.colors())
+            .child(step(smaller, "minus", "Decrease font size", -1))
+            .child(div().w(px(35.)).text_center().child(current.to_string()))
+            .child(step(larger, "plus", "Increase font size", 1))
     }
 
     fn font_sample(&self) -> Div {
@@ -825,20 +864,37 @@ impl Desktop {
             )
     }
 
-    fn font_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn font_picker(&self, editor: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
+        let (id, selected) = if editor {
+            ("editor-font", self.settings.editor_font.clone())
+        } else {
+            ("font", self.settings.font.clone())
+        };
         dropdown(
             "font-menu",
-            picker(self.colors(), "font", self.settings.font.clone(), None),
+            picker(self.colors(), id, selected.clone(), None)
+                .when(editor, |el| el.bg(rgb(self.colors().surface))),
             move |mut menu, window, cx| {
                 for name in crate::fonts::families(window, cx) {
                     let view = view.clone();
                     menu = menu.item(
                         PopupMenuItem::new(name.clone())
-                            .checked(view.read(cx).settings.font == name)
+                            .checked(selected == name)
                             .on_click(move |_, _, cx| {
                                 let name = name.clone();
-                                view.update(cx, |this, cx| this.change(move |s| s.font = name, cx))
+                                view.update(cx, |this, cx| {
+                                    this.change(
+                                        move |s| {
+                                            if editor {
+                                                s.editor_font = name
+                                            } else {
+                                                s.font = name
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                })
                             }),
                     );
                 }
