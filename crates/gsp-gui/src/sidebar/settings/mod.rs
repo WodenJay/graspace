@@ -874,8 +874,13 @@ impl Desktop {
         };
         dropdown(
             "font-menu",
-            picker(self.colors(), id, selected.clone(), None)
-                .when(editor, |el| el.bg(rgb(self.colors().surface))),
+            picker(self.colors(), id, selected.clone(), None).when(editor, |el| {
+                el.h(px(32.))
+                    .w(px(246.))
+                    .px(px(space::XS))
+                    .text_size(px(type_size::BODY))
+                    .bg(rgb(self.colors().surface))
+            }),
             move |mut menu, window, cx| {
                 for name in crate::fonts::families(window, cx) {
                     let view = view.clone();

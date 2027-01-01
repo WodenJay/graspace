@@ -4,6 +4,13 @@ use crate::tokens::{radius, space, type_size};
 use gpui_kit::{prelude::FluentBuilder, *};
 
 impl super::Browser {
+    // The list measures one item in physical pixels. Pair rows so that a
+    // 27px row at 150% scale keeps its half pixel throughout a long tree.
+    pub(super) fn reveal_row(&self, index: usize) {
+        self.scroll
+            .scroll_to_item(index.div_ceil(2), ScrollStrategy::Nearest);
+    }
+
     pub(super) fn row_height(&self) -> f32 {
         if self.expanded.is_empty() { 34. } else { 27. }
     }
@@ -52,34 +59,22 @@ impl Desktop {
 
     pub(in crate::sidebar) fn file_tree(&self, side: Div, cx: &mut Context<Self>) -> Div {
         let browser = &self.editor;
+        let count = browser.rows.len()
+            + 1
+            + usize::from(browser.naming.as_ref().is_some_and(|n| !n.rename));
         let rows = uniform_list(
             "files",
-            browser.rows.len()
-                + 1
-                + usize::from(browser.naming.as_ref().is_some_and(|n| !n.rename)),
-            cx.processor(|this, range: std::ops::Range<usize>, w, cx| {
+            count.div_ceil(2),
+            cx.processor(move |this, range: std::ops::Range<usize>, w, cx| {
                 range
-                    .map(|i| {
-                        if i == 0 {
-                            return div()
-                                .w_full()
-                                .h(px(this.editor.row_height()))
-                                .when(!this.editor.expanded.is_empty(), |el| {
-                                    el.relative().bottom(px(space::SM))
-                                })
-                                .child(this.item(0, w, cx))
-                                .into_any_element();
-                        }
-                        let mut row = i - 1;
-                        if let Some(n) = &this.editor.naming {
-                            if row == n.index {
-                                return this.name_field(n, cx).into_any_element();
-                            }
-                            if row > n.index && !n.rename {
-                                row -= 1;
-                            }
-                        }
-                        this.entry_row(row, w, cx).into_any_element()
+                    .map(|pair| {
+                        let start = pair * 2;
+                        div()
+                            .w_full()
+                            .h(px(this.editor.row_height() * 2.))
+                            .children(
+                                (start..(start + 2).min(count)).map(|i| this.tree_row(i, w, cx)),
+                            )
                     })
                     .collect()
             }),
@@ -113,6 +108,29 @@ impl Desktop {
             crate::scrollbar::Style::Compact,
             cx,
         ))
+    }
+
+    fn tree_row(&self, i: usize, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if i == 0 {
+            return div()
+                .w_full()
+                .h(px(self.editor.row_height()))
+                .when(!self.editor.expanded.is_empty(), |el| {
+                    el.relative().bottom(px(space::MD))
+                })
+                .child(self.item(0, w, cx))
+                .into_any_element();
+        }
+        let mut row = i - 1;
+        if let Some(n) = &self.editor.naming {
+            if row == n.index {
+                return self.name_field(n, cx).into_any_element();
+            }
+            if row > n.index && !n.rename {
+                row -= 1;
+            }
+        }
+        self.entry_row(row, w, cx).into_any_element()
     }
 
     fn entry_row(&self, i: usize, w: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -178,14 +196,17 @@ impl Desktop {
             .text_color(rgb(color))
             .when(!root, |el| {
                 el.child(div().w(px(12.)).flex_none().when(*folder, |el| {
-                    el.child(icon(
-                        if expanded {
-                            "chevron-down"
-                        } else {
-                            "chevron-right"
-                        },
-                        colors.muted,
-                    ))
+                    let name = if expanded {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    };
+                    el.child(
+                        svg()
+                            .path(format!("icons/{name}.svg"))
+                            .size(px(space::MD))
+                            .text_color(rgb(colors.muted)),
+                    )
                 }))
             })
             .child(if root {
@@ -328,9 +349,7 @@ impl Desktop {
             _ => return,
         };
         browser.selected = next;
-        browser
-            .scroll
-            .scroll_to_item(next + 1, ScrollStrategy::Nearest);
+        browser.reveal_row(next);
         w.prevent_default();
         cx.stop_propagation();
         cx.notify();

@@ -219,6 +219,7 @@ impl Desktop {
             .border_1()
             .border_color(rgb(c.edge))
             .rounded(px(radius::ROW))
+            .pt(px(space::LG))
             .flex()
             .flex_col()
             .flex_1()
@@ -241,6 +242,7 @@ impl Desktop {
                         .header_visible(false)
                         .font_family(self.settings.editor_font.clone())
                         .text_size(size)
+                        .line_height(relative(1.6))
                         .soft_wrap(self.settings.word_wrap)
                         .flex_1()
                         .min_h_0(),
@@ -265,6 +267,7 @@ impl Desktop {
             .min_h_0()
             .w_full()
             .max_w(px(WIDTH))
+            .px(px(space::MD))
             .flex()
             .flex_col()
             .child(
@@ -274,7 +277,7 @@ impl Desktop {
                     .track_scroll(&diff.scroll)
                     .min_h_0()
                     .flex_1()
-                    .child(div().pt(px(space::INDENT)).flex().child(back))
+                    .child(div().pt(px(space::XL)).flex().child(back))
                     // Keep the file action and the bottom of the code viewport
                     // visible while the Worktrees link scrolls away.
                     .child(
@@ -282,8 +285,8 @@ impl Desktop {
                             .h_full()
                             .flex()
                             .flex_col()
-                            .pb((px(space::INDENT) + back_height + offset).max(px(0.)))
-                            .child(title.mb(px(space::XS)))
+                            .pb((px(space::XL) + back_height + offset).max(px(0.)))
+                            .child(title.mb(px(space::TIGHT)))
                             .child(code),
                     ),
             )

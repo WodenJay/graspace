@@ -141,8 +141,7 @@ impl Browser {
             && let Some(index) = rows.iter().position(|r| r.key == key)
         {
             self.selected = index;
-            self.scroll
-                .scroll_to_item(index + 1, ScrollStrategy::Nearest);
+            self.reveal_row(index);
         }
         self.rows = rows;
         if let Some(n) = &mut self.naming {

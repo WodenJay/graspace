@@ -23,6 +23,10 @@ Invoke-Window @(
     'double-click entry-1-src/menus.rs', 'settle 48',
     'shown tab-menus.rs — main', 'shown tab-menus.rs — refactor/deepen-modules',
     'shown branch-refactor/deepen-modules', 'shown path-src/menus.rs',
+    'right-click entry-1-src/menus.rs', 'settle', 'key down', 'key down', 'key down', 'key down', 'key down', 'key enter', 'settle',
+    "expect-clipboard $((Get-Item "$other/src/menus.rs").FullName)",
+    # Reveal is suppressed by the desktop effects boundary in smoke runs.
+    'right-click entry-1-src/menus.rs', 'settle', 'key up', 'key enter', 'settle', 'absent list-menu', 'shown branch-refactor/deepen-modules',
     'clipboard reset', 'right-click entry-1-src/menus.rs', 'settle', 'key down', 'key down', 'key down', 'key down', 'key down', 'key down', 'key enter', 'settle', 'expect-clipboard src/menus.rs',
     'hover editor-text', 'settle', 'capture dark-files', 'click tree-1', 'settle', 'capture dark-menu', 'key escape', 'settle',
     'click settings', 'click appearance', 'click theme-light', 'settle', 'key escape',

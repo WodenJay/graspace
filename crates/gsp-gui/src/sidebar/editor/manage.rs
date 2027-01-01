@@ -72,7 +72,11 @@ impl Desktop {
                 cx.listener(move |this, _, w, cx| this.delete_entry(source.clone(), w, cx)),
             ));
             entries.push(PopupMenuItem::separator());
-            let full = absolute.display().to_string();
+            // Git reports Worktree roots with forward slashes, even on Windows.
+            let full = absolute
+                .display()
+                .to_string()
+                .replace('/', std::path::MAIN_SEPARATOR_STR);
             entries.push(
                 item("Copy Path", "copy")
                     .on_click(move |_, _, cx| crate::effects::copy(full.clone(), cx)),
@@ -201,7 +205,7 @@ impl Desktop {
             folder,
             input,
         });
-        b.scroll.scroll_to_item(index + 1, ScrollStrategy::Nearest);
+        b.reveal_row(index);
         self.refresh_files(w, cx);
         cx.notify();
     }

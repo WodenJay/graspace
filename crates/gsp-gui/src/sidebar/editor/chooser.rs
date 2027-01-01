@@ -58,6 +58,7 @@ impl Desktop {
             .flex()
             .items_center()
             .h(px(28.))
+            .max_w_full()
             .gap(px(space::XS))
             .px(px(space::COMPACT))
             .rounded(px(crate::tokens::radius::CONTROL))
@@ -97,6 +98,9 @@ impl Desktop {
             .items_center()
             .child(
                 base::Popup::new(("tree-popup", id), trigger)
+                    .min_w_0()
+                    .max_w_full()
+                    .offset(px(space::TIGHT))
                     .when_some(popup, |el, (_, menu)| el.content(menu.clone())),
             )
     }
@@ -119,6 +123,8 @@ impl Desktop {
                     PopupMenuItem::element(move |_, _| {
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .max_w(px(296.))
                             .flex()
                             .min_h(px(31.))
                             .font_weight(FontWeight::MEDIUM)

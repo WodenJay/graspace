@@ -147,7 +147,7 @@ impl Desktop {
             .overflow_hidden()
             .text_color(rgb(colors.muted));
         let page = match self.editor.content() {
-            Some(Preview::Text(state)) => body.child(
+            Some(Preview::Text(state)) => body.mt(px(-space::SM)).child(
                 div().id("editor-text").test_support().size_full().child(
                     Editor::new(state)
                         .readonly(
@@ -159,6 +159,17 @@ impl Desktop {
                         .appearance(false)
                         .bordered(false)
                         .h(relative(1.))
+                        .line_height(relative(1.6))
+                        .pl(px(space::XL))
+                        .gutter_style(
+                            component::input::GutterStyle::default()
+                                .with_line_number_font_size(px(self.settings.editor_font_size
+                                    as f32
+                                    * 0.85))
+                                .with_gap(px(space::XS))
+                                .with_line_number_color(rgb(colors.ended).into())
+                                .with_active_line_number_color(rgb(colors.ended).into()),
+                        )
                         .font_family(self.settings.editor_font.clone())
                         .text_size(px(self.settings.editor_font_size as f32))
                         .text_color(rgb(colors.ink)),
@@ -198,7 +209,6 @@ impl Desktop {
                     .items_center()
                     .px(px(space::COMPACT_PAGE))
                     .text_size(px(type_size::LABEL))
-                    .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(colors.muted))
                     .child(
                         div()
@@ -232,7 +242,7 @@ pub(in crate::sidebar) fn syntax(ui: &mut component::Theme, colors: Colors) {
     style.editor_foreground = Some(rgb(colors.ink).into());
     style.editor_active_line = Some(rgb(colors.pane).into());
     style.editor_line_number = Some(rgb(colors.ended).into());
-    style.editor_active_line_number = style.editor_foreground;
+    style.editor_active_line_number = style.editor_line_number;
     let Some(mut base) = style.syntax.keyword else {
         return;
     };

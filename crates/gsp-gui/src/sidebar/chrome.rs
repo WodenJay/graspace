@@ -65,7 +65,7 @@ impl Desktop {
                     client_area(div())
                         .flex()
                         .flex_none()
-                        .gap(px(space::TIGHT))
+                        .gap(px(space::COMPACT))
                         .when(!collapsed, |el| {
                             el.child(
                                 div()
@@ -99,7 +99,7 @@ impl Desktop {
             .min_w_0()
             .h_full()
             .items_center()
-            .when(!files, |el| el.gap(px(space::SM)).px(px(space::XL)))
+            .when(!files, |el| el.gap(px(space::XS)).px(px(space::XL)))
             .overflow_hidden()
             .when(settings, |header| {
                 header.child(div().font_weight(FontWeight::MEDIUM).child("Settings"))
@@ -111,7 +111,6 @@ impl Desktop {
                 let id = row.session.workspace_id;
                 let workspace = self.sidebar.workspace(id);
                 let path = super::workspace_label(&row.session.workspace);
-                let symbol = super::view::workspace_icon(id);
                 let focus = window.use_keyed_state("title-focus", cx, |_, cx| {
                     cx.focus_handle().tab_index(0).tab_stop(true)
                 });
@@ -131,7 +130,6 @@ impl Desktop {
                     .rounded(px(radius::CONTROL))
                     .text_color(rgb(colors.secondary))
                     .hover(move |el| el.bg(rgba(colors.hover)).text_color(rgb(colors.ink)))
-                    .child(icon(symbol, colors.muted))
                     .child(div().min_w_0().truncate().child(workspace.name.clone()))
                     .tooltip(move |w, cx| {
                         component::tooltip::Tooltip::new(path.clone()).build(w, cx)

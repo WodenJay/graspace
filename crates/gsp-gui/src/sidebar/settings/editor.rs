@@ -27,7 +27,7 @@ impl Desktop {
                 .ghost()
                 .rounded_full()
                 .h(px(28.))
-                .px(px(space::MD))
+                .px(px(space::ICON_GAP))
                 .text_size(px(type_size::DETAIL))
                 .label(label)
                 .text_color(rgb(if selected {
@@ -41,7 +41,7 @@ impl Desktop {
         let wrap = self.settings.word_wrap;
         let save = self.settings.auto_save;
         div()
-            .child(heading(colors, "Text"))
+            .child(heading(colors, "Text").mt(px(space::XL + space::XS)))
             .child(line("Font", false).child(self.font_picker(true, cx)))
             .child(line("Font size", false).child(self.font_size(true, cx)))
             .child(
@@ -51,7 +51,7 @@ impl Desktop {
                         .child(option("wrap-on", "On", wrap, |s| s.word_wrap = true)),
                 ),
             )
-            .child(heading(colors, "Files"))
+            .child(heading(colors, "Files").mt(px(space::LG + space::XS)))
             .child(
                 line("Auto save", true).child(
                     group(colors)
