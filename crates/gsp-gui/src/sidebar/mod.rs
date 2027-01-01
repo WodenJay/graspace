@@ -561,7 +561,7 @@ impl Desktop {
             None => {}
         }
         let mods = key.modifiers;
-        if crate::input::shortcut_modifiers(key, cfg!(target_os = "macos")) {
+        if crate::keys::shortcut_modifiers(key, cfg!(target_os = "macos")) {
             match key.key.to_ascii_lowercase().as_str() {
                 "f6" if mods.shift => {
                     if self.hidden {

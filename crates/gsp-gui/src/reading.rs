@@ -1,8 +1,7 @@
-use crate::{input::command, pane::Pane, shell::Input};
+use crate::{keys::command, pane::Pane, shell::Input};
 use gpui_kit::{
-    App, Context, Div, InteractiveElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Styled,
-    div, point, px,
+    App, Context, Div, InteractiveElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Styled, div, point, px,
 };
 use gsp_terminal::{MouseAction as Action, MouseButton as Button, MouseMods, Screen};
 use std::{cell::Cell, rc::Rc, sync::mpsc::Sender};
@@ -115,62 +114,26 @@ impl Pane {
             return false;
         };
         query.push_str(text);
-        let query = query.clone();
-        self.request(Request::Find(query, false));
-        cx.notify();
+        self.find(false, cx);
         true
     }
 
-    pub fn reading_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let k = &event.keystroke;
-        let key = k.key.as_str();
-        let m = k.modifiers;
-        if command(m) && !m.alt {
-            match key {
-                "c" if !m.shift => {
-                    self.copy_or_interrupt();
-                    return true;
-                }
-                "f" | "F" if m.shift => {
-                    self.reading.query = Some(String::new());
-                    self.request(Request::Find(String::new(), false));
-                    cx.notify();
-                    return true;
-                }
-                "=" | "+" | "-" => {
-                    let delta = if key == "-" { -1. } else { 1. };
-                    self.metrics =
-                        Metrics::new(&self.family, (self.metrics.font + delta).clamp(8., 32.), cx);
-                    cx.notify();
-                    return true;
-                }
-                _ => (),
-            }
-        }
-        let Some(query) = &mut self.reading.query else {
-            return false;
-        };
-        match key {
-            "escape" => self.reading.query = None,
-            "enter" => (),
-            "backspace" => {
-                query.pop();
-            }
-            "v" if command(m) => return false,
-            _ if !m.control
-                && !m.platform
-                && (k.key_char.is_some() || key == "space" || key.chars().count() == 1) =>
-            {
-                return false;
-            }
-            _ => return true,
-        }
-        self.request(Request::Find(
-            self.reading.query.clone().unwrap_or_default(),
-            key == "enter" && m.shift,
-        ));
+    pub fn set_query(&mut self, query: Option<String>, cx: &mut Context<Self>) {
+        self.reading.query = query;
+        self.find(false, cx);
+    }
+
+    /// Shows the next match, or the previous one. Without a query, clears them.
+    pub fn find(&mut self, back: bool, cx: &mut Context<Self>) {
+        let query = self.reading.query.clone().unwrap_or_default();
+        self.request(Request::Find(query, back));
         cx.notify();
-        true
+    }
+
+    pub fn zoom(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let size = (self.metrics.font + delta).clamp(8., 32.);
+        self.metrics = Metrics::new(&self.family, size, cx);
+        cx.notify();
     }
 
     fn relative(&self, pos: Point<Pixels>) -> (f32, f32) {

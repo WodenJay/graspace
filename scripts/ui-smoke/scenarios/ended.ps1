@@ -4,7 +4,7 @@ Invoke-Window @(
     'wait Session ended', 'wait Passed test 60', 'settle', 'capture ended'
 )
 Invoke-Window @(
-    'wait Passed test 60', 'key ctrl-shift-f', 'type Passed test 12', 'wait Passed test 12', 'key escape',
+    'wait Passed test 60', 'key ctrl-shift-f', 'type Passed', 'paste  test 12', 'wait Passed test 12', 'key escape',
     'click resume', 'wait PS >', 'settle', 'capture resumed',
     'type exit', 'key enter', 'wait Session ended'
 )

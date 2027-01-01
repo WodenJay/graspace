@@ -1,7 +1,7 @@
 use crate::{Mode, Result, Screen};
 use libghostty_vt::key::{Action, Encoder, Event, Key, Mods, OptionAsAlt};
 
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct KeyPress {
     pub key: String,
     pub shift: bool,
