@@ -12,6 +12,7 @@ mod history;
 mod records;
 mod sessions;
 mod settings;
+mod storage;
 mod updates;
 pub use updates::install_update;
 pub mod upgrade;
@@ -323,10 +324,12 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
     let listener = ListenerOptions::new()
         .name(address.as_path().to_fs_name::<GenericFilePath>()?)
         .create_sync()?;
+    output::validate(home, &lock)?;
     let mut settings = settings::load(home)?;
-    let mut updates = updates::Checker::new(home);
+    let mut updates = updates::Checker::new(home)?;
     let conversations = gsp_agents::Conversations::from_env();
-    let mut sessions = Sessions::start(home, conversations.clone())?;
+    let history = history::History::start(home, conversations.clone())?;
+    let mut sessions = Sessions::start(home, conversations)?;
     save(
         &home.join("daemon.addr"),
         postcard::to_stdvec(&(&address, sessions.socket())).map_err(io::Error::other)?,
@@ -352,7 +355,6 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
         fs::write(home.join("adopted-core"), [])?;
         return Err(io::Error::other("fixture failed after core handoff"));
     }
-    let history = history::History::start(home, conversations);
     let mut activation = None;
     let mut notifications = VecDeque::new();
     sessions.resume()?;

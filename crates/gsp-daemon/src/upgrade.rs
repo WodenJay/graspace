@@ -10,10 +10,27 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn wait(mut ready: impl FnMut() -> io::Result<bool>) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(30);
+pub fn validating(home: &Path) -> bool {
+    fs::metadata(home.join("daemon.lock"))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < Duration::from_secs(5))
+}
+
+fn wait(ready: impl FnMut() -> io::Result<bool>) -> io::Result<()> {
+    wait_until(None, ready)
+}
+
+fn wait_until(
+    starting: Option<&Path>,
+    mut ready: impl FnMut() -> io::Result<bool>,
+) -> io::Result<()> {
+    let mut deadline = Instant::now() + Duration::from_secs(30);
     while !ready()? {
-        if Instant::now() >= deadline {
+        if starting.is_some_and(validating) {
+            deadline = Instant::now() + Duration::from_secs(30);
+        } else if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
         thread::sleep(Duration::from_millis(50));
@@ -103,30 +120,70 @@ pub(super) fn record_failure(home: &Path, version: &str, reason: &str) -> io::Re
     )
 }
 
-struct Backup {
-    path: PathBuf,
-    bytes: Option<Vec<u8>>,
-}
-
-impl Backup {
-    fn read(path: PathBuf) -> io::Result<Self> {
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        Ok(Self { path, bytes })
+// Output files are immutable: the daemon only renames, replaces or unlinks
+// them. Pin the old files without copying potentially large scrollbacks.
+fn snapshot_output(source: &Path, dest: &Path) -> io::Result<()> {
+    if !source.try_exists()? {
+        return Ok(());
     }
-
-    fn restore(self) -> io::Result<()> {
-        match self.bytes {
-            Some(bytes) => super::save(&self.path, bytes),
-            None => match fs::remove_file(self.path) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                result => result,
-            },
+    fs::create_dir(dest)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let target = dest.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            snapshot_output(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::hard_link(entry.path(), target)?;
+        } else {
+            return Err(io::ErrorKind::InvalidData.into());
         }
     }
+    Ok(())
+}
+
+fn backup(home: &Path) -> io::Result<tempfile::TempDir> {
+    let scratch = tempfile::tempdir_in(home)?;
+    copy_records(home, scratch.path())?;
+    snapshot_output(&home.join("output"), &scratch.path().join("output"))?;
+    Ok(scratch)
+}
+
+fn copy_records(home: &Path, dir: &Path) -> io::Result<()> {
+    for name in RECORDS {
+        let source = home.join(name);
+        if source.try_exists()? {
+            fs::copy(source, dir.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+fn restore(home: &Path, scratch: tempfile::TempDir) -> io::Result<()> {
+    let restore_one = |name: &str| -> io::Result<()> {
+        let target = home.join(name);
+        let original = scratch.path().join(name);
+        if target.try_exists()? {
+            fs::rename(&target, scratch.path().join(format!("failed-{name}")))?;
+        }
+        if original.try_exists()? {
+            fs::rename(original, target)?;
+        }
+        Ok(())
+    };
+    let mut result = Ok(());
+    for name in RECORDS.into_iter().chain(["output"]) {
+        result = result.and(restore_one(name));
+    }
+    // Even when one file is locked, restore the others and retain every
+    // original that could not be put back.
+    result.map_err(|error| {
+        let saved = scratch.keep();
+        io::Error::other(format!(
+            "Could not restore data from {}: {error}",
+            saved.display()
+        ))
+    })
 }
 
 fn stop(child: &mut Child) {
@@ -166,9 +223,12 @@ fn check_running(child: &mut Child, name: &str) -> io::Result<()> {
 fn wait_for_daemon(home: &Path, daemon: &mut Child) -> io::Result<()> {
     // A stalled startup can accept a connection without answering it.
     let dir = home.to_owned();
-    let probe =
-        thread::spawn(move || wait(|| Ok(Client::connect(&dir).is_ok_and(|c| c.answers()))));
-    wait(|| {
+    let probe = thread::spawn(move || {
+        wait_until(Some(&dir), || {
+            Ok(Client::connect(&dir).is_ok_and(|c| c.answers()))
+        })
+    });
+    wait_until(Some(home), || {
         check_running(daemon, "daemon")?;
         Ok(probe.is_finished())
     })?;
@@ -182,6 +242,7 @@ fn start(home: &Path, binary: &Path, reopen: bool) -> io::Result<()> {
         if reopen {
             let mut gui =
                 replacement(&binary.with_file_name(format!("gsp-gui{}", env::consts::EXE_SUFFIX)))
+                    .env("GSP_UPGRADE_REOPEN", "1")
                     .spawn()?;
             let ready = wait(|| {
                 check_running(&mut gui, "window")?;
@@ -202,19 +263,15 @@ fn start(home: &Path, binary: &Path, reopen: bool) -> io::Result<()> {
 
 // An inactive upgrade must prove startup without adopting or stopping any
 // surviving terminals. Never give the probe the live core owner or socket.
-fn validate(home: &Path, binary: &Path) -> io::Result<()> {
+fn validate(home: &Path, binary: &Path, lock: &File) -> io::Result<()> {
     #[cfg(unix)]
     let temp = PathBuf::from("/tmp");
     #[cfg(windows)]
     let temp = env::temp_dir();
     let scratch = tempfile::tempdir_in(env::var_os("GSP_TEST_ROOT").map_or(temp, PathBuf::from))?;
+    super::output::validate(home, lock)?;
     let dir = scratch.path();
-    for name in RECORDS {
-        let source = home.join(name);
-        if source.try_exists()? {
-            fs::copy(source, dir.join(name))?;
-        }
-    }
+    copy_records(home, dir)?;
     let mut probe = replacement(binary)
         .env("GSP_DATA_DIR", dir)
         .env_remove("GSP_TEST_RELEASE_ADDR")
@@ -236,7 +293,13 @@ fn validate(home: &Path, binary: &Path) -> io::Result<()> {
     result
 }
 
-const RECORDS: [&str; 3] = ["sessions", "settings", super::updates::PREFERENCE];
+const RECORDS: [&str; 5] = [
+    "sessions",
+    "settings",
+    super::updates::PREFERENCE,
+    "history-v6",
+    "history-v7",
+];
 const FAILED_START: &str = "The new version couldn’t start.";
 
 /// Run from the new package. An inactive installation should stay inactive.
@@ -252,7 +315,7 @@ pub fn apply(home: &Path, previous: Option<&Path>) -> io::Result<()> {
     }
     let daemon = File::create(home.join("daemon.lock"))?;
     if available(&daemon)? {
-        let result = validate(home, &replacement);
+        let result = validate(home, &replacement, &daemon);
         if result.is_err() {
             record_failure(home, gsp_core::VERSION, FAILED_START)?;
         }
@@ -272,26 +335,26 @@ pub fn apply(home: &Path, previous: Option<&Path>) -> io::Result<()> {
     wait(|| available(&daemon))?;
     // Only snapshot after the previous daemon's last write. Keep the *current*
     // core owner: the old daemon can hand it back to its own pinned version.
-    let backup = RECORDS.map(|name| Backup::read(home.join(name)));
+    let backup = backup(home);
     drop(daemon);
     drop(installer);
     drop(window);
-    let result = (|| {
-        let [sessions, settings, automatic] = backup;
-        let records = [sessions?, settings?, automatic?];
-        if let Err(error) = start(home, &replacement, reopen) {
-            for record in records {
-                record.restore()?;
+    let result = match backup {
+        Ok(scratch) => match start(home, &replacement, reopen) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                if let Err(restore_error) = restore(home, scratch) {
+                    record_failure(home, gsp_core::VERSION, FAILED_START)?;
+                    return Err(restore_error);
+                }
+                error
             }
-            return Err(error);
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        let record = record_failure(home, gsp_core::VERSION, FAILED_START);
-        super::Backend::recover(home, previous)?;
-        start(home, previous, reopen)?;
-        record?;
-    }
-    result
+        },
+        Err(error) => error,
+    };
+    let record = record_failure(home, gsp_core::VERSION, FAILED_START);
+    super::Backend::recover(home, previous)?;
+    start(home, previous, reopen)?;
+    record?;
+    Err(result)
 }

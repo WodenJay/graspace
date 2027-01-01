@@ -290,6 +290,41 @@ fn check_caption(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
     Ok(())
 }
 
+fn capture(value: &str, handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+    ensure!(
+        value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+        "bad image name"
+    );
+    let path = PathBuf::from(std::env::var_os("GSP_SMOKE").unwrap()).join(format!("{value}.png"));
+    let image = handle.update(cx, |_, w, cx| {
+        w.render_frame(cx);
+        w.render_to_image()
+    })??;
+    let tmp = path.with_extension("tmp.png");
+    image.save(&tmp)?;
+    std::fs::rename(tmp, path)?;
+    Ok(())
+}
+
+pub fn startup_error(
+    steps: Vec<String>,
+    handle: AnyWindowHandle,
+    message: &str,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    for step in steps {
+        if let Some(name) = step.strip_prefix("capture ") {
+            capture(name, handle, cx)?;
+        } else if let Some(text) = step.strip_prefix("error ") {
+            ensure!(message.contains(text), "expected {text} in {message}");
+        } else {
+            bail!("unexpected startup failure: {message}");
+        }
+    }
+    handle.update(cx, |_, window, _| window.remove_window())?;
+    Ok(())
+}
+
 pub async fn drive(
     steps: Vec<String>,
     handle: AnyWindowHandle,
@@ -676,21 +711,7 @@ pub async fn drive(
                         .await;
                 }
             }
-            "capture" => {
-                ensure!(
-                    value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
-                    "bad image name"
-                );
-                let path = PathBuf::from(std::env::var_os("GSP_SMOKE").unwrap())
-                    .join(format!("{value}.png"));
-                let image = handle.update(cx, |_, w, cx| {
-                    w.render_frame(cx);
-                    w.render_to_image()
-                })??;
-                let tmp = path.with_extension("tmp.png");
-                image.save(&tmp)?;
-                std::fs::rename(tmp, path)?;
-            }
+            "capture" => capture(value, handle, cx)?,
             _ => bail!("unknown command: {op}"),
         }
     }

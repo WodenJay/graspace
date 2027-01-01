@@ -1,4 +1,4 @@
-function Invoke-Window([string[]]$Steps, [string]$Size) {
+function Invoke-Window([string[]]$Steps, [string]$Size, [switch]$UpgradeReopen) {
     $start = [Diagnostics.ProcessStartInfo]::new("$fixture/gsp-gui.exe")
     $start.WorkingDirectory = "$fixture/Graspace"
     $start.CreateNoWindow = $true
@@ -17,6 +17,7 @@ function Invoke-Window([string[]]$Steps, [string]$Size) {
     $start.Environment['GSP_HERDR'] = "$fixture/herdr/herdr-core.exe"
     $start.Environment['GSP_SMOKE'] = $screenshots
     $start.Environment['GSP_SMOKE_SIZE'] = $Size
+    if ($UpgradeReopen) { $start.Environment['GSP_UPGRADE_REOPEN'] = '1' }
     $start.Environment['CLAUDE_CONFIG_DIR'] = "$fixture/claude"
     $start.Environment['CODEX_HOME'] = "$fixture/codex"
     $start.Environment['OPENCODE_DB'] = "$fixture/opencode.db"
@@ -32,6 +33,12 @@ function Invoke-Window([string[]]$Steps, [string]$Size) {
         foreach ($step in $Steps) { $process.StandardInput.WriteLine($step) }
         $process.StandardInput.Close()
         if (!$process.WaitForExit(60000)) { throw 'GUI timed out' }
+        if ($UpgradeReopen) {
+            if (!$process.ExitCode -or (Test-Path "$screenshots/rollback.png")) {
+                throw 'The installer must handle a failed reopen without an error window'
+            }
+            return
+        }
         if ($process.ExitCode) {
             $message = if (Test-Path "$fixture/Graspace/smoke-error") { [IO.File]::ReadAllText("$fixture/Graspace/smoke-error") } elseif ($stderr.Wait(1000)) { $stderr.Result } else { 'stderr unavailable' }
             [Console]::Error.WriteLine($message)

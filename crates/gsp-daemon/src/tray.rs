@@ -78,7 +78,13 @@ pub(super) fn run(home: &Path) -> io::Result<()> {
             let _ = tx.send(());
         });
         #[cfg(target_os = "macos")]
-        std::process::exit(i32::from(result.is_err()));
+        {
+            // Exiting the Cocoa event loop bypasses main's error reporting.
+            if let Err(error) = &result {
+                eprintln!("Error: {error}");
+            }
+            std::process::exit(i32::from(result.is_err()));
+        }
         #[cfg(not(target_os = "macos"))]
         result
     });

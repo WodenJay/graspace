@@ -1,17 +1,17 @@
 use super::Records;
+use crate::storage;
 use std::io;
 
-pub(crate) const CURRENT: &str = "GSP11";
+const CURRENT: &[u8] = b"GSP11";
 
 pub fn encode(records: &Records) -> io::Result<Vec<u8>> {
-    let bytes = postcard::to_stdvec(&(&records.rows, &records.organization));
-    Ok([CURRENT.as_bytes(), &bytes.map_err(io::Error::other)?].concat())
+    storage::encode(CURRENT, &(&records.rows, &records.organization))
 }
 
-pub fn decode(bytes: &[u8]) -> io::Result<Option<Records>> {
-    let Some(payload) = bytes.strip_prefix(CURRENT.as_bytes()) else {
-        return Ok(None);
-    };
-    let (rows, organization) = postcard::from_bytes(payload).map_err(io::Error::other)?;
-    Ok(Some(Records { rows, organization }))
+pub fn decode(bytes: &[u8]) -> io::Result<Records> {
+    let payload = bytes
+        .strip_prefix(CURRENT)
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let (rows, organization) = storage::decode(payload)?;
+    Ok(Records { rows, organization })
 }

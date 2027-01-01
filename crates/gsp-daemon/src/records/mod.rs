@@ -1,12 +1,11 @@
 //! What Graspace remembers about sessions between runs.
 mod format;
-pub(crate) use format::CURRENT;
 mod organization;
 pub(crate) use organization::directory_key;
 
 use gsp_core::{Agent, Label, Launch, Organize, Session, SessionRow, Sidebar};
 use organization::{Completion, Organization};
-use std::{fs, io, ops::Deref, path::Path, path::PathBuf};
+use std::{io, ops::Deref, path::Path, path::PathBuf};
 
 /// Request edits are transactional; observations cannot be replayed.
 pub struct Store {
@@ -25,17 +24,7 @@ impl Deref for Store {
 impl Store {
     pub fn load(home: &Path) -> io::Result<Self> {
         let path = home.join("sessions");
-        let records = match fs::read(&path) {
-            Ok(bytes) => match format::decode(&bytes)? {
-                Some(records) => records,
-                None => {
-                    fs::remove_file(&path)?;
-                    Records::default()
-                }
-            },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Records::default(),
-            Err(e) => return Err(e),
-        };
+        let records = crate::storage::load(&path, format::decode)?.unwrap_or_default();
         let mut store = Self {
             path,
             records,

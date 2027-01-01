@@ -173,11 +173,25 @@ pub fn rollback(fault: &str) -> io::Result<()> {
     client.organize(RenameWorkspace(session.workspace_id, "Work".into()))?;
     client.organize(Pin(session.id, true))?;
     let before = client.sidebar()?;
+    let output = home.join("output/GSP11-1.gz");
+    let earlier = output.with_extension("shells").join("0");
+    fs::create_dir_all(earlier.parent().unwrap())?;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut encoder, b"keep")?;
+    let bytes = encoder.finish()?;
+    fs::write(&output, &bytes)?;
+    fs::write(&earlier, &bytes)?;
+    fs::write(home.join("history-v6"), [0, 0])?;
     fs::write(home.join("old-core"), [])?;
     fs::write(home.join(fault), [])?;
     let status = super::upgrade_command(home, &stub)?.status()?;
     assert!(!status.success());
     assert!(old.0.try_wait()?.is_some_and(|s| s.success()));
+    assert_eq!(fs::read(&output)?, bytes);
+    assert_eq!(fs::read(&earlier)?, bytes);
+    assert!(!home.join("output/GSP11-2.gz").exists());
+    assert_eq!(fs::read(home.join("history-v6"))?, [0, 0]);
+    assert!(!home.join("history-v7").exists());
     let restored = connect(home)?;
     assert_eq!(restored.settings()?, settings);
     assert!(restored.updates()?.automatic);
@@ -297,6 +311,7 @@ pub fn run(installer: &Path) -> io::Result<()> {
     settings.notifications = false;
     settings.font_size = 18;
     client.set_settings(&settings)?;
+    let original_settings = fs::read(home.path().join("settings"))?;
     fs::write(home.path().join("pulse.ps1"), PULSE)?;
     let session = client.create(client.add_workspace(home.path())?.id)?;
     client.organize(Rename(session.id, "Build".into()))?;
@@ -395,7 +410,10 @@ pub fn run(installer: &Path) -> io::Result<()> {
     drop(system);
     let mut core = Connection::connect(&next.socket)?;
     if rollback {
-        assert!(home.path().join("adopted-core").exists());
+        // Manual: the replacement cannot read the previous settings. In-app:
+        // the new core has already taken over when startup fails.
+        assert_eq!(home.path().join("adopted-core").exists(), mode == "app");
+        assert_eq!(fs::read(home.path().join("settings"))?, original_settings);
         assert_eq!(core.identity()?.1, "0.1.22");
         let failure = gsp_daemon::upgrade::failure(home.path())?.unwrap();
         assert_eq!(failure.version, "0.0.0");
@@ -422,15 +440,10 @@ pub fn run(installer: &Path) -> io::Result<()> {
     assert_eq!(pulse(&next.socket, &session.terminal, "after:")?, id);
     assert_eq!(next.settings()?, settings);
     let after = next.sidebar()?;
-    if same_pin || rollback {
-        assert_eq!(next.sessions()?, [session]);
-        assert_eq!(after.workspaces, before.workspaces);
-        assert!(after.rows[0].live);
-        assert_eq!(after.rows[0].label, before.rows[0].label);
-    } else {
-        assert!(next.sessions()?.is_empty());
-        assert_eq!(after.workspaces.len(), 1);
-    }
+    assert_eq!(next.sessions()?, [session]);
+    assert_eq!(after.workspaces, before.workspaces);
+    assert!(after.rows[0].live);
+    assert_eq!(after.rows[0].label, before.rows[0].label);
     #[cfg(target_os = "macos")]
     if mode == "app" && same_pin {
         open_bundle(home.path())?;

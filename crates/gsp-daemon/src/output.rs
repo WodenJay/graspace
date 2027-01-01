@@ -1,20 +1,18 @@
 //! herdr-core owns terminal addresses; only a Session id survives a fresh core.
 use crate::backend::Live;
-use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use flate2::{Compression, GzBuilder, bufread::GzDecoder};
 use gsp_core::Session;
 use std::{
     collections::HashSet,
     fs,
-    io::{self, Read},
+    io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 fn path(home: &Path, id: u64) -> PathBuf {
-    // Incompatible stores restart id allocation. Keep their output separate,
-    // including during an upgrade that may still roll back.
-    home.join("output")
-        .join(format!("{}-{id}.gz", crate::records::CURRENT))
+    // Keep the v0.3.0 output namespace even when the sessions format changes.
+    home.join("output").join(format!("GSP11-{id}.gz"))
 }
 
 /// Read directly on the pane worker, outside the daemon's RPC and frame limits.
@@ -37,10 +35,105 @@ pub fn previous_shells(home: &Path, id: u64) -> impl Iterator<Item = io::Result<
         .map(decode)
 }
 
+const FORMAT: &[u8] = b"GSP-output-1";
+
 fn decode(file: PathBuf) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
-    GzDecoder::new(fs::File::open(file)?).read_to_end(&mut data)?;
+    unpack(&file, &mut data)?;
     Ok(data)
+}
+
+fn unpack(file: &Path, dest: &mut impl io::Write) -> io::Result<()> {
+    let mut decoder = GzDecoder::new(BufReader::new(fs::File::open(file)?));
+    // v0.3.0 wrote a single gzip member without a comment.
+    if decoder
+        .header()
+        .and_then(|h| h.comment())
+        .is_some_and(|tag| tag != FORMAT)
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    io::copy(&mut decoder, dest)?;
+    if !decoder.into_inner().fill_buf()?.is_empty() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+// An upgrade or window waits for progress, not for a fixed amount of
+// scrollback. Only advance the timestamp while actually decoding bytes.
+struct Progress<'a> {
+    lock: &'a fs::File,
+    next: Instant,
+}
+
+impl io::Write for Progress<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if Instant::now() >= self.next {
+            self.lock.set_modified(SystemTime::now())?;
+            self.next = Instant::now() + Duration::from_secs(1);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn validate(home: &Path, lock: &fs::File) -> io::Result<()> {
+    let dir = home.join("output");
+    if !dir
+        .try_exists()
+        .map_err(|e| crate::storage::unreadable(&dir, e))?
+    {
+        return Ok(());
+    }
+    validate_dir(
+        &dir,
+        false,
+        &mut Progress {
+            lock,
+            next: Instant::now(),
+        },
+    )
+}
+
+fn validate_dir(dir: &Path, shells: bool, progress: &mut Progress<'_>) -> io::Result<()> {
+    let error = |e| crate::storage::unreadable(dir, e);
+    let mut numbers = Vec::new();
+    for entry in fs::read_dir(dir).map_err(error)? {
+        let file = entry.map_err(error)?.path();
+        if shells {
+            let n = file
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or_else(|| {
+                    crate::storage::unreadable(&file, io::ErrorKind::InvalidData.into())
+                })?;
+            numbers.push(n);
+        } else {
+            // Earlier releases left unrelated, pre-v0.3.0 snapshots here.
+            if !file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.starts_with("GSP11-"))
+            {
+                continue;
+            }
+            if file.extension().is_some_and(|ext| ext == "shells") {
+                validate_dir(&file, true, progress)?;
+                continue;
+            }
+        }
+        unpack(&file, progress).map_err(|e| crate::storage::unreadable(&file, e))?;
+    }
+    numbers.sort_unstable();
+    if numbers.into_iter().enumerate().any(|(i, n)| i as u64 != n) {
+        return Err(error(io::ErrorKind::InvalidData.into()));
+    }
+    Ok(())
 }
 
 pub struct Output {
@@ -147,7 +240,9 @@ impl Output {
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         #[cfg(windows)]
         owner_only(temp.path())?;
-        let mut encoder = GzEncoder::new(&mut temp, Compression::fast());
+        let mut encoder = GzBuilder::new()
+            .comment(FORMAT)
+            .write(&mut temp, Compression::fast());
         io::copy(source, &mut encoder)?;
         encoder.finish()?.as_file().sync_all()?;
         temp.persist(dest)?;
