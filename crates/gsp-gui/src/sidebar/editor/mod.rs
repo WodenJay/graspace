@@ -286,6 +286,9 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         self.switch_mode(true, w, cx);
+        if self.hidden {
+            self.toggle(w, cx);
+        }
         let browser = &mut self.editor;
         if let Some(t) = &tree {
             browser.choices.insert(id, t.path.clone());

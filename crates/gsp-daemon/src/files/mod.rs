@@ -1,5 +1,6 @@
 //! Each window holds one connection. Closing it also releases all watches.
 mod save;
+mod search;
 mod text;
 use super::{Client, Stream, git::Git, receive, send};
 use gsp_core::{
@@ -20,7 +21,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod search;
 type Location = (u64, PathBuf);
 #[derive(Serialize, Deserialize)]
 enum Query {
