@@ -86,10 +86,11 @@ impl Desktop {
                         .child(self.toggle_button(colors, cx)),
                 )
             });
+        let file = self.editor.caption().filter(|_| !settings);
         let row = self
             .sidebar
             .current()
-            .filter(|_| self.sidebar.visible_page() == super::Page::Session);
+            .filter(|_| file.is_none() && self.sidebar.visible_page() == super::Page::Session);
         let caption = div()
             .id("caption")
             .test_support()
@@ -103,6 +104,9 @@ impl Desktop {
             .overflow_hidden()
             .when(settings, |header| {
                 header.child(div().font_weight(FontWeight::MEDIUM).child("Settings"))
+            })
+            .when_some(file, |header, file| {
+                header.child(div().truncate().text_color(rgb(colors.ink)).child(file))
             })
             .when_some(row, |header, row| {
                 let id = row.session.workspace_id;

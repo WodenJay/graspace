@@ -64,7 +64,36 @@ pub(super) struct Colors {
     pub(super) menu_highlight: u32,
 }
 
+pub(super) fn luminance(color: u32) -> f64 {
+    let channel = |shift: u32| {
+        let s = f64::from((color >> shift) & 255) / 255.;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
 impl Colors {
+    pub fn syntax(self) -> [u32; 6] {
+        use gpui_kit::rgb;
+        let bg = luminance(self.pane);
+        self.lanes.map(|accent| {
+            // Graph strokes need only 3:1. Keep the hue, but move text toward ink until AA.
+            for step in 0..10 {
+                let tint =
+                    u32::from(rgb(accent).blend(rgb(self.ink).opacity(step as f32 / 10.))) >> 8;
+                let fg = luminance(tint);
+                if (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05) >= 4.5 {
+                    return tint;
+                }
+            }
+            self.ink
+        })
+    }
+
     pub fn usage_scale(self) -> [u32; 5] {
         use gpui_kit::rgb;
         // Start above 3:1 against both the canvas and the empty cells.

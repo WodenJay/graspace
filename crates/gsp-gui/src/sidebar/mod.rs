@@ -3,6 +3,7 @@ mod chrome;
 mod commands;
 mod drag;
 mod dropdown;
+mod editor;
 mod first_open;
 mod graph;
 mod launch;
@@ -48,6 +49,7 @@ pub struct Desktop {
     first_open: Option<first_open::Picker>,
     past: Option<past::Past>,
     graphs: graph::Graphs,
+    editor: editor::Browser,
     settings: gsp_core::Settings,
     system_light: bool,
     theme_fade: Option<(u32, std::time::Instant)>,
@@ -156,6 +158,7 @@ impl Desktop {
             first_open: None,
             past: None,
             graphs: Default::default(),
+            editor: editor::Browser::new(cx),
             pane: None,
             focus: cx.focus_handle(),
             search_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -181,6 +184,7 @@ impl Desktop {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 base::apply_system_reduce_motion(cx);
+                this.refresh_files(window, cx);
             }
             this.update_viewing(window)
         })
@@ -255,12 +259,16 @@ impl Desktop {
             }
         }
         let Some(sidebar) = sidebar else { return };
+        if select.is_some() && self.editor.showing() {
+            self.switch_mode(false, window, cx);
+        }
         if workspace && select.is_none() {
             let change = self.sidebar.workspace_selected(sidebar);
             self.apply(change, window, cx);
         } else {
             self.refresh(sidebar, select, window, cx);
         }
+        self.sync_roots(window, cx);
         // Names what it asks about, so the list has to be there first.
         for action in confirm {
             self.confirm_action(action, window, cx);
@@ -348,6 +356,9 @@ impl Desktop {
     }
 
     fn open(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.showing() {
+            self.switch_mode(false, window, cx);
+        }
         if self.sidebar.open(id) {
             self.show(window, cx);
         } else {
@@ -410,9 +421,10 @@ impl Desktop {
     }
 
     fn update_viewing(&mut self, window: &Window) {
-        self.sidebar.sync_viewing(window.is_window_active(), |id| {
-            self.commands.send(Command::Viewing(id));
-        });
+        self.sidebar
+            .sync_viewing(window.is_window_active() && !self.editor.showing(), |id| {
+                self.commands.send(Command::Viewing(id));
+            });
     }
 
     fn width(&self, window: &Window) -> f32 {
@@ -477,6 +489,7 @@ impl Desktop {
         let mods = key.modifiers;
         if key.key == "escape"
             && mods == Modifiers::default()
+            && !self.editor.showing()
             && let Page::Overview(id) = self.sidebar.visible_page()
             && self.overview_back(id, window, cx)
         {
@@ -492,19 +505,27 @@ impl Desktop {
                     }
                     self.search_focus.focus(window, cx);
                 }
+                "e" if mods.shift => self.switch_mode(!self.editor.active, window, cx),
                 "p" if mods.shift => self.open_quick(window, cx),
                 "n" if mods.shift => self.new_session(cx),
                 "b" if mods.shift => self.toggle(window, cx),
                 "tab" => {
                     if self.sidebar.step(mods.shift) {
+                        if self.editor.showing() {
+                            self.switch_mode(false, window, cx);
+                        }
                         self.show(window, cx);
                     }
                 }
                 _ => return,
             }
-        } else if mods == Modifiers::default() && self.picker_key(&key.key, window, cx) {
+        } else if !self.editor.showing()
+            && mods == Modifiers::default()
+            && self.picker_key(&key.key, window, cx)
+        {
             cx.notify();
-        } else if key.key == "enter"
+        } else if !self.editor.showing()
+            && key.key == "enter"
             && mods == Modifiers::default()
             && self.pane_focus(cx).is_focused(window)
             && self.sidebar.visible_page() == Page::Session

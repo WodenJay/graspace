@@ -210,6 +210,7 @@ pub enum Request {
     Graph(u64, usize),
     Details(u64, Selection),
     Diff(u64, Selection, String, String),
+    Files,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,6 +314,22 @@ pub enum Reply {
     Graph(Option<Graph>),
     Details(Option<Details>),
     Diff(Option<Diff>),
+    Files,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub folder: bool,
+    pub ignored: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileContent {
+    Text(String),
+    Image(Vec<u8>),
+    Binary,
+    TooLarge,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

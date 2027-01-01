@@ -7,8 +7,10 @@ mod output;
 pub use output::{previous_shells, saved_output};
 mod cleanup;
 mod conversations;
+mod files;
 mod foreground;
 mod git;
+pub use files::Files;
 mod history;
 mod records;
 mod sessions;
@@ -414,6 +416,13 @@ pub fn serve(
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
+        if matches!(request, Request::Files) {
+            let roots = sessions.workspaces();
+            thread::spawn(move || {
+                let _ = files::serve(stream, roots);
+            });
+            continue;
+        }
         let mut viewing = None;
         let result: io::Result<Reply> = (|| match request {
             #[cfg(all(debug_assertions, feature = "ui-smoke"))]
@@ -520,6 +529,7 @@ pub fn serve(
                 let session = sessions.create(workspace, Some(kind), settings.shell.as_deref())?;
                 Ok(Reply::Created(session))
             }
+            Request::Files => unreachable!(),
             // Unlike Quit All, release only the daemon and its observers.
             Request::PrepareUpgrade => Ok(Reply::Stopped),
             Request::RequestQuit => {

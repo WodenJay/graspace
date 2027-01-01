@@ -73,23 +73,24 @@ fn glide() -> base::Transition {
 
 #[::core::prelude::v1::test]
 fn chrome_text_meets_wcag_aa_even_on_selection() {
-    fn luminance(color: u32) -> f64 {
-        let channel = |shift: u32| {
-            let s = f64::from((color >> shift) & 255) / 255.;
-            if s <= 0.04045 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
-    }
+    use crate::tokens::luminance;
     for theme in gsp_core::Theme::ALL {
         let colors = Colors::for_theme(theme);
         assert_ne!(colors.surface, colors.menu_highlight, "{theme:?}");
         for bg in [colors.side, colors.pane] {
             let (a, b) = (luminance(colors.ended), luminance(bg));
             assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5, "{theme:?}");
+        }
+        for fg in colors
+            .syntax()
+            .into_iter()
+            .chain([colors.muted, colors.ink])
+        {
+            let (a, b) = (luminance(fg), luminance(colors.pane));
+            assert!(
+                (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                "syntax {theme:?} {fg:x}"
+            );
         }
         for fg in colors.lanes {
             let (a, b) = (luminance(fg), luminance(colors.pane));
@@ -397,31 +398,35 @@ impl Desktop {
             .border_r_1()
             .border_color(rgb(colors.edge))
             .px(px(space::SM))
-            .child(
-                line("layout-list", "Sessions", colors.secondary)
-                    .mt(px(space::TIGHT))
-                    .id("browse")
-                    .keyboard(colors)
-                    .test_support()
-                    .track_focus(&self.browse_focus)
-                    .when(self.sidebar.browser().is_some(), |el| {
-                        el.bg(rgb(colors.selected))
-                    })
-                    .hover(move |el| el.bg(rgba(colors.hover)))
-                    .on_click(cx.listener(|this, _, w, cx| this.open_page(w, cx))),
-            )
-            .child(focus_scroll(
-                "sidebar-scroll",
-                &self.scroll,
-                // Leave the outer four pixels to the resize handle.
-                rows.mt(px(space::ICON_GAP)).mr(px(-4.)),
-            ))
-            .child(crate::scrollbar::bar(
-                "sidebar-scrollbar",
-                &self.scroll,
-                crate::scrollbar::Style::Compact,
-                cx,
-            ))
+            .child(self.mode_switch(cx))
+            .when(self.editor.active, |side| self.file_tree(side, cx))
+            .when(!self.editor.active, |side| {
+                side.child(
+                    line("layout-list", "Sessions", colors.secondary)
+                        .mt(px(space::TIGHT))
+                        .id("browse")
+                        .keyboard(colors)
+                        .test_support()
+                        .track_focus(&self.browse_focus)
+                        .when(self.sidebar.browser().is_some(), |el| {
+                            el.bg(rgb(colors.selected))
+                        })
+                        .hover(move |el| el.bg(rgba(colors.hover)))
+                        .on_click(cx.listener(|this, _, w, cx| this.open_page(w, cx))),
+                )
+                .child(focus_scroll(
+                    "sidebar-scroll",
+                    &self.scroll,
+                    // Leave the outer four pixels to the resize handle.
+                    rows.mt(px(space::ICON_GAP)).mr(px(-4.)),
+                ))
+                .child(crate::scrollbar::bar(
+                    "sidebar-scrollbar",
+                    &self.scroll,
+                    crate::scrollbar::Style::Compact,
+                    cx,
+                ))
+            })
             .child(
                 line("settings", "Settings", colors.muted)
                     .id("settings")
@@ -444,6 +449,9 @@ impl Desktop {
 
     /// The page beside a sidebar of this width.
     fn page(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.editor.showing() {
+            return Some(self.file_page().into_any_element());
+        }
         let column = match self.sidebar.content() {
             Page::Browse => {
                 return self
@@ -586,6 +594,20 @@ impl Render for Desktop {
         self.update_viewing(window);
         self.scroll_drag(window, cx);
         let mut layer = div().size_full().flex().flex_col().track_focus(&self.focus);
+        #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+        if let Some(state) = cx
+            .try_global::<crate::smoke::Trial>()
+            .map(|trial| trial.0.clone())
+        {
+            if !state.focus_handle(cx).is_focused(window) {
+                state.update(cx, |state, cx| {
+                    if state.marked_text_range(window, cx).is_some() {
+                        state.unmark_text(window, cx);
+                    }
+                });
+            }
+            return layer.child(gpui_kit::component::input::Editor::new(&state).h(relative(1.)));
+        }
         let mut opacity = 1.;
         if let Some((old, started)) = self.theme_fade {
             let t = started.elapsed().as_secs_f32() / crate::tokens::FADE.as_secs_f32();

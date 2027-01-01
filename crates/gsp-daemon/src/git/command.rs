@@ -16,6 +16,15 @@ impl Git {
     }
 
     pub fn output(&self, directory: &Path, args: &[&str]) -> io::Result<std::fs::File> {
+        self.with_input(directory, args, Stdio::null())
+    }
+
+    pub fn with_input(
+        &self,
+        directory: &Path,
+        args: &[&str],
+        input: Stdio,
+    ) -> io::Result<std::fs::File> {
         let mut command = Command::new("git");
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
@@ -38,7 +47,7 @@ impl Git {
                 "log.showSignature=false",
             ])
             .args(args)
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(out.try_clone()?)
             .stderr(err.try_clone()?)
             .spawn()?;

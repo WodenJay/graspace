@@ -1,5 +1,6 @@
 mod changes;
 mod command;
+pub(crate) use command::Git;
 mod details;
 mod history;
 mod patch;

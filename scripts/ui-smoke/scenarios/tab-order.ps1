@@ -11,6 +11,8 @@ Invoke-Window @(
     Tab @(
         'toggle-sidebar'
         'title-workspace'
+        'mode-agent'
+        'mode-editor'
         'browse'
         'add-workspace'
         'workspace-arrow-0'

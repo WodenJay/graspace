@@ -28,4 +28,6 @@ windows-sys = { version = "0.61", features = ["Win32_UI_Input_Ime", "Win32_UI_In
 embed-resource = "3"
 
 [features]
+default = ["syntax"]
+syntax = ["gpui-kit/syntect"]
 ui-smoke = ["dep:serde_json", "gpui-kit/test-support", "windows-sys/Win32_UI_WindowsAndMessaging", "windows-sys/Win32_Graphics_Gdi"]

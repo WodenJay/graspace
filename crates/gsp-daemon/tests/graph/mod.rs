@@ -29,7 +29,7 @@ fn read(client: &Client, id: u64, limit: usize) -> io::Result<Graph> {
     wait(|| client.graph(id, limit))
 }
 
-fn git(path: &Path, args: &[&str]) -> String {
+pub(super) fn git(path: &Path, args: &[&str]) -> String {
     let mut command = Command::new("git");
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);

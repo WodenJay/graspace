@@ -32,6 +32,8 @@ sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 
 rodio = { version = "0.21", default-features = false, features = ["playback", "mp3"] }
 notify-rust = "4.19"
+notify = "9"
+image = { version = "0.25", default-features = false }
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 
 [target.'cfg(windows)'.dependencies]

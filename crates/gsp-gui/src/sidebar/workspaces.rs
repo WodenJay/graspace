@@ -155,9 +155,16 @@ impl Desktop {
                 .justify_between()
                 .pr(px(space::CONTROL_Y))
                 .child(
-                    button("add-workspace".into(), "folder-plus")
-                        .tooltip("Add workspace")
-                        .on_click(cx.listener(|this, _, _, cx| this.add_workspace(cx))),
+                    button(
+                        "add-workspace".into(),
+                        if self.editor.active {
+                            "plus"
+                        } else {
+                            "folder-plus"
+                        },
+                    )
+                    .tooltip("Add workspace")
+                    .on_click(cx.listener(|this, _, _, cx| this.add_workspace(cx))),
                 )
                 .into_any_element(),
             Item::Heading(id) => self.heading(*id, focus, window, cx).into_any_element(),

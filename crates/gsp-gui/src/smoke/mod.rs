@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod editor;
+pub(crate) use editor::Trial;
 pub struct Clipboard(pub ClipboardItem);
 impl Global for Clipboard {}
 
@@ -382,6 +384,7 @@ pub async fn drive(
     for step in steps {
         let (op, value) = step.split_once(' ').unwrap_or((&step, ""));
         match op {
+            "editor-risk" => handle.update(cx, |_, w, cx| editor::exercise(value, w, cx))??,
             "click" | "hover" | "right-click" | "hold" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 let id = SharedString::from(value.to_owned());
@@ -626,6 +629,13 @@ pub async fn drive(
                     w.find(SharedString::from(value.to_owned())).disabled() == Some(true),
                     "expected disabled control: {value}"
                 );
+                Ok(())
+            })??,
+            "editor-scrolled" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                let (text, y) = desktop.read(cx).editor_position(cx).context("no editor")?;
+                ensure!(text.contains(value), "missing editor text: {value}");
+                ensure!(y < px(-50.), "expected scrolled editor, got {y:?}");
                 Ok(())
             })??,
             "pane-focused" => handle.update(cx, |_, w, cx| {

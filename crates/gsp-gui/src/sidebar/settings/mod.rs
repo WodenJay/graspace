@@ -36,6 +36,7 @@ pub(super) fn set_theme(theme: Theme, cx: &mut App) {
     let colors = Colors::for_theme(theme);
     component::Theme::update(cx, |ui| {
         ui.font_family = crate::tokens::FONT.into();
+        super::editor::syntax(ui, colors);
         ui.foreground = rgb(colors.ink).into();
         ui.muted_foreground = rgb(colors.muted).into();
         ui.background = rgb(colors.pane).into();
