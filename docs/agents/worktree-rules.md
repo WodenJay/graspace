@@ -20,7 +20,7 @@ If sccache reports `os error 206`, check `sccache --version`. Version 0.23.0 use
 
 ## Linux and macOS checks
 
-Push a worktree's branch only when its work is finished and passes locally, not partway through. CI then runs the full suite from a clean checkout on Windows, Linux and macOS. Fix all failures together before pushing again, and merge once CI passes.
+Push only finished, locally checked work. Verify branch CI for the task SHA before syncing local main. Fix all failures together before pushing again. Skip push and CI if the entire task diff (`git diff --no-renames --name-only main...HEAD`) matches `on.push.paths-ignore` in `.github/workflows/ci.yml` (root `*.md` and `docs/**`).
 
 For pre-merge installation or upgrade checks, run `gh workflow run ci.yml --ref <branch>` and verify the run for the pushed SHA.
 
