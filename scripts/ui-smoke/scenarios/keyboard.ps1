@@ -5,9 +5,10 @@ Invoke-Window -Size small -Steps @(
     'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'settle', 'capture narrow-focus', 'focused quit-all'
 )
 Invoke-Window @(
-    'wait PS >', 'key ctrl-shift-f6', 'key tab', 'key tab', 'key tab', 'focused add-workspace',
-    'key tab', 'key tab', 'settle', 'focused kinds-0', 'key tab', 'focused second-0', 'key tab', 'focused start-0',
-    'key tab', 'key tab', 'settle', 'focused kinds-1', 'key enter', 'settle', 'key down', 'capture workspaces',
+    'wait PS >', 'key ctrl-shift-f6', 'key tab', 'key tab', 'key tab', 'key tab', 'focused add-workspace',
+    'key tab', 'focused workspace-arrow-0', 'key space', 'settle', 'capture keyboardFolded',
+    'key enter', 'settle', 'key tab', 'focused workspace-0', 'capture keyboardOverview', 'key tab', 'settle', 'focused kinds-0', 'key tab', 'focused second-0', 'key tab', 'focused start-0',
+    'key tab', 'key tab', 'key tab', 'settle', 'focused kinds-1', 'key enter', 'settle', 'key down', 'capture workspaces',
     'key escape', 'settle', 'capture dismissed', 'focused kinds-1',
     'key tab', 'focused second-1', 'key tab', 'focused start-1', 'key tab', 'key tab', 'capture pin', 'focused pin-1',
     'key enter', 'settle', 'capture pinnedFocus', 'focused pin-1',
@@ -32,7 +33,7 @@ Invoke-Window @(
     'key escape', 'settle', 'capture settingsReturn', 'key shift-tab', 'focused more-1',
     'key ctrl-shift-f6', 'key enter', 'settle', 'key tab', 'type xyz', 'capture noHits', 'key enter', 'settle',
     'key escape', 'settle', 'capture searchReturn',
-    'key tab', 'key tab', 'key enter', 'settle', 'key tab', 'focused sort',
+    'key tab', 'key tab', 'key tab', 'key enter', 'settle', 'key tab', 'focused sort',
     'key enter', 'settle', 'key end', 'key enter', 'settle', 'capture sort', 'focused sort',
     'key tab', 'focused filter', 'key enter', 'settle', 'key end', 'key enter', 'settle', 'capture filter', 'focused filter',
     'key tab', 'capture result', 'key tab', 'focused archive-1', 'capture archiveFocus',

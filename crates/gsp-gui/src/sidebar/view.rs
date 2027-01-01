@@ -1,4 +1,4 @@
-use super::{Action, Command, Desktop, Page};
+use super::{Action, Command, Desktop, Page, drag::ROW};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
@@ -150,6 +150,14 @@ fn session_color(row: &SessionRow, colors: Colors) -> u32 {
     }
 }
 
+pub(super) fn workspace_icon(id: u64) -> &'static str {
+    if id == gsp_core::PLAYGROUND {
+        "flask-conical"
+    } else {
+        "folder"
+    }
+}
+
 pub(super) fn session_icon(row: &SessionRow, colors: Colors) -> impl IntoElement {
     icon(symbol(row), session_color(row, colors))
 }
@@ -165,12 +173,13 @@ pub(super) fn session_name(row: &SessionRow, colors: Colors) -> Div {
 }
 
 pub(super) fn marker(state: SessionState, colors: Colors) -> Option<AnyElement> {
-    use component::{Icon, IconName, Sizable};
+    use component::{Icon, Sizable};
     let (label, mark) = match state {
         SessionState::Idle | SessionState::Ended => return None,
         SessionState::Working => (
             "Working",
-            Icon::new(IconName::Loader)
+            Icon::default()
+                .path("icons/loader-circle.svg")
                 .with_size(px(13.))
                 .text_color(rgb(colors.secondary))
                 .with_animation(
@@ -297,6 +306,12 @@ impl Desktop {
             .current_item()
             .filter(|_| self.sidebar.browser().is_none())
             .map(|i| base::transition("selection", i as f32, glide(), window, cx));
+        let dragged = self.dragged_group();
+        let insertion = self
+            .dragging()
+            .then(|| self.insertion(window.mouse_position()))
+            .flatten();
+        let end = self.sidebar.items().len();
         let rows = uniform_list(
             "sessions",
             self.sidebar.items().len(),
@@ -317,7 +332,8 @@ impl Desktop {
                         // Clip the shared highlight into each slot so it always paints behind text.
                         div()
                             .relative()
-                            .h(px(34.))
+                            .when(dragged.contains(&i), |el| el.opacity(0.45))
+                            .h(px(ROW))
                             .w_full()
                             .pr(px(space::ICON_GAP))
                             .when_some(selected.filter(|s| (s - index).abs() < 1.), |el, s| {
@@ -325,8 +341,8 @@ impl Desktop {
                                     div().absolute().inset_0().overflow_hidden().child(
                                         div()
                                             .absolute()
-                                            .top(px((s - index) * 34.))
-                                            .h(px(34.))
+                                            .top(px((s - index) * ROW))
+                                            .h(px(ROW))
                                             .w_full()
                                             .rounded(px(radius::ROW))
                                             .bg(rgb(colors.selected)),
@@ -336,11 +352,26 @@ impl Desktop {
                             .child(
                                 div()
                                     .relative()
-                                    .top(px((y - index) * 34.))
+                                    .top(px((y - index) * ROW))
                                     .on_key_down(cx.listener(move |this, event, w, cx| {
                                         this.row_key(i, event, w, cx)
                                     }))
                                     .child(this.item(i, window, cx)),
+                            )
+                            .when(
+                                insertion == Some(i) || (insertion == Some(end) && i + 1 == end),
+                                |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .right_0()
+                                            .h(px(2.))
+                                            .when(insertion == Some(i), |line| line.top_0())
+                                            .when(insertion == Some(end), |line| line.bottom_0())
+                                            .bg(rgb(colors.chart)),
+                                    )
+                                },
                             )
                     })
                     .collect()
@@ -545,6 +576,7 @@ impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.colors();
         self.update_viewing(window);
+        self.scroll_drag(window, cx);
         let mut layer = div().size_full().flex().flex_col().track_focus(&self.focus);
         let mut opacity = 1.;
         if let Some((old, started)) = self.theme_fade {
@@ -595,7 +627,8 @@ impl Render for Desktop {
             self.leaving_quick = None;
         }
         let page = self.page(width, window, cx);
-        let layer = layer
+        let layer = self
+            .track_drag(layer, cx)
             .capture_key_down(cx.listener(Self::key))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 if event.keystroke.key == "escape"

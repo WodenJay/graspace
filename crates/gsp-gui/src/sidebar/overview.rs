@@ -14,7 +14,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use gsp_core::{PLAYGROUND, SessionRow, SessionState, Status};
+use gsp_core::{SessionRow, SessionState, Status};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn age(row: &SessionRow, now: u64) -> String {
@@ -41,52 +41,48 @@ impl Desktop {
         let path = workspace_label(&workspace.directory);
         let groups = self.sidebar.overview(id);
         let history = self.past.as_ref().filter(|past| !past.rows.is_empty());
-        let empty = (groups.is_empty() && history.is_none()) || id == PLAYGROUND;
-        let mut content = div().w_full().max_w(px(780.)).flex_none();
-        if id != PLAYGROUND {
-            let header = div()
-                .flex()
-                .flex_wrap()
-                .items_start()
-                .gap(px(space::SM))
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .when(compact && !empty, |el| el.flex_none().w_full())
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(type_size::TITLE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(workspace.name.clone()),
+        let empty = groups.is_empty() && history.is_none();
+        let header = div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap(px(space::SM))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .when(compact && !empty, |el| el.flex_none().w_full())
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(type_size::TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(workspace.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(rgb(colors.secondary))
+                            .child(path.clone()),
+                    ),
+            )
+            .when(!empty, |el| el.child(self.start_button(id, compact, cx)))
+            .child(
+                Button::new("overview-more")
+                    .ghost()
+                    .icon(component::Icon::default().path("icons/ellipsis.svg"))
+                    .tooltip("Workspace options")
+                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                        this.open_menu(
+                            Target::Overview(id),
+                            e.position() + point(px(0.), px(18.)),
+                            w,
+                            cx,
                         )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_color(rgb(colors.secondary))
-                                .child(path.clone()),
-                        ),
-                )
-                .when(!empty, |el| el.child(self.start_button(id, compact, cx)))
-                .child(
-                    Button::new("overview-more")
-                        .ghost()
-                        .icon(component::Icon::default().path("icons/ellipsis.svg"))
-                        .tooltip("Workspace options")
-                        .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                            this.open_menu(
-                                Target::Workspace(id),
-                                e.position() + point(px(0.), px(18.)),
-                                w,
-                                cx,
-                            )
-                        })),
-                );
-            content = content.child(header);
-        }
+                    })),
+            );
+        let mut content = div().w_full().max_w(px(780.)).flex_none().child(header);
         if empty {
-            let playground = id == PLAYGROUND;
             content = content.child(
                 div()
                     .mt(px(if compact {
@@ -98,33 +94,20 @@ impl Desktop {
                     .flex_col()
                     .items_center()
                     .gap(px(space::SM))
-                    .child(icon(
-                        if playground {
-                            "flask-conical"
-                        } else {
-                            "folder"
-                        },
-                        colors.muted,
-                    ))
+                    .child(icon(super::view::workspace_icon(id), colors.muted))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(if playground {
-                                "Playground"
-                            } else {
-                                "No sessions yet"
-                            }),
+                            .child("No sessions yet"),
                     )
-                    .when(!playground, |el| {
-                        el.child(
-                            div()
-                                .w_full()
-                                .text_center()
-                                .truncate()
-                                .text_color(rgb(colors.secondary))
-                                .child(format!("Sessions you start here work in {path}")),
-                        )
-                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .text_center()
+                            .truncate()
+                            .text_color(rgb(colors.secondary))
+                            .child(format!("Sessions you start here work in {path}")),
+                    )
                     .child(
                         div()
                             .mt(px(space::LG))

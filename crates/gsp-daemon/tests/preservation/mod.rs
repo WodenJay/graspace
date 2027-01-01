@@ -5,19 +5,29 @@ use gsp_core::{ColorMode, NewButton, Settings, Status, Theme};
 use gsp_daemon::{Client, previous_shells, saved_output};
 use std::{env, fs, io, path::Path};
 
-// GSP11 is still current; the test below covers it with the released sample.
 // These are the formats written since then, including usage after conversion.
 pub(super) fn current() -> io::Result<()> {
     let home = Home::new()?;
     let root = home.path();
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/preservation/current");
-    for name in ["settings", "automatic-updates", "history-v7"] {
+    for name in ["sessions", "settings", "automatic-updates", "history-v7"] {
         fs::copy(samples.join(name), root.join(name))?;
     }
     fs::create_dir(root.join("output"))?;
     fs::copy(samples.join("output.gz"), root.join("output/GSP11-3.gz"))?;
     let _daemon = start(root, &env::current_exe()?)?;
     let client = connect(root)?;
+    // Same synthetic records as v0.3.0, with Orchard folded and Playground moved last.
+    let list = client.sidebar()?;
+    assert_eq!(
+        list.workspaces.iter().map(|w| w.id).collect::<Vec<_>>(),
+        [1, 2, 0]
+    );
+    assert!(list.workspace(1).folded);
+    assert!(list.workspace(2).archived);
+    assert!(!list.workspace(0).folded);
+    assert_eq!(list.selected, Some(1));
+    assert!(list.rows[0].label.pinned);
     assert_eq!(
         client.settings()?,
         synthetic_settings([
@@ -137,16 +147,16 @@ fn sidebar(client: &Client) -> io::Result<()> {
     wait_for(client, |rows| rows.iter().any(|r| r.status == Status::Done))?;
     let list = client.sidebar()?;
     assert_eq!(list.selected, Some(1));
-    assert!(!list.playground_folded);
+    assert!(list.workspaces.iter().all(|w| !w.folded));
     assert!(!list.temporary_playground);
-    assert_eq!(list.workspaces.len(), 2);
+    assert_eq!(list.workspaces.len(), 3);
     assert_eq!(list.workspaces[0].directory, Path::new("C:/sample/sandbox"));
     let project = &list.workspaces[1];
     assert_eq!(project.id, 1);
     assert_eq!(project.name, "Orchard");
     assert_eq!(project.directory, Path::new("C:/sample/project"));
-    assert_eq!(list.archived_workspaces.len(), 1);
-    let archive = &list.archived_workspaces[0];
+    let archive = &list.workspaces[2];
+    assert!(archive.archived);
     assert_eq!(archive.id, 2);
     assert_eq!(archive.name, "Retired");
     assert_eq!(archive.directory, Path::new("C:/sample/archive"));

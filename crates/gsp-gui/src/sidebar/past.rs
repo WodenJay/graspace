@@ -6,7 +6,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use gsp_core::{PLAYGROUND, PastConversation};
+use gsp_core::PastConversation;
 use jiff::{Timestamp, Zoned};
 
 const ROW_HEIGHT: f32 = space::SECTION + space::XS;
@@ -18,7 +18,7 @@ pub(super) struct Past {
     hits: Vec<usize>,
     list: ListState,
     focused: Option<((gsp_core::AgentKind, String), FocusHandle)>,
-    _poll: Option<Task<()>>,
+    _poll: Task<()>,
 }
 
 impl Past {
@@ -59,28 +59,26 @@ impl Desktop {
             }
         })
         .detach();
-        let poll = (workspace != PLAYGROUND).then(|| {
-            self.poll_history(
-                w,
-                cx,
-                move |reader| reader.conversations(workspace),
-                move |this, rows, _, cx| {
-                    let Some(past) = &mut this.past else {
-                        return true;
-                    };
-                    // The first layout forgets the row height that `filter` sets.
-                    if past.list.viewport_bounds().size.width == px(0.) {
-                        return false;
-                    }
-                    if past.workspace == workspace && past.rows != *rows {
-                        past.rows = std::mem::take(rows);
-                        past.filter(cx, false);
-                        cx.notify();
-                    }
-                    true
-                },
-            )
-        });
+        let poll = self.poll_history(
+            w,
+            cx,
+            move |reader| reader.conversations(workspace),
+            move |this, rows, _, cx| {
+                let Some(past) = &mut this.past else {
+                    return true;
+                };
+                // The first layout forgets the row height that `filter` sets.
+                if past.list.viewport_bounds().size.width == px(0.) {
+                    return false;
+                }
+                if past.workspace == workspace && past.rows != *rows {
+                    past.rows = std::mem::take(rows);
+                    past.filter(cx, false);
+                    cx.notify();
+                }
+                true
+            },
+        );
         Past {
             workspace,
             input,

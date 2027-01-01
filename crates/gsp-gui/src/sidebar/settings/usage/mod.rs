@@ -111,7 +111,6 @@ impl Dashboard {
                 .sidebar
                 .workspaces
                 .iter()
-                .chain(&desktop.sidebar.archived_workspaces)
                 .find(|w| Some(w.id) == id)
                 .map_or_else(|| "Other folders".to_string(), |w| w.name.clone())
         };

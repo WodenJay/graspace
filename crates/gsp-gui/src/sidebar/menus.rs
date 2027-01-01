@@ -12,7 +12,7 @@ use gpui_kit::{
     },
     *,
 };
-use gsp_core::Organize;
+use gsp_core::{Organize, PLAYGROUND};
 use std::cell::Cell;
 
 actions!(sidebar, [RemoveItem]);
@@ -25,6 +25,7 @@ pub(crate) fn init(cx: &mut App) {
 pub(super) enum Target {
     Session(u64),
     Workspace(u64),
+    Overview(u64),
     Kinds(Site),
 }
 
@@ -32,7 +33,8 @@ impl Target {
     fn list_target(self) -> Option<ListTarget> {
         match self {
             Self::Session(id) => Some(ListTarget::Session(id)),
-            Self::Workspace(id) => Some(ListTarget::Workspace(id)),
+            Self::Workspace(PLAYGROUND) | Self::Overview(PLAYGROUND) => None,
+            Self::Workspace(id) | Self::Overview(id) => Some(ListTarget::Workspace(id)),
             Self::Kinds(_) => None,
         }
     }
@@ -264,12 +266,25 @@ impl Desktop {
                         .on_click(cx.listener(move |this, _, w, cx| this.rename(id, w, cx))),
                 );
             }
-            Target::Workspace(id) => {
-                entries.push(
-                    command("Rename", "pencil", "R").on_click(
+            Target::Workspace(id) | Target::Overview(id) => {
+                if matches!(target, Target::Workspace(_)) {
+                    entries.push(
+                        item("Open Overview", "layout-dashboard").on_click(cx.listener(
+                            move |this, _, _, cx| this.organize(Organize::SelectWorkspace(id), cx),
+                        )),
+                    );
+                }
+                if id == PLAYGROUND {
+                    entries.push(
+                        item("Change folder…", "folder").on_click(
+                            cx.listener(|this, _, _, cx| this.change_playground_folder(cx)),
+                        ),
+                    );
+                } else {
+                    entries.push(command("Rename", "pencil", "R").on_click(
                         cx.listener(move |this, _, w, cx| this.rename_workspace(id, w, cx)),
-                    ),
-                );
+                    ));
+                }
             }
             Target::Kinds(site) => {
                 self.installed = Self::installed_agents();
@@ -351,35 +366,31 @@ impl Desktop {
             return;
         }
         if let Some(menu) = self.sidebar.menu() {
-            let target = menu.target;
-            if matches!(target, Target::Kinds(_)) && key.key == "escape" {
+            if menu.launch_site().is_some() && key.key == "escape" {
                 self.dismiss_kinds(w, cx);
                 cx.stop_propagation();
                 w.prevent_default();
                 return;
             }
+            let Some(target) = menu.target.list_target() else {
+                return;
+            };
             match (&target, key.key.as_str()) {
-                (Target::Session(_), "p")
-                | (Target::Session(_) | Target::Workspace(_), "r" | "a" | "d") => (),
+                (ListTarget::Session(_), "p") | (_, "r" | "a" | "d") => (),
                 _ => return,
             }
             self.restore_focus(&menu.restore, w, cx);
             self.leaving_menu = self.sidebar.close_menu();
             match target {
-                Target::Session(id) if key.key == "p" => {
+                ListTarget::Session(id) if key.key == "p" => {
                     if let Some(r) = self.sidebar.rows.iter().find(|r| r.session.id == id) {
                         self.organize(Organize::Pin(id, !r.label.pinned), cx);
                     }
                 }
-                target if key.key == "a" => {
-                    self.manage(Action::Archive(target.list_target().unwrap()), cx)
-                }
-                target if key.key == "d" => {
-                    self.manage(Action::Remove(target.list_target().unwrap()), cx)
-                }
-                Target::Session(id) => self.rename(id, w, cx),
-                Target::Workspace(id) => self.rename_workspace(id, w, cx),
-                Target::Kinds(_) => return,
+                target if key.key == "a" => self.manage(Action::Archive(target), cx),
+                target if key.key == "d" => self.manage(Action::Remove(target), cx),
+                ListTarget::Session(id) => self.rename(id, w, cx),
+                ListTarget::Workspace(id) => self.rename_workspace(id, w, cx),
             }
         } else if key.key == "escape"
             && let Some(id) = self.sidebar.close_rename()
