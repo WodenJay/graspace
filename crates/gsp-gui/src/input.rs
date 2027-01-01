@@ -4,7 +4,17 @@ use gsp_terminal::KeyPress;
 use std::ops::Range;
 
 pub(crate) fn command(mods: Modifiers) -> bool {
-    if cfg!(target_os = "macos") {
+    command_for(mods, cfg!(target_os = "macos"))
+}
+
+pub(crate) fn shortcut_modifiers(key: &Keystroke, macos: bool) -> bool {
+    // macOS reserves Command+Tab for switching apps.
+    let use_command = macos && !key.key.eq_ignore_ascii_case("tab");
+    command_for(key.modifiers, use_command) && !key.modifiers.alt
+}
+
+fn command_for(mods: Modifiers, use_command: bool) -> bool {
+    if use_command {
         mods.platform && !mods.control
     } else {
         mods.control && !mods.platform
@@ -97,7 +107,7 @@ impl Pane {
         let key = &event.keystroke;
         let name = key.key.as_str();
         let mods = key.modifiers;
-        if command(mods) && !mods.alt {
+        if shortcut_modifiers(key, cfg!(target_os = "macos")) {
             match name {
                 "v" if !mods.shift => {
                     if let Some(item) = clipboard(cx) {
@@ -302,7 +312,28 @@ impl EntityInputHandler for Pane {
 
 #[cfg(test)]
 mod tests {
-    use super::{Keystroke, Modifiers, native_text};
+    use super::{Keystroke, Modifiers, native_text, shortcut_modifiers};
+
+    #[test]
+    fn session_switching_uses_control_even_on_macos() {
+        let shortcut = |keys, macos| shortcut_modifiers(&Keystroke::parse(keys).unwrap(), macos);
+        for macos in [true, false] {
+            assert!(shortcut("ctrl-tab", macos));
+            assert!(shortcut("ctrl-shift-tab", macos));
+            for keys in [
+                "tab",
+                "shift-tab",
+                "cmd-tab",
+                "cmd-shift-tab",
+                "ctrl-alt-tab",
+                "ctrl-cmd-tab",
+            ] {
+                assert!(!shortcut(keys, macos), "{keys}");
+            }
+            assert_eq!(shortcut("cmd-shift-n", macos), macos);
+            assert_eq!(shortcut("ctrl-shift-n", macos), !macos);
+        }
+    }
 
     #[test]
     fn option_types_layout_punctuation_without_losing_alt_shortcuts() {
