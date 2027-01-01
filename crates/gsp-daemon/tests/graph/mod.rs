@@ -1,5 +1,15 @@
 use super::*;
-use gsp_core::Graph;
+use gsp_core::{Details, Graph, Selection};
+
+fn details(client: &Client, id: u64, key: Selection) -> io::Result<Details> {
+    for _ in 0..300 {
+        if let Some(data) = client.details(id, key.clone())? {
+            return Ok(data);
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    Err(io::Error::other("details not ready"))
+}
 
 fn read(client: &Client, id: u64, limit: usize) -> io::Result<Graph> {
     for _ in 0..300 {
@@ -64,21 +74,26 @@ pub fn check() -> io::Result<()> {
     assert_eq!(initial.base.unwrap().name, "main");
     assert!(initial.commits.is_empty());
     assert_eq!(initial.trees[0].changes.as_ref().unwrap().added, 1);
+    let first = details(&client, id, Selection::Tree(dir.clone()))?;
+    assert_eq!(first.standing, "No commits");
+    assert_eq!(first.files[0].lines, Some((1, 0)));
     std::fs::remove_file(dir.join("first"))?;
 
     run(&["commit", "--allow-empty", "-m", "Start"]);
     run(&["tag", "v1"]);
     run(&["worktree", "add", "../merged", "-b", "merged"]);
-    git(
-        &home.path().join("merged"),
-        &["commit", "--allow-empty", "-m", "Feature"],
-    );
+    let merged = home.path().join("merged");
+    std::fs::write(merged.join("merged.txt"), "merged")?;
+    git(&merged, &["add", "."]);
+    git(&merged, &["commit", "--allow-empty", "-m", "Feature"]);
+    std::fs::write(merged.join("new"), "other")?;
     run(&["merge", "--no-ff", "merged", "-m", "Merge"]);
     run(&["worktree", "add", "../ahead", "-b", "ahead", "v1"]);
-    git(
-        &home.path().join("ahead"),
-        &["commit", "--allow-empty", "-m", "Ahead"],
-    );
+    let ahead = home.path().join("ahead");
+    std::fs::write(ahead.join("new"), "committed")?;
+    git(&ahead, &["add", "."]);
+    git(&ahead, &["commit", "-m", "Ahead"]);
+    std::fs::write(ahead.join("work"), "work")?;
     run(&["worktree", "add", "--detach", "../detached", "v1"]);
     run(&["worktree", "add", "../missing", "-b", "missing"]);
     std::fs::remove_dir_all(home.path().join("missing"))?;
@@ -145,5 +160,76 @@ pub fn check() -> io::Result<()> {
     assert_eq!(stats("dirty"), (3, 3, 0));
     assert_eq!(before, std::fs::read(index)?);
     assert_eq!(std::fs::read(dirty.join("文件 name"))?, b"one\ntwo\n");
+    let files = details(&client, id, Selection::Tree(dirty.clone()))?.files;
+    assert_eq!(
+        files
+            .iter()
+            .map(|f| (f.group.as_str(), f.status, f.path.as_str(), f.lines))
+            .collect::<Vec<_>>(),
+        [
+            ("Staged", 'A', "文件 name", Some((1, 0))),
+            ("Unstaged", 'M', "文件 name", Some((1, 0))),
+            ("Untracked", 'A', "binary", None),
+            ("Untracked", 'A', "new", Some((1, 0))),
+        ]
+    );
+    assert_eq!(files[3].also.len(), 2);
+    let tree = |name: &str| details(&client, id, Selection::Tree(home.path().join(name)));
+    assert_eq!(tree("merged")?.standing, "Merged");
+    assert_eq!(tree("dirty")?.standing, "No commits");
+    assert_eq!(tree("ahead")?.standing, "1 commit ahead    2 behind");
+    let main = details(&client, id, Selection::Tree(dir.clone()))?;
+    assert_eq!(main.files[0].status, 'R');
+    assert_eq!(main.files[0].path, "renamed");
+    assert_eq!(main.files[1].status, 'D');
+    let files = details(&client, id, Selection::Commit(merge.id.clone()))?.files;
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "merged.txt");
+    assert!(files[0].also.is_empty());
+    assert!(
+        client
+            .details(id, Selection::Tree(home.path().into()))
+            .is_err()
+    );
+    assert!(
+        client
+            .details(id, Selection::Commit("--all".into()))
+            .is_err()
+    );
+    // A new snapshot must not serve the previous file list for the same row.
+    std::fs::write(dirty.join("extra"), "more\nlines")?;
+    let _ = read(&client, id, 102)?;
+    assert!(
+        tree("dirty")?
+            .files
+            .iter()
+            .any(|f| f.path == "extra" && f.lines == Some((2, 0)))
+    );
+    let outside = home.path().join("private");
+    std::fs::write(&outside, "secret\nsecret\nsecret")?;
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&outside, dirty.join("link"));
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&outside, dirty.join("link"));
+    if linked.is_ok() {
+        let Graph::Ready(updated) = read(&client, id, 103)? else {
+            panic!()
+        };
+        let counts = updated
+            .trees
+            .iter()
+            .find(|t| t.name == "dirty")
+            .unwrap()
+            .changes
+            .as_ref()
+            .unwrap();
+        assert_eq!((counts.files, counts.added), (5, 5));
+        assert!(
+            tree("dirty")?
+                .files
+                .iter()
+                .any(|f| f.path == "link" && f.lines.is_none())
+        );
+    }
     client.quit_all()
 }

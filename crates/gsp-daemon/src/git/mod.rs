@@ -1,53 +1,123 @@
 mod changes;
 mod command;
+mod details;
 mod history;
 
-use gsp_core::Graph;
+use gsp_core::{Details, Graph, Selection};
 use std::{
+    io,
     path::PathBuf,
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
 
+struct Entry<K, V> {
+    key: K,
+    value: V,
+    started: Instant,
+}
+
+struct Worker<K, V> {
+    current: Option<Entry<K, V>>,
+    worker: Option<thread::JoinHandle<Entry<K, V>>>,
+}
+
+impl<K, V> Default for Worker<K, V> {
+    fn default() -> Self {
+        Self {
+            current: None,
+            worker: None,
+        }
+    }
+}
+
+impl<K: PartialEq + Send + 'static, V: Send + 'static> Worker<K, V> {
+    fn poll(
+        &mut self,
+        key: K,
+        read: impl FnOnce(command::Git, &K) -> V + Send + 'static,
+    ) -> Option<&V> {
+        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
+            self.current = self.worker.take()?.join().ok();
+        }
+        let entry = self.current.as_ref().filter(|e| e.key == key);
+        if self.worker.is_none()
+            && entry.is_none_or(|e| e.started.elapsed() >= Duration::from_secs(2))
+        {
+            self.worker = Some(thread::spawn(move || {
+                let started = Instant::now();
+                let value = read(command::Git(started + Duration::from_secs(12)), &key);
+                Entry {
+                    key,
+                    value,
+                    started,
+                }
+            }));
+        }
+        entry.map(|e| &e.value)
+    }
+}
+
+type DetailKey = (PathBuf, Selection, Arc<Graph>);
+
 #[derive(Default)]
 pub struct Cache {
-    current: Option<(PathBuf, usize, Instant, Graph)>,
-    worker: Option<thread::JoinHandle<(PathBuf, usize, Instant, Graph)>>,
+    graph: Worker<(PathBuf, usize), Arc<Graph>>,
+    files: Worker<DetailKey, io::Result<Details>>,
 }
 
 impl Cache {
     pub fn get(&mut self, directory: PathBuf, limit: usize) -> Option<Graph> {
-        if self
-            .worker
-            .as_ref()
-            .is_some_and(|worker| worker.is_finished())
-        {
-            let (path, count, started, graph) = self.worker.take()?.join().ok()?;
-            self.current = Some((path, count, started, graph));
-        }
-        let entry = self
-            .current
-            .as_ref()
-            .filter(|(path, count, ..)| path == &directory && *count == limit);
-        if self.worker.is_none()
-            && entry.is_none_or(|(_, _, start, _)| start.elapsed() >= Duration::from_secs(2))
-        {
-            self.worker = Some(thread::spawn(move || {
-                let start = Instant::now();
-                let git = command::Git(start + Duration::from_secs(12));
-                let graph = match git.repository(&directory, limit) {
+        self.graph
+            .poll((directory, limit), |git, (directory, limit)| {
+                Arc::new(match git.repository(directory, *limit) {
                     Ok(repo) => Graph::Ready(repo),
                     Err(e)
-                        if e.kind() == std::io::ErrorKind::NotFound
+                        if e.kind() == io::ErrorKind::NotFound
                             || e.to_string().contains("not a git repository") =>
                     {
                         Graph::Outside
                     }
                     Err(e) => Graph::Failed(e.to_string()),
-                };
-                (directory, limit, start, graph)
-            }));
+                })
+            })
+            .map(|g| g.as_ref().clone())
+    }
+
+    pub fn details(&mut self, directory: PathBuf, key: Selection) -> io::Result<Option<Details>> {
+        let Some(entry) = self.graph.current.as_ref().filter(|e| e.key.0 == directory) else {
+            return Ok(None);
+        };
+        let Graph::Ready(repo) = entry.value.as_ref() else {
+            return Ok(None);
+        };
+        let valid = match &key {
+            Selection::Tree(path) => repo
+                .trees
+                .iter()
+                .any(|t| t.path == *path && t.changes.is_some()),
+            Selection::Commit(id) => repo.commits.iter().any(|c| c.id == *id),
+        };
+        if !valid {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
-        entry.map(|(_, _, _, graph)| graph.clone())
+        // Key by snapshot, not its timestamp: a slow result survives identical refreshes.
+        self.files
+            .poll(
+                (directory, key, entry.value.clone()),
+                |git, (path, key, graph)| {
+                    let Graph::Ready(repo) = graph.as_ref() else {
+                        unreachable!()
+                    };
+                    git.details(path, repo, key)
+                },
+            )
+            .map(|v| {
+                v.as_ref()
+                    .cloned()
+                    .map_err(|e| io::Error::new(e.kind(), e.to_string()))
+            })
+            .transpose()
     }
 }

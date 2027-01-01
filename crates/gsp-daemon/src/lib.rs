@@ -169,6 +169,16 @@ impl Client {
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
+    pub fn details(
+        &self,
+        workspace: u64,
+        key: gsp_core::Selection,
+    ) -> io::Result<Option<gsp_core::Details>> {
+        match self.request(Request::Details(workspace, key))? {
+            Reply::Details(data) => Ok(data),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
     pub fn graph(&self, workspace: u64, limit: usize) -> io::Result<Option<gsp_core::Graph>> {
         match self.request(Request::Graph(workspace, limit))? {
             Reply::Graph(graph) => Ok(graph),
@@ -395,6 +405,14 @@ pub fn serve(
             Request::OpenConversation(workspace, kind, id) => Ok(Reply::Created(
                 sessions.open_conversation(&history, workspace, kind, id)?,
             )),
+            Request::Details(id, key) => {
+                let workspace = sessions
+                    .workspaces()
+                    .into_iter()
+                    .find(|w| w.id == id)
+                    .ok_or(io::ErrorKind::NotFound)?;
+                Ok(Reply::Details(graphs.details(workspace.directory, key)?))
+            }
             Request::Graph(id, limit) => {
                 let workspace = sessions
                     .workspaces()

@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const BRANCH: f32 = 170.;
 
-fn age(date: u64) -> String {
+pub(super) fn age(date: u64) -> String {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -20,7 +20,7 @@ fn age(date: u64) -> String {
     }
 }
 
-fn badge(name: String, branch: bool, color: u32) -> Div {
+pub(super) fn badge(name: String, branch: bool, color: u32) -> Div {
     div()
         .min_w_0()
         .flex()
@@ -73,7 +73,8 @@ impl Desktop {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .w_full()
+            .min_w_0()
+            .pr(px(space::XS))
             .max_w(px(WIDTH))
             .pt(px(space::MD));
         if let Graph::Failed(message) = &page.data {
@@ -125,9 +126,16 @@ impl Desktop {
                     .when(!selected, |el| el.hover(move |el| el.bg(rgba(c.hover))))
                     .when(selected, |el| el.bg(rgb(c.selected)))
                     .when(selected, |el| el.track_focus(&page.focus))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let narrow = f32::from(w.viewport_size().width) - this.width(w) < 820.;
                         if let Some(page) = this.graphs.pages.get_mut(&id) {
-                            page.selected = index;
+                            page.select(index);
+                            page.drill_down = narrow;
+                            if narrow {
+                                page.back.focus(w, cx);
+                            } else {
+                                page.focus.focus(w, cx);
+                            }
                             cx.notify();
                         }
                     }))
@@ -143,8 +151,15 @@ impl Desktop {
                             "end" => last,
                             _ => return,
                         };
-                        page.selected = next;
-                        page.list.scroll_to_reveal_item(next);
+                        page.select(next);
+                        if next == last || next == 0 {
+                            page.list.scroll_to(ListOffset {
+                                item_ix: next,
+                                offset_in_item: px(0.),
+                            });
+                        } else {
+                            page.list.scroll_to_reveal_item(next);
+                        }
                         page.focus.focus(w, cx);
                         w.prevent_default();
                         cx.stop_propagation();

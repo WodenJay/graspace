@@ -1,3 +1,4 @@
+mod details;
 mod layout;
 mod paint;
 mod rows;
@@ -23,6 +24,12 @@ struct Page {
     data: Graph,
     active: bool,
     selected: usize,
+    drill_down: bool,
+    back: FocusHandle,
+    details: Option<gsp_core::Details>,
+    files: ScrollHandle,
+    file: Option<usize>,
+    file_focus: Vec<FocusHandle>,
     tabs: [FocusHandle; 2],
     focus: FocusHandle,
     list: ListState,
@@ -37,6 +44,12 @@ impl Page {
             data: Graph::Outside,
             active: false,
             selected: 0,
+            drill_down: false,
+            back: cx.focus_handle().tab_index(0).tab_stop(true),
+            details: None,
+            files: ScrollHandle::new(),
+            file: None,
+            file_focus: vec![],
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             list: ListState::new(0, ListAlignment::Top, px(80.)),
@@ -46,14 +59,30 @@ impl Page {
         }
     }
 
+    fn select(&mut self, index: usize) {
+        if self.selected != index {
+            self.details = None;
+            self.file = None;
+            self.files = ScrollHandle::new();
+        }
+        self.selected = index;
+    }
+
     fn refresh(&mut self, data: Graph, colors: &mut HashMap<PathBuf, usize>) {
         if let Graph::Ready(repo) = &data {
             let (rows, lanes) = layout::build(repo, colors);
-            self.selected = self
+            let index = self
                 .rows
                 .get(self.selected)
                 .and_then(|old| rows.iter().position(|r| r.key == old.key))
                 .unwrap_or_default();
+            if self.rows.get(self.selected).map(|r| &r.key) != rows.get(index).map(|r| &r.key) {
+                self.details = None;
+                self.file = None;
+                self.files = ScrollHandle::new();
+                self.drill_down = false;
+            }
+            self.selected = index;
             let top = self.list.logical_scroll_top();
             self.list.reset_with_uniform_height(rows.len(), px(HEIGHT));
             if top.item_ix < rows.len() {
@@ -61,6 +90,10 @@ impl Page {
             }
             self.rows = rows;
             self.lanes = lanes;
+        } else {
+            self.rows.clear();
+            self.drill_down = false;
+            self.details = None;
         }
         self.data = data;
     }
@@ -75,25 +108,42 @@ impl Desktop {
     ) -> Task<()> {
         let client = self.client.clone();
         cx.spawn_in(window, async move |this, cx| {
+            let mut next_poll = std::time::Instant::now();
+            let mut previous = None;
             loop {
-                let Ok(limit) = this.update_in(cx, |this, _, _| {
-                    (this.sidebar.visible_page() == super::Page::Overview(id))
-                        .then(|| this.graphs.pages.get(&id).map_or(PAGE, |page| page.limit))
+                let Ok(request) = this.update_in(cx, |this, _, _| {
+                    (this.sidebar.visible_page() == super::Page::Overview(id)).then(|| {
+                        let page = this.graphs.pages.get(&id);
+                        let key = page
+                            .filter(|p| p.active)
+                            .and_then(|p| p.rows.get(p.selected))
+                            .map(|row| row.key.clone());
+                        (page.map_or(PAGE, |page| page.limit), key)
+                    })
                 }) else {
                     return;
                 };
-                let Some(limit) = limit else {
+                let Some((limit, key)) = request else {
                     cx.background_executor()
                         .timer(Duration::from_millis(500))
                         .await;
                     continue;
                 };
+                if previous.as_ref() == Some(&(limit, key.clone()))
+                    && std::time::Instant::now() < next_poll
+                {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(80))
+                        .await;
+                    continue;
+                }
+                previous = Some((limit, key.clone()));
                 let reader = client.clone();
                 let graph = cx
                     .background_executor()
                     .spawn(async move { reader.graph(id, limit) })
                     .await;
-                let delay = match graph {
+                let mut delay = match graph {
                     Ok(None) => 100,
                     Ok(Some(graph)) => {
                         if this
@@ -117,9 +167,50 @@ impl Desktop {
                     }
                     Err(_) => 2000,
                 };
-                cx.background_executor()
-                    .timer(Duration::from_millis(delay))
-                    .await;
+                if let Some(key) = key {
+                    let reader = client.clone();
+                    let selection = key.clone();
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { reader.details(id, selection) })
+                        .await;
+                    delay = match result {
+                        Ok(Some(details)) => {
+                            if this
+                                .update_in(cx, |this, _, cx| {
+                                    if let Some(page) = this.graphs.pages.get_mut(&id)
+                                        && page
+                                            .rows
+                                            .get(page.selected)
+                                            .is_some_and(|r| r.key == key)
+                                        && page.details.as_ref() != Some(&details)
+                                    {
+                                        page.file_focus.resize_with(details.files.len(), || {
+                                            cx.focus_handle().tab_index(0).tab_stop(true)
+                                        });
+                                        page.file = page
+                                            .file
+                                            .and_then(|i| page.details.as_ref()?.files.get(i))
+                                            .and_then(|old| {
+                                                details.files.iter().position(|f| {
+                                                    f.group == old.group && f.path == old.path
+                                                })
+                                            });
+                                        page.details = Some(details);
+                                        cx.notify();
+                                    }
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                            1000
+                        }
+                        Ok(None) => 100,
+                        Err(_) => 1000,
+                    };
+                }
+                next_poll = std::time::Instant::now() + Duration::from_millis(delay);
             }
         })
     }
@@ -149,6 +240,13 @@ impl Desktop {
         let page = &self.graphs.pages[&id];
         let c = self.colors();
         let compact = f32::from(window.viewport_size().width) - self.width(window) < 510.;
+        let narrow = f32::from(window.viewport_size().width) - self.width(window) < 820.;
+        let margin = if compact { space::LG } else { space::XL };
+        if page.active && narrow && page.drill_down {
+            return outer
+                .px(px(margin))
+                .child(self.detail_panel(id, page, true, cx));
+        }
         let count = self
             .sidebar
             .overview(id)
@@ -187,7 +285,8 @@ impl Desktop {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(page) = this.graphs.pages.get_mut(&id) {
                             if active && !page.active {
-                                page.selected = 0;
+                                page.select(0);
+                                page.drill_down = false;
                                 page.list.scroll_to(ListOffset {
                                     item_ix: 0,
                                     offset_in_item: px(0.),
@@ -201,7 +300,6 @@ impl Desktop {
                     .a11y_disabled(false),
             );
         }
-        let margin = if compact { space::LG } else { space::XL };
         outer = outer.child(
             div()
                 .flex()
@@ -228,7 +326,19 @@ impl Desktop {
                 .flex_col()
                 .items_center()
                 .px(px(margin))
-                .child(self.graph_list(id, page, cx)),
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(WIDTH))
+                        .min_h_0()
+                        .flex_1()
+                        .flex()
+                        .gap(px(space::COMPACT_PAGE))
+                        .child(self.graph_list(id, page, cx))
+                        .when(!narrow && !page.rows.is_empty(), |el| {
+                            el.child(self.detail_panel(id, page, false, cx))
+                        }),
+                ),
         )
     }
 }

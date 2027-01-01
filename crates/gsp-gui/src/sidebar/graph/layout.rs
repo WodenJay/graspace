@@ -5,11 +5,7 @@ use std::{
     path::PathBuf,
 };
 
-#[derive(PartialEq)]
-pub enum Key {
-    Tree(PathBuf),
-    Commit(String),
-}
+pub use gsp_core::Selection as Key;
 
 #[derive(Clone, Copy)]
 pub struct Line {

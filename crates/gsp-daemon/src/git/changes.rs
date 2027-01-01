@@ -37,20 +37,20 @@ impl Git {
             }
             counts.files += 1;
             let file = path.join(name);
-            let metadata = fs::symlink_metadata(&file);
+            let metadata = regular_file(path, name);
             if let Ok(time) = metadata
                 .as_ref()
                 .ok()
                 .and_then(|m| m.modified().ok())
-                .or_else(|| file.parent()?.metadata().ok()?.modified().ok())
+                .or_else(|| path.metadata().ok()?.modified().ok())
                 .unwrap_or(UNIX_EPOCH)
                 .duration_since(UNIX_EPOCH)
             {
                 counts.changed_ms = counts.changed_ms.max(time.as_millis() as u64);
             }
             if row.starts_with("??") || unborn {
-                if metadata.is_ok_and(|m| m.is_file()) {
-                    counts.added += lines(&file, self)?;
+                if metadata.is_ok() {
+                    counts.added += lines(&file, self)?.unwrap_or_default();
                 }
             } else {
                 tracked = true;
@@ -92,9 +92,50 @@ impl Git {
     }
 }
 
-fn lines(path: &Path, git: &Git) -> io::Result<usize> {
+fn regular_file(root: &Path, name: &str) -> io::Result<fs::Metadata> {
+    let mut path = root.to_owned();
+    for component in Path::new(name).components() {
+        let std::path::Component::Normal(part) = component else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        path.push(part);
+        let meta = fs::symlink_metadata(&path)?;
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if meta.is_symlink() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+    }
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(meta)
+}
+
+pub(super) fn untracked(root: &Path, name: &str, git: &Git) -> io::Result<Option<(usize, usize)>> {
+    if regular_file(root, name).is_err() {
+        return Ok(None);
+    }
+    Ok(lines(&root.join(name), git)?.map(|n| (n, 0)))
+}
+
+fn lines(path: &Path, git: &Git) -> io::Result<Option<usize>> {
     let mut buf = [0; 8192];
-    let mut file = fs::File::open(path)?;
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT keeps a replaced link from redirecting this open.
+        options.custom_flags(0x0020_0000);
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
     let mut lines = 0;
     let mut partial = false;
     loop {
@@ -103,10 +144,10 @@ fn lines(path: &Path, git: &Git) -> io::Result<usize> {
         }
         let n = file.read(&mut buf)?;
         if n == 0 {
-            return Ok(lines + usize::from(partial));
+            return Ok(Some(lines + usize::from(partial)));
         }
         if buf[..n].contains(&0) {
-            return Ok(0);
+            return Ok(None);
         }
         lines += buf[..n].iter().filter(|&&b| b == b'\n').count();
         partial = buf[n - 1] != b'\n';

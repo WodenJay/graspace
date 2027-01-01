@@ -208,6 +208,7 @@ pub enum Request {
     OpenConversation(u64, AgentKind, String),
     Usage,
     Graph(u64, usize),
+    Details(u64, Selection),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,6 +257,28 @@ pub struct Commit {
     pub tags: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Selection {
+    Tree(PathBuf),
+    Commit(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub also: Vec<PathBuf>,
+    pub group: String,
+    pub path: String,
+    pub status: char,
+    pub lines: Option<(usize, usize)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Details {
+    pub owner: Option<PathBuf>,
+    pub standing: String,
+    pub files: Vec<FileChange>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
     Sessions(Vec<Session>),
@@ -277,6 +300,7 @@ pub enum Reply {
     Conversations(Option<Vec<PastConversation>>),
     Usage(Usage),
     Graph(Option<Graph>),
+    Details(Option<Details>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
