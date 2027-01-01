@@ -21,8 +21,16 @@ The area of the window that displays one **Session**.
 _Avoid_: Panel, view
 
 **Sidebar**:
-The strip on the left of the window that lists **Workspaces** and their open **Sessions**.
+The strip on the left of the window that lists **Workspaces**. It is in either **Agent Mode** or **Editor Mode**.
 _Avoid_: Navigation, left panel
+
+**Agent Mode**:
+The state of the **Sidebar** in which each **Workspace** lists its open **Sessions**.
+_Avoid_: Session mode, chat mode
+
+**Editor Mode**:
+The state of the **Sidebar** in which each **Workspace** lists its files, to view them or make small edits.
+_Avoid_: File mode, IDE mode
 
 **Quick Search**:
 The box over the window that finds a **Session**, open or archived, by its name or its **Workspace** and opens it.
