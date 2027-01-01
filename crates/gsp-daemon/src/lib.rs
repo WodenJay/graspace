@@ -12,6 +12,7 @@ mod history;
 mod records;
 mod sessions;
 mod settings;
+mod sound;
 mod storage;
 mod updates;
 pub use updates::install_update;
@@ -302,12 +303,17 @@ mod tray;
 
 pub fn run(home: &Path) -> io::Result<()> {
     if std::env::var_os("GSP_DATA_DIR").is_some() || std::env::var_os("GSP_SMOKE").is_some() {
-        return serve(home, || {});
+        return serve(home, || {}, std::time::Instant::now, |_, _| {});
     }
     tray::run(home)
 }
 
-fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
+pub fn serve(
+    home: &Path,
+    ready: impl FnOnce(),
+    clock: impl Fn() -> std::time::Instant,
+    mut play: impl FnMut(&'static [u8], mpsc::Sender<std::time::Instant>),
+) -> io::Result<()> {
     let mut dir = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
@@ -357,13 +363,17 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
     }
     let mut activation = None;
     let mut notifications = VecDeque::new();
+    let mut cooldown = sound::Cooldown::default();
     sessions.resume()?;
 
     cleanup::start();
     loop {
         updates.tick();
-        notifications
-            .extend(sessions.observe(std::time::Instant::now(), settings.shell.as_deref()));
+        let alerts = sessions.observe(std::time::Instant::now(), settings.shell.as_deref());
+        if alerts.sound && settings.notification_sounds {
+            cooldown.request(clock(), &mut play);
+        }
+        notifications.extend(alerts.desktop);
         if !settings.notifications {
             notifications.clear();
         }

@@ -5,7 +5,7 @@ mod opencode;
 use super::*;
 use crate::backend::{Feed, Live};
 use gsp_agents::Conversations;
-use gsp_core::{Organize, Status};
+use gsp_core::{Notification, Organize, Status};
 use gsp_herdr_client::{Accepted, LiveTerminal};
 use serde_json::{Value, json};
 use std::{
@@ -446,7 +446,7 @@ impl Desk {
 
     fn tick(&mut self) -> Vec<Notification> {
         self.now += Duration::from_millis(500);
-        self.sessions.observe(self.now, None)
+        self.sessions.observe(self.now, None).desktop
     }
 
     fn set(&self, terminal: &str, edit: impl FnOnce(&mut LiveTerminal)) {
@@ -1084,7 +1084,7 @@ fn a_failed_save_delays_updates_without_losing_them() -> io::Result<()> {
     assert!(desk.tick().is_empty());
     assert!(!desk.sessions.sidebar()?.updates_delayed);
     let soon = desk.now + Duration::from_millis(20);
-    assert!(desk.sessions.observe(soon, None).is_empty());
+    assert!(desk.sessions.observe(soon, None).desktop.is_empty());
     assert!(!desk.sessions.sidebar()?.updates_delayed, "retried at once");
     desk.tick();
     assert!(desk.sessions.sidebar()?.updates_delayed);

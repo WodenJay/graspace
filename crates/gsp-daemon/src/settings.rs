@@ -75,8 +75,7 @@ impl Client {
     }
 }
 
-const FORMAT: &[u8] = b"GSP-settings-2:";
-const SINGLE_BUTTON: &[u8] = b"GSP-settings-1:";
+const FORMAT: &[u8] = b"GSP-settings-3:";
 
 pub fn load(home: &Path) -> io::Result<Settings> {
     Ok(crate::storage::load(&home.join("settings"), |bytes| {
@@ -87,7 +86,7 @@ pub fn load(home: &Path) -> io::Result<Settings> {
         }
         let value = match bytes.strip_prefix(FORMAT) {
             Some(payload) => crate::storage::decode(payload)?,
-            None => legacy(bytes.strip_prefix(SINGLE_BUTTON).unwrap_or(bytes))?,
+            None => legacy(bytes)?,
         };
         // A configured shell can have been uninstalled since the last run.
         if !valid(&value) {
@@ -98,9 +97,21 @@ pub fn load(home: &Path) -> io::Result<Settings> {
     .unwrap_or_default())
 }
 
-// Format 1 added a header to v0.3.0's positional payload without changing it.
 fn legacy(bytes: &[u8]) -> io::Result<Settings> {
     use gsp_core::{AgentKind, ColorMode, NewButton, Theme};
+    // Format 1 tagged the v0.3.0 payload. Format 2 appended a sound preference.
+    let (bytes, notification_sounds) = if let Some(payload) = bytes.strip_prefix(b"GSP-settings-2:")
+    {
+        let (rest, sound) = payload
+            .split_last_chunk::<1>()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        (rest, crate::storage::decode(sound)?)
+    } else {
+        (
+            bytes.strip_prefix(b"GSP-settings-1:").unwrap_or(bytes),
+            true,
+        )
+    };
     #[derive(serde::Deserialize)]
     enum Button {
         Unset,
@@ -141,6 +152,7 @@ fn legacy(bytes: &[u8]) -> io::Result<Settings> {
         font,
         font_size,
         notifications,
+        notification_sounds,
         color_mode: match mode {
             0 => ColorMode::System,
             1 => ColorMode::Dark,

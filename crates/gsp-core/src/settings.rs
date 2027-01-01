@@ -75,6 +75,7 @@ pub struct Settings {
     pub light_theme: Theme,
     pub new_buttons: [NewButton; 2],
     pub notifications: bool,
+    pub notification_sounds: bool,
 }
 
 impl Settings {
@@ -115,6 +116,7 @@ impl Default for Settings {
             light_theme: Theme::Light,
             new_buttons: [NewButton::Unset; 2],
             notifications: true,
+            notification_sounds: true,
         }
     }
 }

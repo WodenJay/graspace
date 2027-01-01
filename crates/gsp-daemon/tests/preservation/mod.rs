@@ -54,15 +54,25 @@ fn synthetic_settings(new_buttons: [NewButton; 2]) -> Settings {
         light_theme: Theme::Light,
         new_buttons,
         notifications: true,
+        notification_sounds: true,
     }
 }
 
 pub(super) fn previous_settings() -> io::Result<()> {
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/preservation");
-    for (name, first) in [
-        ("settings-1", NewButton::Agent(gsp_agents::DEFAULT.kind())),
-        ("settings-1-terminal", NewButton::Terminal),
-        ("settings-1-unset", NewButton::Unset),
+    for (name, first, sounds) in [
+        (
+            "settings-1",
+            NewButton::Agent(gsp_agents::DEFAULT.kind()),
+            true,
+        ),
+        (
+            "settings-2",
+            NewButton::Agent(gsp_agents::DEFAULT.kind()),
+            false,
+        ),
+        ("settings-2-terminal", NewButton::Terminal, true),
+        ("settings-2-unset", NewButton::Unset, false),
     ] {
         let home = Home::new()?;
         fs::copy(samples.join(name), home.path().join("settings"))?;
@@ -70,7 +80,10 @@ pub(super) fn previous_settings() -> io::Result<()> {
         let client = connect(home.path())?;
         assert_eq!(
             client.settings()?,
-            synthetic_settings([first, NewButton::Unset]),
+            Settings {
+                notification_sounds: sounds,
+                ..synthetic_settings([first, NewButton::Unset])
+            },
             "{name}"
         );
         client.quit_all()?;
@@ -206,6 +219,7 @@ fn settings(client: &Client) -> io::Result<()> {
                 NewButton::Unset
             ],
             notifications: false,
+            notification_sounds: true,
         }
     );
     assert!(!client.updates()?.automatic);

@@ -57,7 +57,7 @@ impl Tracker {
         live: &Live,
         now: Instant,
         sent: impl FnOnce(&Session) -> bool,
-    ) -> Option<Notification> {
+    ) -> (bool, Option<Notification>) {
         let state = live.get(terminal);
         // A shell can echo agent titles and reports, even with its own PID.
         if state.is_some()
@@ -74,18 +74,23 @@ impl Tracker {
         }
 
         // The terminal can belong to another row by now.
-        let row = records.at(terminal)?.clone();
+        let Some(row) = records.at(terminal).cloned() else {
+            return (false, None);
+        };
         let change = self.turn.update(records, &row, state);
         if sent(&row) || change.finished {
             records.touch(row.id);
         }
-        let status = change.alert?;
-        let title = records.label(row.id).name.or(row.agent?.title);
-        Some(Notification {
+        let desktop = change.alert.map(|status| Notification {
             session: row.id,
-            title: title.unwrap_or_else(|| "New session".into()),
+            title: records
+                .label(row.id)
+                .name
+                .or_else(|| row.agent.and_then(|a| a.title))
+                .unwrap_or_else(|| "New session".into()),
             status,
-        })
+        });
+        (change.sound, desktop)
     }
 
     fn report(
@@ -263,20 +268,22 @@ mod tests {
                     adapter: gsp_agents::DEFAULT,
                 }
             };
-            self.tracker.check(
-                &mut self.records,
-                terminal,
-                Seen {
-                    foreground,
-                    events: events
-                        .into_iter()
-                        .map(|e| (gsp_agents::DEFAULT.kind(), e))
-                        .collect(),
-                },
-                &self.live,
-                Instant::now(),
-                |_| false,
-            )
+            self.tracker
+                .check(
+                    &mut self.records,
+                    terminal,
+                    Seen {
+                        foreground,
+                        events: events
+                            .into_iter()
+                            .map(|e| (gsp_agents::DEFAULT.kind(), e))
+                            .collect(),
+                    },
+                    &self.live,
+                    Instant::now(),
+                    |_| false,
+                )
+                .1
         }
 
         fn ids(&self) -> Vec<u64> {
