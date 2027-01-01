@@ -128,6 +128,7 @@ fn main() -> io::Result<()> {
     // Slowest first, so a long scenario doesn't start last and run alone.
     let mut scenarios: Vec<(&str, Scenario)> = vec![
         ("conversations", Box::new(conversations)),
+        ("cross_folder", Box::new(cross_folder)),
         ("history", Box::new(history::check)),
         ("remove_agent", Box::new(remove_agent)),
     ];
@@ -491,8 +492,8 @@ fn record_acceptance(
         .parse()
         .unwrap();
     let offset = std::fs::metadata(home.join(terminal)).map_or(0, |f| f.len()) + wire.len() as u64;
-    let record =
-        (!args.is_empty()).then(|| json!({"owner":{"pid":30},"argv":args,"reported_cwd":cwd}));
+    let record = (!args.is_empty())
+        .then(|| json!({"owner":{"pid":30},"argv":args,"owner_cwd":home,"reported_cwd":cwd}));
     let word = json!({"time":time,"offset":offset,"record":record});
     let registry = json!({"terminals":{"1":{"address":terminal,"state":"live","resume":{"words":{"30":word}}}}});
     std::fs::write(dir.join("terminals.json"), serde_json::to_vec(&registry)?)
@@ -1034,6 +1035,67 @@ fn stub_pi(home: &Path) -> io::Result<std::path::PathBuf> {
     Ok(program)
 }
 
+fn cross_folder() -> io::Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let dir = Home::new()?;
+    let home = dir.path();
+    let program = stub_pi(home)?;
+    let api = home.join("api");
+    let other = home.join("Experiments");
+    let mut daemon = start(home, &env::current_exe()?)?;
+    let client = connect(home)?;
+    let session = client.create(client.add_workspace(home)?.id)?;
+    std::fs::write(home.join("child"), [])?;
+    for (cwd, id, encoded, title) in [
+        (&api, "abc", "YWJj", "Check API"),
+        (&other, "xyz", "eHl6", "Check other"),
+    ] {
+        std::fs::create_dir(cwd)?;
+        saved_in(home, cwd, id, title)?;
+        let encoded_cwd = STANDARD.encode(cwd.to_str().unwrap());
+        let wire = report(&format!(
+            "argv=cGk=,LS1zZXNzaW9u,{encoded}:cwd={encoded_cwd}"
+        ));
+        record_acceptance(
+            home,
+            cwd,
+            &session.terminal,
+            &wire,
+            &["pi", "--session", id],
+        )?;
+        emit(home, &session.terminal, &wire)?;
+        wait_for(&client, |rows| rows[0].title() == title)?;
+        let row = &client.sidebar()?.rows[0];
+        assert_eq!(row.session.workspace, *cwd);
+        assert_eq!(row.session.workspace_id, session.workspace_id);
+    }
+    let rows = client.sidebar()?.rows;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].session.id, session.id);
+    assert_eq!(rows[1].session.workspace, api);
+    let id = rows[0].session.id;
+    client.quit_all()?;
+    daemon.0.wait()?;
+    let _restart = start(home, &env::current_exe()?)?;
+    let client = connect(home)?;
+    let resumed = client.reopen(id)?;
+    assert_eq!(resumed.workspace, other);
+    assert_eq!(
+        client.sidebar()?.workspace(session.workspace_id).directory,
+        home
+    );
+    assert_eq!(resumed.workspace_id, session.workspace_id);
+    assert_eq!(
+        std::fs::read(home.join("cwd"))?,
+        serde_json::to_vec(&other)?
+    );
+    assert_eq!(
+        std::fs::read(home.join("argv"))?,
+        serde_json::to_vec(&serde_json::json!([program, "--session", "xyz"]))?
+    );
+    client.quit_all()
+}
+
 fn conversations() -> io::Result<()> {
     use std::io::Write;
     let dir = Home::new()?;
@@ -1051,14 +1113,7 @@ fn conversations() -> io::Result<()> {
     );
     let shell = client.create(client.add_workspace(home)?.id)?;
     std::fs::write(home.join("child"), [])?;
-    emit(
-        home,
-        &shell.terminal,
-        &format!(
-            "\x1b]0;π - Review - {}\x07",
-            home.file_name().unwrap().to_string_lossy()
-        ),
-    )?;
+    emit(home, &shell.terminal, "\x1b]0;π - Review - api\x07")?;
     wait_for(&client, |rows| {
         rows[0].session.id == shell.id && rows[0].title() == "Review"
     })?;

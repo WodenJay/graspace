@@ -55,13 +55,14 @@ pub fn parse(payload: &str, workspace: &Path) -> Option<Report> {
     if !valid(id) {
         return None;
     }
-    let title = history::lookup(workspace, &cwd, id)?;
+    let (title, directory) = history::lookup(workspace, &cwd, id)?;
     Some(Report::Identity {
         id: id.clone(),
         title,
         restricted: args.len() != 3,
         argv: args,
         cwd,
+        directory,
         pid,
         time,
     })
