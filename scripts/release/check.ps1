@@ -1,7 +1,12 @@
 #Requires -Version 7
-param([Parameter(Mandatory)][string]$Package)
+param([Parameter(Mandatory)][string]$Package, [switch]$Installed)
 $ErrorActionPreference = 'Stop'
 $bin = $IsMacOS ? "$Package/Graspace.app/Contents/MacOS" : $Package
+$runtime = "$bin/herdr"
+if (Test-Path "$bin/herdr-version.txt") {
+    $pin = (Get-Content "$bin/herdr-version.txt" -Raw).Trim()
+    $runtime = $Installed ? "$Package/../herdr-$pin" : "$Package/herdr"
+}
 $suffix = $IsWindows ? '.exe' : ''
 $files = @(
     "gsp-gui$suffix", "gsp-daemon$suffix", "herdr/herdr-core$suffix",
@@ -33,7 +38,8 @@ if ($IsWindows) {
     if (!(Test-Path "$Package/install.sh")) { throw 'Missing installer' }
 }
 foreach ($file in $files) {
-    if (!(Get-Item "$bin/$file").Length) { throw "Empty $file" }
+    $path = $file.StartsWith('herdr/') ? "$runtime/$($file.Substring(6))" : "$bin/$file"
+    if (!(Get-Item $path).Length) { throw "Empty $file" }
 }
 foreach ($notice in 'gpui-kit', 'LICENSE-LUCIDE', 'libghostty-vt') {
     if (!(Select-String -SimpleMatch $notice -Quiet -Path "$bin/licenses/dependencies.txt")) { throw "Missing $notice" }

@@ -23,7 +23,14 @@ UninstallDisplayIcon={#GuiPath}
 
 ; A running core and its ConPTY workers can still have the old images mapped.
 [Files]
+#if Pin != "legacy"
+Source: "{#Package}\herdr\graspace-files.txt"; DestName: "runtime-inventory.txt"; Flags: dontcopy
+Source: "{#Package}\..\runtime-hashes.txt"; Flags: dontcopy
+Source: "{#Package}\herdr\*"; DestDir: "{app}\herdr-{#Pin}"; Flags: recursesubdirs ignoreversion; Check: InstallRuntime
+Source: "{#Package}\*"; Excludes: "herdr\*,gsp-daemon.exe,graspace-files.txt"; DestDir: "{app}\{#Version}"; Flags: recursesubdirs ignoreversion
+#else
 Source: "{#Package}\*"; Excludes: "gsp-daemon.exe,graspace-files.txt"; DestDir: "{app}\{#Version}"; Flags: recursesubdirs ignoreversion
+#endif
 Source: "{#Package}\graspace-files.txt"; DestDir: "{app}\{#Version}"; Flags: ignoreversion; BeforeInstall: StageManifest
 ; Finish the handoff after extraction but before Setup resolves shortcut and uninstall targets.
 Source: "{#Package}\gsp-daemon.exe"; DestDir: "{app}\{#Version}"; Flags: ignoreversion; AfterInstall: Upgrade
@@ -37,6 +44,10 @@ Name: "{userprograms}\Graspace"; Filename: "{#GuiPath}"; WorkingDir: "{%USERPROF
 Name: "{userdesktop}\Graspace"; Filename: "{#GuiPath}"; WorkingDir: "{%USERPROFILE}"; Tasks: desktopicon
 
 [UninstallDelete]
+#if Pin != "legacy"
+Type: files; Name: "{app}\herdr-{#Pin}\.graspace-installed"
+Type: dirifempty; Name: "{app}\herdr-{#Pin}"
+#endif
 Type: files; Name: "{app}\{#Version}\.graspace-installed"
 Type: dirifempty; Name: "{app}\{#Version}"
 Type: dirifempty; Name: "{app}"
@@ -45,6 +56,51 @@ Type: dirifempty; Name: "{app}"
 var
   Previous: String;
   Failed: Boolean;
+#if Pin != "legacy"
+  Runtime: String;
+  Reuse: Boolean;
+
+function Attributes(Path: String): LongWord;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function Plain(Path: String): Boolean;
+begin
+  Result := (Attributes(Path) and $400) = 0;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Inventory, Receipt: String;
+  Lines, Hashes: TArrayOfString;
+  I: Integer;
+begin
+  Runtime := ExpandConstant('{app}\herdr-{#Pin}\');
+  Reuse := DirExists(Runtime);
+  if not Reuse then Exit;
+  Result := 'Cannot reuse the existing herdr-core installation.';
+  if not Plain(RemoveBackslash(Runtime)) then Exit;
+  ExtractTemporaryFile('runtime-inventory.txt');
+  ExtractTemporaryFile('runtime-hashes.txt');
+  Inventory := ExpandConstant('{tmp}\runtime-inventory.txt');
+  Receipt := Runtime + '.graspace-installed';
+  if not FileExists(Receipt) then Receipt := Runtime + 'graspace-files.txt';
+  if not Plain(Receipt) or (GetSHA256OfFile(Inventory) <> GetSHA256OfFile(Receipt)) then Exit;
+  if not LoadStringsFromFile(Inventory, Lines) then Exit;
+  if not LoadStringsFromFile(ExpandConstant('{tmp}\runtime-hashes.txt'), Hashes) then Exit;
+  for I := 1 to GetArrayLength(Lines) - 1 do begin
+    if not Plain(Runtime + Lines[I]) then Exit;
+    if Hashes[I - 1] = '-' then begin
+      if not DirExists(Runtime + Lines[I]) then Exit;
+    end else if CompareText(GetSHA256OfFile(Runtime + Lines[I]), Hashes[I - 1]) <> 0 then Exit;
+  end;
+  Result := '';
+end;
+
+function InstallRuntime: Boolean;
+begin
+  Result := not Reuse;
+end;
+#endif
 
 function ActiveVersion(Param: String): String;
 begin
@@ -78,9 +134,14 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssPostInstall) and not Failed then
-    RenameFile(ExpandConstant('{app}\{#Version}\graspace-files.txt'),
-               ExpandConstant('{app}\{#Version}\.graspace-installed'));
+  if (CurStep = ssPostInstall) and not Failed then begin
+    if not RenameFile(ExpandConstant('{app}\{#Version}\graspace-files.txt'),
+                      ExpandConstant('{app}\{#Version}\.graspace-installed')) then Exit;
+#if Pin != "legacy"
+    if not FileExists(Runtime + '.graspace-installed') then
+      RenameFile(Runtime + 'graspace-files.txt', Runtime + '.graspace-installed');
+#endif
+  end;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);

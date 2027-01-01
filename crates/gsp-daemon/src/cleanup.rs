@@ -29,14 +29,14 @@ fn version(dir: &Path) -> Option<Version> {
     Version::parse(name).ok()
 }
 
-fn manifest(dir: &Path, version: &Version) -> io::Result<String> {
+fn manifest(dir: &Path, header: &str) -> io::Result<String> {
     let path = dir.join(INSTALLED);
     if plain(dir)?.is_dir()
         && plain(&path)?.is_file()
         && !dir.join("graspace-files.txt").try_exists()?
     {
         let text = fs::read_to_string(path)?;
-        if text.lines().next() == Some(&format!("Graspace {version}")) {
+        if text.lines().next() == Some(header) {
             return Ok(text);
         }
     }
@@ -71,8 +71,8 @@ fn inventory(
     Ok(())
 }
 
-fn remove(dir: &Path, version: &Version) -> io::Result<()> {
-    let contents = manifest(dir, version)?;
+fn remove(dir: &Path, header: &str) -> io::Result<()> {
+    let contents = manifest(dir, header)?;
     let files = contents.lines().skip(1).map(Path::new).collect();
     let mut paths = Vec::new();
     inventory(dir, dir, &files, &mut paths)?;
@@ -95,16 +95,40 @@ fn sweep(root: &Path, current: &Version) -> io::Result<bool> {
     let mut candidates = Vec::new();
     for entry in fs::read_dir(root)? {
         let path = entry?.path();
-        if let Some(old) = version(&path)
+        let header = if let Some(old) = version(&path)
             && old.cmp_precedence(current).is_lt()
-            && plain(&path).is_ok_and(|m| m.is_dir())
+        {
+            format!("Graspace {old}")
+        } else if let Some(pin) = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_prefix("herdr-"))
+            && pin != gsp_herdr_client::VERSION
+            && Version::parse(pin).is_ok()
+        {
+            format!("herdr-core {pin}")
+        } else {
+            continue;
+        };
+        if plain(&path).is_ok_and(|m| m.is_dir())
             && plain(&path.join(INSTALLED)).is_ok_and(|m| m.is_file())
         {
-            candidates.push((path, old));
+            candidates.push((path, header));
         }
     }
     if candidates.is_empty() {
         return Ok(false);
+    }
+    // A daemon serving another data home can outlive an upgrade. Only the
+    // newest activated release can decide which runtime is obsolete.
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
+        if let Some(newer) = version(&path)
+            && newer.cmp_precedence(current).is_gt()
+            && manifest(&path, &format!("Graspace {newer}")).is_ok()
+        {
+            return Ok(false);
+        }
     }
     // The old server can outlive several daemons. Its helpers and any windows
     // have independent lifetimes, so inspect all executable paths, not just PIDs.
@@ -132,12 +156,16 @@ fn sweep(root: &Path, current: &Version) -> io::Result<bool> {
     Ok(retry)
 }
 
+pub(super) fn release(exe: &Path) -> Option<&Path> {
+    let depth = if cfg!(target_os = "macos") { 4 } else { 1 };
+    exe.ancestors().nth(depth)
+}
+
 pub(super) fn start() {
     let Ok(exe) = env::current_exe() else {
         return;
     };
-    let depth = if cfg!(target_os = "macos") { 4 } else { 1 };
-    let Some(dir) = exe.ancestors().nth(depth) else {
+    let Some(dir) = release(&exe) else {
         return;
     };
     let Some(current) = version(dir) else { return };
@@ -150,7 +178,7 @@ pub(super) fn start() {
         // Only the installer knows when rollback is no longer possible.
         let mut retry = Duration::from_secs(1);
         loop {
-            if manifest(&dir, &current).is_ok()
+            if manifest(&dir, &format!("Graspace {current}")).is_ok()
                 && matches!(sweep(dir.parent().unwrap(), &current), Ok(false))
             {
                 break;

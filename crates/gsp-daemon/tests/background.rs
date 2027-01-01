@@ -123,6 +123,9 @@ fn connect(home: &Path) -> io::Result<Client> {
 
 fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
+        Some("--wait-for-cleanup") => loop {
+            std::thread::park();
+        },
         Some("serve") => return stub(),
         Some("sound-daemon") => return sounds::daemon(),
         Some("--gsp-supervise") => return common::supervise(),
