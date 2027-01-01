@@ -539,6 +539,19 @@ impl Desktop {
                         .on_click(cx.listener(|this, _, _, cx| this.change_playground_folder(cx))),
                 ),
             ))
+            .child(row(
+                colors,
+                "Copy on select",
+                div(),
+                div().id("copy-on-select").test_support().child(
+                    toggle(colors, "copy-selection", "Copy on select")
+                        .checked(self.settings.copy_on_select)
+                        .on_click(cx.listener(|this, enabled: &bool, _, cx| {
+                            let enabled = *enabled;
+                            this.change(move |s| s.copy_on_select = enabled, cx)
+                        })),
+                ),
+            ))
             .child(heading(colors, "Application"))
             .child(row(
                 colors,

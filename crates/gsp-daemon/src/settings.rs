@@ -75,7 +75,7 @@ impl Client {
     }
 }
 
-const FORMAT: &[u8] = b"GSP-settings-2:";
+const FORMAT: &[u8] = b"GSP-settings-3:";
 
 pub fn load(home: &Path) -> io::Result<Settings> {
     Ok(crate::storage::load(&home.join("settings"), |bytes| {
@@ -86,8 +86,8 @@ pub fn load(home: &Path) -> io::Result<Settings> {
         }
         let value = match bytes.strip_prefix(FORMAT) {
             Some(payload) => crate::storage::decode(payload)?,
-            None => match bytes.strip_prefix(b"GSP-settings-1:") {
-                // Postcard stores fields in order. Version 2 appends a single bool.
+            None => match bytes.strip_prefix(b"GSP-settings-2:") {
+                // Postcard stores fields in order. Version 3 appends copy_on_select.
                 Some(payload) => crate::storage::decode(&[payload, &[1]].concat())?,
                 None => legacy(bytes)?,
             },
@@ -101,9 +101,10 @@ pub fn load(home: &Path) -> io::Result<Settings> {
     .unwrap_or_default())
 }
 
-// v0.3.0 stored positional enum indices, without a header.
+// Format 1 added a header to the v0.3.0 payload without changing its indices.
 fn legacy(bytes: &[u8]) -> io::Result<Settings> {
     use gsp_core::{AgentKind, ColorMode, NewButton, Theme};
+    let bytes = bytes.strip_prefix(b"GSP-settings-1:").unwrap_or(bytes);
     #[derive(serde::Deserialize)]
     enum Button {
         Unset,
@@ -145,6 +146,7 @@ fn legacy(bytes: &[u8]) -> io::Result<Settings> {
         font_size,
         notifications,
         notification_sounds: true,
+        copy_on_select: true,
         color_mode: match mode {
             0 => ColorMode::System,
             1 => ColorMode::Dark,

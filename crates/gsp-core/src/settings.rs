@@ -76,6 +76,7 @@ pub struct Settings {
     pub new_button: NewButton,
     pub notifications: bool,
     pub notification_sounds: bool,
+    pub copy_on_select: bool,
 }
 
 impl Settings {
@@ -117,6 +118,7 @@ impl Default for Settings {
             new_button: NewButton::Unset,
             notifications: true,
             notification_sounds: true,
+            copy_on_select: true,
         }
     }
 }
