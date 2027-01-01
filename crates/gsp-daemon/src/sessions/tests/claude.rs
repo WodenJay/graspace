@@ -133,6 +133,7 @@ fn claude_in_shell_follows_only_its_process_through_switches_and_exit() {
         t.command = None;
     });
     desk.tick();
+    assert_eq!(desk.row(session.id).state(), gsp_core::SessionState::Idle);
     let row = desk.row(session.id).session;
     assert!(row.running_agent().is_none());
     assert_eq!(row.agent.unwrap().conversation.as_deref(), Some(a));

@@ -78,6 +78,10 @@ fn chrome_text_meets_wcag_aa_even_on_selection() {
     for theme in gsp_core::Theme::ALL {
         let colors = Colors::for_theme(theme);
         assert_ne!(colors.surface, colors.menu_highlight, "{theme:?}");
+        for bg in [colors.side, colors.pane] {
+            let (a, b) = (luminance(colors.ended), luminance(bg));
+            assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5, "{theme:?}");
+        }
         let [empty, activity @ ..] = colors.usage_scale();
         for fg in activity {
             for bg in [empty, colors.pane] {
@@ -125,6 +129,69 @@ pub(super) fn symbol(row: &gsp_core::SessionRow) -> String {
         .agent
         .as_ref()
         .map_or_else(|| "terminal".into(), |agent| agent_symbol(agent.kind))
+}
+
+use gsp_core::{SessionRow, SessionState};
+
+fn session_color(row: &SessionRow, colors: Colors) -> u32 {
+    match row.state() {
+        SessionState::Ended => colors.ended,
+        SessionState::NeedsYou => colors.ink,
+        SessionState::Working | SessionState::Idle => colors.secondary,
+    }
+}
+
+pub(super) fn session_icon(row: &SessionRow, colors: Colors) -> impl IntoElement {
+    icon(symbol(row), session_color(row, colors))
+}
+
+pub(super) fn session_name(row: &SessionRow, colors: Colors) -> Div {
+    div()
+        .truncate()
+        .text_color(rgb(session_color(row, colors)))
+        .when(row.state() == SessionState::NeedsYou, |el| {
+            el.font_weight(FontWeight::MEDIUM)
+        })
+        .child(row.title().into_owned())
+}
+
+pub(super) fn marker(state: SessionState, colors: Colors) -> Option<AnyElement> {
+    use component::{Icon, IconName, Sizable};
+    let (label, mark) = match state {
+        SessionState::Idle | SessionState::Ended => return None,
+        SessionState::Working => (
+            "Working",
+            Icon::new(IconName::Loader)
+                .with_size(px(13.))
+                .text_color(rgb(colors.secondary))
+                .with_animation(
+                    "working",
+                    Animation::new(std::time::Duration::from_millis(1200)).repeat(),
+                    |icon, t| icon.transform(Transformation::rotate(percentage(t))),
+                )
+                .into_any_element(),
+        ),
+        SessionState::NeedsYou => (
+            "Needs you",
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(rgb(colors.done))
+                .into_any_element(),
+        ),
+    };
+    Some(
+        div()
+            .id("status")
+            .size(px(14.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(mark)
+            .tooltip(move |w, cx| component::tooltip::Tooltip::new(label).build(w, cx))
+            .into_any_element(),
+    )
 }
 
 pub(super) fn icon(name: impl std::fmt::Display, color: u32) -> impl IntoElement {

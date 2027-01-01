@@ -1,7 +1,7 @@
 use super::{
     Desktop,
     menus::Target,
-    view::{Keyboard, icon},
+    view::{Keyboard, icon, marker, session_icon, session_name},
     workspace_label,
 };
 use crate::tokens::{radius, space, type_size};
@@ -14,7 +14,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use gsp_core::{PLAYGROUND, SessionRow, Status};
+use gsp_core::{PLAYGROUND, SessionRow, SessionState, Status};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn age(row: &SessionRow, now: u64) -> String {
@@ -128,7 +128,7 @@ impl Desktop {
                     .child(div().mt(px(space::LG)).child(self.start_button(id, cx))),
             );
         } else if !groups.is_empty() {
-            if groups[0].0 == Status::None {
+            if groups[0].0 == SessionState::Idle {
                 content = content.child(
                     div()
                         .mt(px(space::XL))
@@ -140,19 +140,13 @@ impl Desktop {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64;
-            for (status, rows) in groups {
-                let (label, color) = match status {
-                    Status::Blocked => ("Needs you", colors.blocked),
-                    Status::Done => ("Finished", colors.done),
-                    Status::Working => ("Working", colors.ink),
-                    Status::None => ("Idle", colors.muted),
+            for (state, rows) in groups {
+                let label = match state {
+                    SessionState::NeedsYou => "Needs you",
+                    SessionState::Working => "Working",
+                    SessionState::Idle => "Idle",
+                    SessionState::Ended => continue,
                 };
-                let dot = div()
-                    .size(px(7.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(color))
-                    .when(status != Status::None, |dot| dot.bg(rgb(color)));
                 content = content
                     .child(
                         div()
@@ -161,7 +155,7 @@ impl Desktop {
                             .flex()
                             .items_center()
                             .gap(px(space::SM))
-                            .child(dot)
+                            .children(marker(state, colors))
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                             .child(
                                 div()
@@ -216,10 +210,8 @@ impl Desktop {
     ) -> impl IntoElement + use<> {
         let colors = self.colors();
         let id = row.session.id;
-        let blocked = row.status == Status::Blocked;
-        let conclusion = blocked || row.status == Status::Done;
+        let conclusion = row.state() == SessionState::NeedsYou;
         let line_height = space::COMPACT_PAGE;
-        let tint = move |alpha: u32| rgba(colors.blocked << 8 | alpha);
         div()
             .id(SharedString::from(format!("overview-session-{id}")))
             .keyboard(colors)
@@ -227,20 +219,7 @@ impl Desktop {
             .cursor_pointer()
             .rounded(px(radius::ROW))
             .py(px(space::SM))
-            .when(blocked, |el| {
-                el.p(px(space::ACTION_GAP))
-                    .mb(px(space::XS))
-                    .bg(tint(24))
-                    .border_1()
-                    .border_color(tint(64))
-            })
-            .hover(move |el| {
-                el.bg(if blocked {
-                    tint(40)
-                } else {
-                    rgba(colors.hover)
-                })
-            })
+            .hover(move |el| el.bg(rgba(colors.hover)))
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.open(id, w, cx);
             }))
@@ -249,20 +228,13 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap(px(space::ICON_GAP))
-                    .child(icon(super::view::symbol(row), colors.muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(row.title().into_owned()),
-                    )
+                    .child(session_icon(row, colors))
+                    .child(session_name(row, colors).flex_1().min_w_0())
                     .child(
                         div()
                             .flex_none()
                             .text_size(px(type_size::DETAIL))
-                            .text_color(rgb(if blocked {
+                            .text_color(rgb(if conclusion {
                                 colors.ink
                             } else {
                                 colors.secondary
