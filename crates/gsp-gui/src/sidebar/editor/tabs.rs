@@ -60,6 +60,7 @@ impl Desktop {
             browser.current = browser.current.saturating_sub(1);
         }
         browser.tab_scroll.scroll_to_item(browser.current);
+        self.keep_tabs(cx);
         self.pane_focus(cx).focus(w, cx);
         self.refresh_files(w, cx);
         cx.notify();
@@ -79,10 +80,14 @@ impl Desktop {
         }
         browser.tab_scroll.scroll_to_item(i);
         browser.content_focus(cx).focus(w, cx);
+        self.keep_tabs(cx);
         cx.notify();
     }
 
     fn tab_parent(&self, tab: &Tab) -> PathBuf {
+        if tab.key.1.is_absolute() {
+            return tab.key.1.parent().unwrap().to_owned();
+        }
         tab.tree
             .as_ref()
             .map(|t| &t.directory)

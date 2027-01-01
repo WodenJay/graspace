@@ -74,7 +74,9 @@ impl Desktop {
                         if let Some(Preview::Text(state)) = &tab.content {
                             tab.edits.dirty = state.read(cx).value() != tab.edits.baseline;
                         }
-                        if close && !tab.edits.dirty {
+                        let remove = close && !tab.edits.dirty;
+                        this.keep_tabs(cx);
+                        if remove {
                             this.remove_tab(i, w, cx);
                         } else {
                             this.refresh_files(w, cx);
@@ -156,6 +158,7 @@ impl Desktop {
                             tab.edits.changed = false;
                             tab.edits.original = None;
                             tab.content = None;
+                            this.keep_tabs(cx);
                             this.refresh_files(w, cx);
                         }
                     });

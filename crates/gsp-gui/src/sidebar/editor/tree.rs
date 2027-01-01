@@ -220,6 +220,7 @@ impl Desktop {
                 i
             };
             browser.tab_scroll.scroll_to_item(browser.current);
+            self.keep_tabs(cx);
         }
         self.refresh_files(w, cx);
         cx.notify();

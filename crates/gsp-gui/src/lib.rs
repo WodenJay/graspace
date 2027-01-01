@@ -70,7 +70,14 @@ pub fn run() -> anyhow::Result<()> {
     let hidden = hidden || std::env::var_os("GSP_TEST_BUNDLE").is_some();
     let reopening = std::env::var_os("GSP_UPGRADE_REOPEN").is_some();
     let startup = shell::open(reopening).and_then(|(client, rows, home)| {
-        Ok((client.settings()?, client.shells()?, client, rows, home))
+        Ok((
+            client.settings()?,
+            client.shells()?,
+            client.files()?.tabs()?,
+            client,
+            rows,
+            home,
+        ))
     });
     // The installer owns rollback and reports the failure in the previous version.
     if reopening && let Err(error) = startup {
@@ -109,7 +116,7 @@ pub fn run() -> anyhow::Result<()> {
                 cx.update(|cx| cx.quit());
             }
         };
-        let (mut settings, shells, client, rows, home) = match startup {
+        let (mut settings, shells, tabs, client, rows, home) = match startup {
             Ok(connected) => connected,
             Err(error) => {
                 let open = startup::show(error, hidden, cx);
@@ -161,7 +168,10 @@ pub fn run() -> anyhow::Result<()> {
             }
             fonts::resolve_saved(&mut settings, window, cx);
             cx.new(|cx| {
-                sidebar::Desktop::new(client, rows, settings, shells, sidebar_path, window, cx)
+                let mut desktop =
+                    sidebar::Desktop::new(client, rows, settings, shells, sidebar_path, window, cx);
+                desktop.restore_tabs(tabs, window, cx);
+                desktop
             })
         });
         cx.spawn(async move |cx| {

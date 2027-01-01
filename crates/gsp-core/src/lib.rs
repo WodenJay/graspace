@@ -343,7 +343,7 @@ pub enum Encoding {
     Gbk,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Document {
     pub encoding: Encoding,
     pub text: String,

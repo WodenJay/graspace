@@ -11,6 +11,7 @@ impl Tab {
     pub(super) fn display(
         &mut self,
         content: io::Result<FileContent>,
+        draft: Option<String>,
         w: &mut Window,
         cx: &mut Context<Desktop>,
     ) {
@@ -43,6 +44,8 @@ impl Tab {
                     _ => unreachable!(),
                 };
                 edits.baseline = text.clone().into();
+                edits.dirty = draft.is_some();
+                let text = draft.unwrap_or(text);
                 if let Some(Preview::Text(state)) = &self.content {
                     state.update(cx, |s, cx| {
                         if s.value().as_str() != text {
@@ -85,6 +88,7 @@ impl Tab {
                             if !tab.edits.dirty && tab.edits.changed {
                                 this.refresh_files(w, cx);
                             }
+                            this.keep_tabs(cx);
                             cx.notify();
                         }
                     },

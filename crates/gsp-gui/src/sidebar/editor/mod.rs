@@ -1,5 +1,6 @@
 mod chooser;
 mod page;
+mod recovery;
 mod save;
 mod tabs;
 mod tree;
@@ -85,6 +86,7 @@ pub(super) struct Browser {
     tab_scroll: ScrollHandle,
     tab_width: Pixels,
     reader: Option<Task<()>>,
+    checkpoint: Option<Task<()>>,
 }
 
 impl Browser {
@@ -108,6 +110,7 @@ impl Browser {
             tab_scroll: ScrollHandle::new(),
             tab_width: px(0.),
             reader: None,
+            checkpoint: None,
         }
     }
 
@@ -204,6 +207,12 @@ impl Request {
                 }
                 trees.insert(*id, entries);
             }
+        }
+        // An archived workspace is hidden, but its tabs still belong to their checkouts.
+        for (id, _) in &self.open {
+            trees
+                .entry(*id)
+                .or_insert_with(|| files.trees(*id).unwrap_or_default());
         }
         let resolve = |key: &Key| {
             location(
@@ -321,6 +330,7 @@ impl Desktop {
         }
         browser.tab_scroll.scroll_to_item(browser.current);
         browser.content_focus(cx).focus(w, cx);
+        self.keep_tabs(cx);
         self.refresh_files(w, cx);
         cx.notify();
     }
@@ -340,7 +350,7 @@ impl Desktop {
     }
 
     pub(super) fn sync_roots(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.editor.active && self.editor.roots.is_empty() {
+        if !self.editor.active && self.editor.roots.is_empty() && self.editor.tabs.is_empty() {
             return;
         }
         let roots: Vec<_> = self
@@ -351,22 +361,25 @@ impl Desktop {
         // The Playground can change directories without a change of name or id.
         let playground = &self.sidebar.workspace(gsp_core::PLAYGROUND).directory;
         if self.editor.roots != roots || self.editor.playground != *playground {
+            if !self.editor.playground.as_os_str().is_empty()
+                && self.editor.playground != *playground
+            {
+                for tab in &mut self.editor.tabs {
+                    if tab.key.0 == gsp_core::PLAYGROUND {
+                        tab.key.1 = self
+                            .editor
+                            .playground
+                            .join(location(&tab.key, tab.tree.as_ref()).1);
+                        tab.tree = None;
+                    }
+                }
+                self.editor.choices.remove(&gsp_core::PLAYGROUND);
+            }
             self.editor.playground.clone_from(playground);
             self.editor.roots = roots;
             let available = |id| self.editor.roots.iter().any(|r| r.0 == id);
             self.editor.expanded.retain(|(id, _)| available(*id));
             self.editor.choices.retain(|id, _| available(*id));
-            let current = self
-                .editor
-                .current()
-                .map(|t| location(&t.key, t.tree.as_ref()));
-            self.editor.tabs.retain(|t| available(t.key.0));
-            self.editor.current = self
-                .editor
-                .tabs
-                .iter()
-                .position(|t| Some(location(&t.key, t.tree.as_ref())) == current)
-                .unwrap_or(0);
             self.editor.tab_scroll.scroll_to_item(self.editor.current);
             self.refresh_files(w, cx);
         }
@@ -441,16 +454,20 @@ impl Desktop {
                                 }
                                 browser.choices.clone_from(&req.choices);
                                 for tab in &mut browser.tabs {
-                                    if let Some(tree) = trees[&tab.key.0].iter().find(|t| {
-                                        tab.tree.as_ref().map_or(t.own, |prev| t.path == prev.path)
-                                    }) {
+                                    if !tab.key.1.is_absolute()
+                                        && let Some(tree) = trees[&tab.key.0].iter().find(|t| {
+                                            tab.tree
+                                                .as_ref()
+                                                .map_or(t.own, |prev| t.path == prev.path)
+                                        })
+                                    {
                                         tab.tree = Some(tree.clone());
                                     }
                                 }
                                 browser.trees = trees;
                                 browser.set_rows(rows);
                                 for (tab, content) in browser.tabs.iter_mut().zip(contents) {
-                                    tab.display(content, w, cx);
+                                    tab.display(content, None, w, cx);
                                 }
                                 cx.notify();
                             })

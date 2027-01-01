@@ -30,7 +30,8 @@ Invoke-Window @(
     'key ctrl-w', 'wait ^W', 'key ctrl-tab', 'wait 1234', 'shown files-1',
     'double-click entry-1-crates/gsp-gui/src/sidebar/menus.rs', 'settle 16',
     'click entry-1-crates/gsp-gui/src/menus.rs', 'settle 16',
-    'shown tab-menus.rs — sidebar', 'shown tab-menus.rs — src', 'capture same-name'
+    'shown tab-menus.rs — sidebar', 'shown tab-menus.rs — src', 'capture same-name',
+    'key ctrl-w', 'settle', 'key ctrl-w', 'settle', 'absent editor-text'
 ) -Size '1273x869'
 
 $files = 1..8 | ForEach-Object { "tab-example-$_.rs" }

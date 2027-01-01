@@ -24,6 +24,7 @@ pub(super) enum Command {
     AutomaticUpdates(bool),
     CheckForUpdates,
     InstallUpdate(String),
+    StoreTabs(gsp_daemon::Tabs),
     Quit { confirmed: bool },
 }
 
@@ -82,6 +83,9 @@ impl Command {
         match self {
             Self::Edit(_) | Self::AutomaticUpdates(_) => {
                 |_| Some("Could not save settings. Try again.".into())
+            }
+            Self::StoreTabs(_) => {
+                |_| Some("Could not keep open tabs. Save your edits before closing.".into())
             }
             Self::Quit { .. } => |_| Some("Could not quit Graspace. Try again.".into()),
             // The updates page polls its own state, including an unreachable daemon.
@@ -210,6 +214,10 @@ impl Daemon for Connection {
             }
             Command::AutomaticUpdates(enabled) => {
                 Outcome::Updates(client.set_automatic_updates(enabled)?)
+            }
+            Command::StoreTabs(tabs) => {
+                client.files()?.store_tabs(&tabs)?;
+                Outcome::Updated
             }
             Command::CheckForUpdates => Outcome::Updates(client.check_for_updates()?),
             Command::InstallUpdate(version) => Outcome::Updates(client.install_update(&version)?),
@@ -379,7 +387,7 @@ impl Commands {
         if self.pending() && command.ignored_while_starting() {
             return;
         }
-        if !command.automatic() {
+        if !command.automatic() && !matches!(command, Command::StoreTabs(_)) {
             self.error = None;
         }
         let starts = command.starts();

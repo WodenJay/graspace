@@ -189,7 +189,9 @@ impl Desktop {
             this.update_viewing(window)
         })
         .detach();
-        cx.on_app_quit(|this, _| {
+        cx.on_release(|this, cx| this.flush_tabs(cx)).detach();
+        cx.on_app_quit(|this, cx| {
+            this.flush_tabs(cx);
             this.commands.close();
             async {}
         })
@@ -444,6 +446,9 @@ impl Desktop {
     }
 
     fn send(&mut self, command: Command, cx: &mut Context<Self>) {
+        if matches!(command, Command::Quit { .. } | Command::InstallUpdate(_)) {
+            self.flush_tabs(cx);
+        }
         self.commands.send(command);
         cx.notify();
     }
