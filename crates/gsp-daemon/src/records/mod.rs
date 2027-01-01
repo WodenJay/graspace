@@ -311,6 +311,14 @@ impl Records {
         }
     }
 
+    /// Some terminals report idle without advancing their turn counter.
+    pub fn next_turn(&self, id: u64) -> u64 {
+        self.organization
+            .completed
+            .get(&id)
+            .map_or(1, |done| done.turn.wrapping_add(1))
+    }
+
     /// False if this turn's completion is already known.
     pub fn finish_turn(&mut self, id: u64, turn: u64, unread: bool) -> bool {
         let completed = &mut self.organization.completed;

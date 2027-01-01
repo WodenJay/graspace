@@ -348,7 +348,7 @@ impl Terminals for Backend {
             if agent.restricted {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-            return rpc.run_with_args(&program, args, workspace);
+            return rpc.run_with_env(&program, args, workspace, &adapter.environment()?);
         }
         let program = selected.map_or_else(shell, |path| Ok(path.to_owned()))?;
         #[cfg(unix)]

@@ -1,0 +1,134 @@
+use super::*;
+
+const KIND: gsp_core::AgentKind = gsp_core::AgentKind(3);
+
+#[test]
+fn starts_bound_with_one_interrupt_and_image_paste() {
+    let mut desk = Desk::new();
+    let mut previous = String::new();
+    for _ in 0..2 {
+        let row = desk
+            .sessions
+            .create(desk.workspace.id, Some(KIND), None)
+            .unwrap();
+        let id = row.agent.unwrap().conversation.unwrap();
+        assert!(id.starts_with("ses_") && id.len() <= 32);
+        assert_ne!(id, previous);
+        assert_eq!(*desk.sessions.backend.args.borrow(), ["--session", &id]);
+        previous = id;
+    }
+    let adapter = gsp_agents::adapter(KIND).unwrap();
+    assert_eq!(adapter.required_commands(), ["opencode"]);
+    assert_eq!(adapter.stop_keys(), [b"\x03"]);
+    assert_eq!(adapter.paste_image(), Some(&b"\x16"[..]));
+}
+
+#[test]
+fn resume_requires_an_exact_current_record_even_in_wal() {
+    let mut desk = Desk::new();
+    let row = desk
+        .sessions
+        .create(desk.workspace.id, Some(KIND), None)
+        .unwrap();
+    let id = row.agent.unwrap().conversation.unwrap();
+    desk.sessions.backend.live.borrow_mut().clear();
+    let file = desk.home.path().join("adapter/opencode.db");
+    let missing = |desk: &mut Desk| {
+        let error = desk.sessions.reopen(row.id, false, None).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            gsp_core::Failure::ConversationNotFound.to_string()
+        );
+        assert_eq!(desk.sessions.backend.launched.get(), 1);
+    };
+    missing(&mut desk);
+    assert!(!file.exists());
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL; CREATE TABLE session(id TEXT PRIMARY KEY);
+        CREATE TABLE session_v2(id TEXT PRIMARY KEY);",
+    )
+    .unwrap();
+    db.execute("INSERT INTO session VALUES (?)", [&id]).unwrap();
+    db.execute("INSERT INTO session_v2 VALUES (?)", [id.to_uppercase()])
+        .unwrap();
+    missing(&mut desk);
+    db.execute("INSERT INTO session_v2 VALUES (?)", [&id])
+        .unwrap();
+    desk.sessions.reopen(row.id, false, None).unwrap().unwrap();
+    assert_eq!(*desk.sessions.backend.args.borrow(), ["--session", &id]);
+}
+
+fn report(desk: &mut Desk, terminal: &str, state: &str, id: &str) -> Vec<Notification> {
+    desk.set(terminal, |live| live.app = Some("opencode".into()));
+    desk.status(terminal, state, 0);
+    desk.print(
+        terminal,
+        &format!("\x1b]7501;state={state}{id}:app=opencode:title=UmV2aWV3\x1b\\"),
+    );
+    desk.tick()
+}
+
+#[test]
+fn direct_switches_only_on_keyed_activity_and_finishes_each_turn_once() {
+    let mut desk = Desk::new();
+    let first = desk
+        .sessions
+        .create(desk.workspace.id, Some(KIND), None)
+        .unwrap();
+    let original = first.agent.unwrap().conversation.unwrap();
+    let t = &first.terminal;
+    assert!(report(&mut desk, t, "idle", "").is_empty());
+    report(&mut desk, t, "working", "");
+    report(&mut desk, t, "idle", ":id=ses_other");
+    assert_eq!(desk.rows().len(), 1);
+    let alerts = report(&mut desk, t, "blocked", ":id=ses_other:kind=permission");
+    assert_eq!(alerts.len(), 1);
+    let second = alerts[0].session;
+    assert_ne!(second, first.id);
+    assert_eq!(desk.row(second).title(), "Review");
+    assert_eq!(desk.row(second).status, Status::Blocked);
+    for _ in 0..2 {
+        report(&mut desk, t, "working", ":id=ses_other");
+        desk.print(t, "\x1b]7501;clear:id=ses_other\x07");
+        let alerts = report(&mut desk, t, "idle", "");
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(
+            (alerts[0].session, alerts[0].status),
+            (second, Status::Done)
+        );
+        assert!(report(&mut desk, t, "idle", "").is_empty());
+        assert_eq!(desk.row(second).status, Status::Done);
+    }
+    desk.print(t, "\x1b]2;OC | Other tab\x07");
+    report(&mut desk, t, "idle", "");
+    assert_eq!(desk.row(second).title(), "Review");
+    desk.print(
+        t,
+        "\x1b]7501;state=working:id=ses_other:app=opencode\x07\x1b]7501;clear:id=ses_other\x07",
+    );
+    assert_eq!(report(&mut desk, t, "idle", "").len(), 1);
+    report(&mut desk, t, "working", &format!(":id={original}"));
+    assert_eq!(desk.row(first.id).status, Status::Working);
+    assert_eq!(desk.rows().len(), 2);
+}
+
+#[test]
+fn shell_reports_show_title_and_status_but_never_assume_a_selected_tab() {
+    let mut desk = Desk::new();
+    let shell = desk.start(false);
+    let t = &shell.terminal;
+    report(&mut desk, t, "working", ":id=ses_echo");
+    assert!(desk.row(shell.id).session.agent.is_none());
+    desk.set(t, |live| live.at_root = Some(false));
+    desk.print(t, "\x1b]2;OC | Review\x07");
+    report(&mut desk, t, "working", ":id=ses_other");
+    let row = desk.row(shell.id);
+    assert_eq!(row.title(), "Review");
+    assert_eq!(row.status, Status::Working);
+    let agent = row.session.agent.unwrap();
+    assert_eq!(agent.kind, KIND);
+    assert_eq!(agent.conversation, None);
+    assert!(desk.sessions.backend.args.borrow().is_empty());
+}

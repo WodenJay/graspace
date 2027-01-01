@@ -129,8 +129,21 @@ impl Connection {
     }
 
     pub fn run_with_args(&mut self, shell: &Path, args: &[&str], cwd: &Path) -> io::Result<String> {
+        self.run_with_env(shell, args, cwd, &[])
+    }
+
+    pub fn run_with_env(
+        &mut self,
+        shell: &Path,
+        args: &[&str],
+        cwd: &Path,
+        overrides: &[(&str, String)],
+    ) -> io::Result<String> {
         let key = config_variable();
         let mut env = serde_json::Map::new();
+        for (name, value) in overrides {
+            env.insert((*name).to_owned(), json!(value));
+        }
         let mut argv = Vec::new();
         if let Some(value) = std::env::var_os(key) {
             env.insert(key.to_owned(), json!(Path::new(&value)));

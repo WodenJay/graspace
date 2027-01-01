@@ -1,6 +1,7 @@
 mod claude;
 mod history;
 mod launcher;
+mod opencode;
 mod pi;
 pub use history::*;
 use std::{
@@ -21,8 +22,22 @@ pub struct Resume {
 #[derive(Clone)]
 pub enum Report {
     Title(Option<String>),
-    Clear { pid: u32, time: u64 },
-    Resume { pid: u32, time: u64, resume: Resume },
+    ShellTitle(Option<String>),
+    /// A keyed status identifies a conversation only on a single-conversation launch.
+    Activity {
+        id: Option<String>,
+        title: Option<String>,
+        working: bool,
+    },
+    Clear {
+        pid: u32,
+        time: u64,
+    },
+    Resume {
+        pid: u32,
+        time: u64,
+        resume: Resume,
+    },
 }
 
 #[derive(Default)]
@@ -72,6 +87,12 @@ pub fn reported(row: &gsp_core::Session, state: Option<&str>) -> gsp_core::Statu
 }
 
 pub trait Adapter {
+    fn finishes_on_idle(&self) -> bool {
+        false
+    }
+    fn environment(&self) -> io::Result<Vec<(&'static str, String)>> {
+        Ok(Vec::new())
+    }
     fn stop_keys(&self) -> &'static [&'static [u8]];
     fn paste_image(&self) -> Option<&'static [u8]>;
     /// An out-of-band listing, refreshed after terminal output.
@@ -103,7 +124,7 @@ pub trait Adapter {
     }
 }
 
-pub const ALL: &[&dyn Adapter] = &[DEFAULT, &claude::Claude];
+pub const ALL: &[&dyn Adapter] = &[DEFAULT, &claude::Claude, &opencode::OpenCode];
 
 pub fn adapter(kind: gsp_core::AgentKind) -> io::Result<&'static dyn Adapter> {
     ALL.iter()

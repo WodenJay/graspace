@@ -247,6 +247,27 @@ impl Observers {
         };
         match report {
             Report::Title(name) => Some(Event::Title(name)),
+            // Direct launches have keyed titles. A window title may already
+            // describe a different, still idle conversation.
+            Report::ShellTitle(name) => row
+                .running_agent()
+                .is_none_or(|a| a.launch != gsp_core::Launch::Direct)
+                .then_some(Event::Title(name)),
+            Report::Activity { id, title, working } => {
+                let state = live.get(&row.terminal)?;
+                let command = gsp_agents::adapter(kind).ok()?.required_commands()[0];
+                if state.app.as_deref() != Some(command) {
+                    return None;
+                }
+                // A shell launch may have multiple tabs; only show its terminal title.
+                if row
+                    .running_agent()
+                    .is_none_or(|a| a.launch != gsp_core::Launch::Direct)
+                {
+                    return Some(Event::Title(None));
+                }
+                Some(Event::Activity { id, title, working })
+            }
             Report::Clear { pid, .. } => in_foreground(pid).then_some(Event::Clear { pid }),
             Report::Resume { pid, resume, .. } => {
                 if !in_foreground(pid) {
@@ -321,7 +342,10 @@ impl Inbox {
         let pending = std::mem::take(&mut self.pending);
         let events = events.into_iter().map(|event| (now, event));
         for (since, event) in pending.into_iter().chain(events) {
-            if matches!(event.1, Report::Title(_)) {
+            if matches!(
+                event.1,
+                Report::Title(_) | Report::ShellTitle(_) | Report::Activity { .. }
+            ) {
                 reports.push(event);
             } else if let Some(offset) = offset(&event.1) {
                 if offset > self.offset {
@@ -345,7 +369,7 @@ fn accepted_offset(registry: &Accepted, terminal: &str, report: &Report) -> Opti
             (pid, time, Some((&resume.argv[..], resume.cwd.as_path())))
         }
         Report::Clear { pid, time } => (pid, time, None),
-        Report::Title(_) => return None,
+        Report::Title(_) | Report::ShellTitle(_) | Report::Activity { .. } => return None,
     };
     registry.offset(terminal, *pid, *time, command)
 }

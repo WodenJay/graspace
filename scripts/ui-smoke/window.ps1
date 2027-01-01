@@ -10,11 +10,12 @@ function Invoke-Window([string[]]$Steps, [string]$Size) {
         $start.Environment[$key] = $fixture
     }
     foreach ($key in @($start.Environment.Keys)) {
-        if ($key -like 'HC_*') { $start.Environment.Remove($key) | Out-Null }
+        if ($key -like 'HC_*' -or $key -like 'OPENCODE_*') { $start.Environment.Remove($key) | Out-Null }
     }
     $start.Environment['PI_CODING_AGENT_DIR'] = "$fixture/pi"
     $start.Environment['PI_CODING_AGENT_SESSION_DIR'] = "$fixture/pi/sessions"
     $start.Environment['GSP_HERDR'] = "$fixture/herdr/herdr-core.exe"
+    $start.Environment['OPENCODE_DB'] = "$fixture/opencode.db"
     $start.Environment['GSP_SMOKE'] = $screenshots
     $start.Environment['GSP_SMOKE_SIZE'] = $Size
     $start.Environment['CLAUDE_CONFIG_DIR'] = "$fixture/claude"

@@ -9,6 +9,11 @@ use std::time::{Duration, Instant};
 pub enum Event {
     /// Display text only, so nothing confirms it.
     Title(Option<String>),
+    Activity {
+        id: Option<String>,
+        title: Option<String>,
+        working: bool,
+    },
     Clear {
         pid: u32,
     },
@@ -93,6 +98,29 @@ impl Tracker {
             return;
         };
         match event {
+            Event::Activity { id, title, working } => {
+                if working {
+                    self.turn.working();
+                }
+                let Some(id) = id else { return };
+                let incoming = Agent {
+                    kind,
+                    conversation: Some(id),
+                    title: title.clone(),
+                    launch: agent.launch,
+                    ..Default::default()
+                };
+                let directory = records.at(terminal).unwrap().workspace.clone();
+                records.identify(terminal, incoming, directory, |other| {
+                    live.contains_key(other)
+                });
+                if let Some(title) = title
+                    && let Some(agent) = records.start_reporting(terminal, kind)
+                    && agent.duplicate.is_none()
+                {
+                    agent.title = Some(title);
+                }
+            }
             Event::Title(name) => {
                 if self.clear.is_none() && name.is_some() && agent.duplicate.is_none() {
                     agent.title = name;

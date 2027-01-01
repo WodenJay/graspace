@@ -1,3 +1,5 @@
+mod opencode;
+
 use super::*;
 use crate::backend::{Feed, Live};
 use gsp_agents::Conversations;
