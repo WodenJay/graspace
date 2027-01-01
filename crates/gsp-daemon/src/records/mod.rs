@@ -203,6 +203,7 @@ impl Records {
         if let Some(row) = self.rows.iter_mut().find(|row| row.id == id) {
             *row = session;
         } else {
+            self.organization.reveal(&session);
             self.rows.push(session);
             self.touch(id);
         }

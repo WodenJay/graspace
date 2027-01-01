@@ -168,7 +168,7 @@ impl Daemon for Connection {
                 }
             }
             Command::Restore(id) => {
-                client.organize(Organize::Unarchive(id))?;
+                client.organize(Organize::Reveal(id))?;
                 Outcome::Select(id)
             }
             Command::Manage(Action::Archive(target), confirmed) => {

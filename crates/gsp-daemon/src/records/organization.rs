@@ -195,6 +195,12 @@ impl Organization {
         }
     }
 
+    pub(super) fn reveal(&mut self, session: &Session) {
+        if session.workspace_id == PLAYGROUND {
+            self.playground_folded = false;
+        }
+    }
+
     pub fn set_archived(&mut self, session: &Session, archived: bool) {
         let id = session.id;
         if archived && self.selected == Some(id) {
@@ -204,9 +210,6 @@ impl Organization {
             self.labels.entry(id).or_default().pinned = false;
             self.archived.insert(id);
         } else {
-            if session.workspace_id == PLAYGROUND {
-                self.playground_folded = false;
-            }
             self.archived.remove(&id);
             self.archived_workspaces.remove(&session.workspace_id);
         }
@@ -271,12 +274,15 @@ impl Organization {
                 self.workspace(id)?;
                 self.select_workspace(id);
             }
-            Organize::Unarchive(id) => {
+            Organize::Unarchive(id) | Organize::Reveal(id) => {
                 let session = sessions
                     .iter()
                     .find(|s| s.id == id)
                     .ok_or("Unknown session")?;
                 self.set_archived(session, false);
+                if matches!(change, Organize::Reveal(_)) {
+                    self.reveal(session);
+                }
             }
             Organize::Rename(id, text) => {
                 self.labels.entry(session_id(id)?).or_default().name = Some(name(&text)?)

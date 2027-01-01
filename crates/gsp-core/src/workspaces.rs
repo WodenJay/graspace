@@ -183,4 +183,5 @@ pub enum Organize {
     Select(u64),
     TogglePlayground,
     SetPlaygroundDirectory(std::path::PathBuf),
+    Reveal(u64),
 }

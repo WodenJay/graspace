@@ -393,6 +393,10 @@ fn workspaces() -> io::Result<()> {
     assert_eq!(client.sidebar()?.selected_workspace, Some(playground.id));
     assert_eq!(client.create(playground.id)?.workspace, custom);
     assert!(client.sessions()?.contains(&shell));
+    client.organize(TogglePlayground)?;
+    assert!(client.archive(shell.id, true)?);
+    client.organize(Unarchive(shell.id))?;
+    assert!(client.sidebar()?.playground_folded);
     client.quit_all()
 }
 
