@@ -1,7 +1,7 @@
 //! Keeps running terminals, their observers and the saved records in step.
 use crate::{
     backend::{Backend, Terminals, busy},
-    conversations::{Observers, View},
+    conversations::{Exit, Observers, View},
     output::Output,
     records::{Store, relaunch},
 };
@@ -82,17 +82,21 @@ impl<B: Terminals> Sessions<B> {
         let notifications =
             self.observers
                 .drain(&self.backend, &mut self.records, &self.output, now)?;
-        while let Some((terminal, returned)) = self.observers.exited.last().cloned() {
+        while let Some((terminal, exit)) = self.observers.exited.last().cloned() {
             if let Some(row) = self.records.at(&terminal) {
                 if self.observers.conversations.unused(row) {
                     let id = row.id;
+                    let direct = row
+                        .agent
+                        .as_ref()
+                        .is_some_and(|a| a.launch == gsp_core::Launch::Direct);
                     self.records.change(|r| r.drop_agent(id))?;
-                    if !returned {
+                    if direct {
                         self.observers
                             .waiting
                             .insert(terminal, now + Duration::from_secs(1));
                     }
-                } else if returned {
+                } else if exit == Exit::ReturnedToShell {
                     let mut shell = row.clone();
                     shell.agent = None;
                     self.backend.stop_session(&shell, true)?;
@@ -282,7 +286,7 @@ impl<B: Terminals> Sessions<B> {
     /// Only shells need a submitted-line hint from the GUI. Agent menus,
     /// commands and queued prompts can all consume Enter without sending.
     pub fn line_submitted(&mut self, id: u64) -> io::Result<()> {
-        if self.records.get(id)?.running_agent().is_some() {
+        if self.records.get(id)?.agent.is_some() {
             return Ok(());
         }
         self.records.change(|r| r.touch(id))

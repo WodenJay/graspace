@@ -279,7 +279,7 @@ impl Desktop {
                 // An agent can start or exit without replacing the terminal pane.
                 if !close && let (Some(pane), Some(row)) = (&self.pane, self.sidebar.current()) {
                     pane.update(cx, |pane, _| {
-                        pane.running_agent = row.session.running_agent().map(|a| a.kind)
+                        pane.running_agent = row.session.agent.as_ref().map(|a| a.kind)
                     });
                 }
                 if close && self.pane.take().is_some() {

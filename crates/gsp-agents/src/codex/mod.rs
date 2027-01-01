@@ -30,6 +30,52 @@ impl Adapter for Codex {
     fn paste_image(&self) -> Option<&'static [u8]> {
         Some(b"\x16")
     }
+    fn npm_script(&self) -> &'static str {
+        "/codex/bin/codex.js"
+    }
+    fn one_off(&self, args: &[String]) -> bool {
+        let options = &[
+            "-m",
+            "--model",
+            "-c",
+            "--config",
+            "-p",
+            "--profile",
+            "-s",
+            "--sandbox",
+            "-a",
+            "--ask-for-approval",
+            "-C",
+            "--cd",
+            "-i",
+            "--image",
+            "--enable",
+            "--disable",
+            "--remote",
+            "--remote-auth-token-env",
+            "--local-provider",
+            "--add-dir",
+        ];
+        let commands = &[
+            "exec",
+            "e",
+            "review",
+            "login",
+            "logout",
+            "mcp",
+            "mcp-server",
+            "app-server",
+            "completion",
+            "sandbox",
+            "debug",
+            "apply",
+            "a",
+            "cloud",
+            "features",
+            "help",
+        ];
+        crate::one_off(args, options, commands, &[])
+    }
     fn required_commands(&self) -> &'static [&'static str] {
         &["codex"]
     }
@@ -96,7 +142,7 @@ impl History for Home {
         };
         let result = locks::held(root, row, owns);
         if let crate::Attribution::Known(pid, identity) = result {
-            if row.running_agent().is_some_and(|a| {
+            if row.agent.as_ref().is_some_and(|a| {
                 a.conversation.as_ref() == Some(&identity.id)
                     && a.reporter == Some(pid)
                     && (!changed || a.title.is_some())

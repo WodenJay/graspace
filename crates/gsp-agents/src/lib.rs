@@ -67,7 +67,7 @@ impl Parser {
                     // Clear reports share a wire format. Titles can also overlap
                     // until the foreground process tells us which agent sent one.
                     for adapter in ALL {
-                        if row.running_agent().is_none_or(|a| a.kind == adapter.kind())
+                        if row.agent.as_ref().is_none_or(|a| a.kind == adapter.kind())
                             && let Some(event) = adapter.parse(text, &row.workspace)
                         {
                             report((adapter.kind(), event));
@@ -88,7 +88,8 @@ impl Parser {
 }
 
 pub fn reported(row: &gsp_core::Session, state: Option<&str>) -> gsp_core::Status {
-    row.running_agent()
+    row.agent
+        .as_ref()
         .and_then(|agent| adapter(agent.kind).ok())
         .zip(state)
         .map_or(gsp_core::Status::None, |(adapter, status)| {
@@ -103,7 +104,36 @@ pub fn command_matches(program: &str, name: &str) -> bool {
         })
 }
 
+// An option value can itself look like a subcommand. Only the first
+// positional argument before "--" can name a command.
+fn one_off(args: &[String], options: &[&str], commands: &[&str], flags: &[&str]) -> bool {
+    let mut args = args.iter().map(String::as_str);
+    let mut positional = false;
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        if arg.starts_with('-') {
+            let key = arg.split_once('=').map_or(arg, |(key, _)| key);
+            if matches!(key, "--version" | "-v" | "-V" | "--help" | "-h") || flags.contains(&key) {
+                return true;
+            }
+            if options.contains(&arg) {
+                args.next();
+            }
+        } else if !positional {
+            if commands.contains(&arg) {
+                return true;
+            }
+            positional = true;
+        }
+    }
+    false
+}
+
 pub trait Adapter {
+    fn npm_script(&self) -> &'static str;
+    fn one_off(&self, args: &[String]) -> bool;
     fn finishes_on_idle(&self) -> bool {
         false
     }

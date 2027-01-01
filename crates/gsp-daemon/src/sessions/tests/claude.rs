@@ -23,11 +23,7 @@ fn claude_exit_counts_only_user_messages() {
             json!({"sessionId": id,"type":"user","message":{"content":text}}).to_string(),
         )
         .unwrap();
-        desk.sessions.backend.stop_session(&row, true).unwrap();
-        desk.tick();
-        let after = desk.row(row.id);
-        assert_eq!(after.live, !used);
-        assert_eq!(after.session.agent.is_some(), used);
+        desk.check_exit(&row, used);
     }
 }
 

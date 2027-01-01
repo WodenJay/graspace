@@ -14,6 +14,32 @@ impl Adapter for Pi {
     fn paste_image(&self) -> Option<&'static [u8]> {
         Some(b"\x16")
     }
+    fn npm_script(&self) -> &'static str {
+        "/pi-coding-agent/dist/cli.js"
+    }
+    fn one_off(&self, args: &[String]) -> bool {
+        let options = &[
+            "--provider",
+            "--model",
+            "--thinking",
+            "--models",
+            "--api-key",
+            "--session",
+            "--session-dir",
+            "--tools",
+            "--system-prompt",
+            "--append-system-prompt",
+            "-e",
+            "--extension",
+        ];
+        let commands = &["install", "remove", "update", "list", "config"];
+        crate::one_off(
+            args,
+            options,
+            commands,
+            &["-p", "--print", "--list-models", "--export", "--mode"],
+        )
+    }
     fn required_commands(&self) -> &'static [&'static str] {
         &["pi", "node"]
     }

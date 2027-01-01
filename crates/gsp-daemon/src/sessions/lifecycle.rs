@@ -18,7 +18,7 @@ fn retire(
     let unused: Vec<_> = records
         .rows()
         .iter()
-        .filter(|row| !row.is_dormant() && conversations.unused(row))
+        .filter(|row| conversations.unused(row))
         .map(|r| r.id)
         .collect();
     records.change(|r| {
@@ -170,7 +170,7 @@ impl<B: Terminals> Sessions<B> {
         }
         self.records.change(|r| {
             for row in &rows {
-                if !row.is_dormant() && self.observers.conversations.unused(row) {
+                if self.observers.conversations.unused(row) {
                     r.drop_agent(row.id);
                 }
             }

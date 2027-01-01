@@ -48,7 +48,7 @@ pub struct Backend {
 }
 
 pub fn busy(session: &Session, live: &LiveTerminal) -> bool {
-    if session.running_agent().is_some() {
+    if session.agent.is_some() {
         matches!(
             gsp_agents::reported(session, live.status.as_deref()),
             gsp_core::Status::Working | gsp_core::Status::Blocked
@@ -243,7 +243,7 @@ impl Backend {
         let mut keyboards: Vec<_> = agents
             .into_iter()
             .filter_map(|(row, live)| {
-                let keys = gsp_agents::adapter(row.running_agent()?.kind)
+                let keys = gsp_agents::adapter(row.agent.as_ref()?.kind)
                     .ok()?
                     .stop_keys();
                 let keyboard = self
@@ -449,7 +449,7 @@ impl Terminals for Backend {
         if !confirmed && busy(session, &live) {
             return Ok(false);
         }
-        if session.running_agent().is_some() {
+        if session.agent.is_some() {
             drop(rpc);
             self.interrupt_agents([(session, &live)]);
             rpc = self.control()?;
@@ -466,11 +466,7 @@ impl Terminals for Backend {
             };
             let _ = rpc.send(terminal, exit);
         }
-        let attempts = if session.running_agent().is_some() {
-            120
-        } else {
-            20
-        };
+        let attempts = if session.agent.is_some() { 120 } else { 20 };
         for _ in 0..attempts {
             std::thread::sleep(Duration::from_millis(25));
             if !rpc.live_terminals()?.contains_key(terminal) {
@@ -487,7 +483,7 @@ impl Terminals for Backend {
         let live = rpc.live_terminals()?;
         let agents: Vec<_> = sessions
             .iter()
-            .filter(|s| s.running_agent().is_some() && live.contains_key(&s.terminal))
+            .filter(|s| s.agent.is_some() && live.contains_key(&s.terminal))
             .collect();
         if !agents.is_empty() {
             drop(rpc);

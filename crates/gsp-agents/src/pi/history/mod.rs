@@ -230,7 +230,8 @@ impl crate::Messages for Messages {
 
     fn sent(&mut self, row: &gsp_core::Session) -> bool {
         let Some(id) = row
-            .running_agent()
+            .agent
+            .as_ref()
             .filter(|a| a.duplicate.is_none())
             .and_then(|a| a.conversation.as_ref())
         else {

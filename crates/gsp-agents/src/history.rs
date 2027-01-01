@@ -184,7 +184,8 @@ impl Conversations {
         let Some(agent) = &row.agent else {
             return false;
         };
-        !agent.unverified
+        !row.is_dormant()
+            && !agent.unverified
             && agent.duplicate.is_none()
             && self.get(agent.kind).and_then(|history| {
                 history.has_user_message(&row.workspace, agent.conversation.as_deref())

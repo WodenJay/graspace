@@ -21,11 +21,7 @@ fn opencode_exit_counts_only_user_messages() {
             db.execute("INSERT INTO session_message VALUES (?, 'user')", [id])
                 .unwrap();
         }
-        desk.sessions.backend.stop_session(&row, true).unwrap();
-        desk.tick();
-        let after = desk.row(row.id);
-        assert_eq!(after.live, !used);
-        assert_eq!(after.session.agent.is_some(), used);
+        desk.check_exit(&row, used);
     }
 }
 
@@ -177,7 +173,7 @@ fn idle_shell_launch_is_recognized_by_process_not_title_alone() {
     desk.print(t, "redraw");
     desk.tick();
     let row = desk.row(shell.id);
-    assert_eq!(row.session.running_agent().unwrap().kind, KIND);
+    assert_eq!(row.session.agent.as_ref().unwrap().kind, KIND);
     assert_eq!(conversation(&row), None);
 }
 

@@ -25,6 +25,14 @@ pub struct Change {
 }
 
 impl Turn {
+    // Returning to a shell keeps the same pane and its view lease.
+    pub fn reset(&mut self) {
+        *self = Self {
+            viewed: std::mem::take(&mut self.viewed),
+            ..Self::default()
+        };
+    }
+
     pub fn working(&mut self) {
         self.working = true;
     }
@@ -79,7 +87,8 @@ impl Turn {
     ) -> bool {
         let status = gsp_agents::reported(row, state.and_then(|s| s.status.as_deref()));
         if row
-            .running_agent()
+            .agent
+            .as_ref()
             .and_then(|a| gsp_agents::adapter(a.kind).ok())
             .is_some_and(|a| a.finishes_on_idle())
         {
@@ -114,7 +123,7 @@ impl Turn {
         let repeated = turn.is_some() && self.done == turn;
         self.done = turn;
         self.status = Status::None;
-        if row.running_agent().is_none() {
+        if row.agent.is_none() {
             return false;
         }
         self.status = status;

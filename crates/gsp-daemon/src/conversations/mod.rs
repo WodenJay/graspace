@@ -38,6 +38,12 @@ struct Viewed {
     attention: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    TerminalClosed,
+    ReturnedToShell,
+}
+
 pub struct Observers {
     pub(crate) conversations: Conversations,
     terminals: HashMap<String, Observer>,
@@ -46,7 +52,7 @@ pub struct Observers {
     // The feeds have moved past these, so both outlive a failed check.
     due: Vec<(String, Vec<Tagged>)>,
     notifications: Vec<Notification>,
-    pub exited: Vec<(String, bool)>,
+    pub exited: Vec<(String, Exit)>,
     pub waiting: HashMap<String, Instant>,
 }
 
@@ -223,7 +229,7 @@ impl Observers {
                         &live,
                         now,
                         |row| {
-                            let kind = row.running_agent().map(|a| a.kind);
+                            let kind = row.agent.as_ref().map(|a| a.kind);
                             if messages.as_ref().map(|m| m.0) != kind {
                                 *messages = kind
                                     .and_then(|k| Some((k, self.conversations.get(k)?.messages())));
@@ -233,7 +239,7 @@ impl Observers {
                     ));
                     if let Some(agent) = records.at(&terminal).and_then(|r| r.agent.as_ref()) {
                         match live.get(&terminal) {
-                            None => self.exited.push((terminal, false)),
+                            None => self.exited.push((terminal, Exit::TerminalClosed)),
                             Some(state)
                                 if state.at_root == Some(true)
                                     && let gsp_core::Launch::InShell(pid) = agent.launch
@@ -242,8 +248,8 @@ impl Observers {
                                         .reporter
                                         .is_some_and(|p| p != pid && terminals.alive(p)) =>
                             {
-                                self.exited.push((terminal, true));
-                                observer.tracker = Tracker::default();
+                                self.exited.push((terminal, Exit::ReturnedToShell));
+                                observer.tracker.turn.reset();
                                 observer.messages = None;
                             }
                             _ => {}
@@ -252,8 +258,8 @@ impl Observers {
                 }
             });
         }
-        for (terminal, returned) in &self.exited {
-            if !returned {
+        for (terminal, exit) in &self.exited {
+            if *exit == Exit::TerminalClosed {
                 self.terminals.remove(terminal);
             }
         }
@@ -325,7 +331,8 @@ impl Observers {
             // describe a different, still idle conversation.
             Report::ShellTitle(_)
                 if row
-                    .running_agent()
+                    .agent
+                    .as_ref()
                     .is_some_and(|a| a.launch == gsp_core::Launch::Direct) =>
             {
                 None
@@ -338,7 +345,8 @@ impl Observers {
                 }
                 // A shell launch may have multiple tabs; only show its terminal title.
                 if row
-                    .running_agent()
+                    .agent
+                    .as_ref()
                     .is_none_or(|a| a.launch != gsp_core::Launch::Direct)
                 {
                     return Some(Event::Activity {
@@ -350,7 +358,7 @@ impl Observers {
                 Some(Event::Activity { id, title, working })
             }
             Report::TerminalTitle(name) | Report::ShellTitle(name) => {
-                if row.running_agent().is_none() {
+                if row.agent.is_none() {
                     let state = live.get(&row.terminal)?;
                     let program = state
                         .command
@@ -377,7 +385,13 @@ impl Observers {
                     .identify(&row.workspace, &resume);
                 Some(match identity {
                     Some(identity) => Event::Conversation { pid, identity },
-                    None if row.agent.as_ref().is_some_and(|a| a.kind == kind) => Event::Unverified,
+                    // The first report can precede the next process scan.
+                    None if row.agent.as_ref().is_some_and(|a| a.kind == kind)
+                        || query::recognized(live.get(&row.terminal)?)
+                            .is_some_and(|a| a.kind() == kind) =>
+                    {
+                        Event::Unverified
+                    }
                     None => return None,
                 })
             }

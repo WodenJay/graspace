@@ -86,10 +86,6 @@ impl Session {
     pub fn is_dormant(&self) -> bool {
         self.terminal.is_empty()
     }
-
-    pub fn running_agent(&self) -> Option<&Agent> {
-        self.agent.as_ref()
-    }
 }
 
 /// Display state. Status retains the reason for attention.

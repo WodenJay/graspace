@@ -33,6 +33,48 @@ impl Adapter for OpenCode {
     fn paste_image(&self) -> Option<&'static [u8]> {
         Some(b"\x16")
     }
+    fn npm_script(&self) -> &'static str {
+        "/opencode-ai/bin/opencode"
+    }
+    fn one_off(&self, args: &[String]) -> bool {
+        let options = &[
+            "--log-level",
+            "--port",
+            "--hostname",
+            "--mdns-domain",
+            "--cors",
+            "-m",
+            "--model",
+            "-s",
+            "--session",
+            "--agent",
+            "--prompt",
+        ];
+        let commands = &[
+            "run",
+            "serve",
+            "web",
+            "models",
+            "auth",
+            "agent",
+            "mcp",
+            "export",
+            "import",
+            "stats",
+            "session",
+            "db",
+            "acp",
+            "upgrade",
+            "uninstall",
+            "debug",
+            "providers",
+            "github",
+            "pr",
+            "completion",
+            "help",
+        ];
+        crate::one_off(args, options, commands, &[])
+    }
     fn required_commands(&self) -> &'static [&'static str] {
         &["opencode"]
     }

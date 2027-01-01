@@ -164,6 +164,10 @@ fn one_off_commands_never_take_over_a_shell() {
         &["claude", "--version"][..],
         &["claude", "-p", "hello"],
         &["codex", "exec"],
+        &["codex", "--model", "MODEL", "exec", "hello"],
+        &["claude", "--model=opus", "mcp", "list"],
+        &["opencode", "--log-level", "INFO", "run"],
+        &["pi", "--provider", "example", "list"],
         &["opencode", "run"],
         &["node", "/lib/pi-coding-agent/dist/cli.js", "--print"],
     ] {
@@ -187,15 +191,52 @@ fn one_off_commands_never_take_over_a_shell() {
 }
 
 #[test]
+fn typed_pi_keeps_resume_when_its_first_report_is_unreadable() {
+    let mut desk = Desk::new();
+    let row = desk.start(false);
+    desk.enter_pi();
+    desk.report("t1", &desk.resume("missing"));
+    desk.set("t1", |t| t.at_root = Some(true));
+    desk.tick();
+    let after = desk.row(row.id);
+    assert!(!after.live && after.session.agent.is_some());
+    assert_eq!(conversation(&after), None);
+}
+
+#[test]
+fn a_shell_that_exits_with_an_unused_agent_stays_ended() {
+    let mut desk = Desk::new();
+    let row = desk.start(false);
+    desk.enter_pi();
+    desk.tick();
+    assert!(desk.row(row.id).session.agent.is_some());
+    desk.sessions.backend.stop_session(&row, true).unwrap();
+    desk.tick();
+    let after = desk.row(row.id);
+    assert!(!after.live && after.session.agent.is_none());
+}
+
+#[test]
+fn a_view_stays_active_when_an_unused_agent_returns_to_the_shell() {
+    let mut desk = Desk::new();
+    let row = desk.start(false);
+    let _view = desk.sessions.view(row.id).unwrap();
+    desk.enter_pi();
+    desk.tick();
+    desk.set("t1", |t| t.at_root = Some(true));
+    desk.tick();
+    desk.enter_pi();
+    desk.status("t1", "done", 1);
+    assert!(desk.tick().is_empty());
+    assert_eq!(desk.row(row.id).status, Status::None);
+}
+
+#[test]
 fn typed_pi_survives_suspension_then_reuses_the_shell() {
     let mut desk = Desk::new();
     let row = desk.start(false);
     for _ in 0..2 {
-        desk.set("t1", |t| {
-            t.command = Some("pi".into());
-            t.at_root = Some(false);
-        });
-        desk.print("t1", "redraw");
+        desk.enter_pi();
         desk.tick();
         assert_eq!(
             desk.row(row.id).session.agent.unwrap().kind,
@@ -305,6 +346,22 @@ impl Desk {
                 None,
             )
             .unwrap()
+    }
+
+    fn check_exit(&mut self, row: &Session, used: bool) {
+        self.sessions.backend.stop_session(row, true).unwrap();
+        self.tick();
+        let after = self.row(row.id);
+        assert_eq!(after.live, !used);
+        assert_eq!(after.session.agent.is_some(), used);
+    }
+
+    fn enter_pi(&self) {
+        self.set("t1", |t| {
+            t.command = Some("pi".into());
+            t.at_root = Some(false);
+        });
+        self.print("t1", "redraw");
     }
 
     fn tick(&mut self) -> Vec<Notification> {
@@ -435,7 +492,7 @@ fn conversation(row: &SessionRow) -> Option<&str> {
 #[test]
 fn a_running_agent_supplies_its_stop_and_image_keys() {
     let session = Desk::new().start(true);
-    let adapter = gsp_agents::adapter(session.running_agent().unwrap().kind).unwrap();
+    let adapter = gsp_agents::adapter(session.agent.as_ref().unwrap().kind).unwrap();
     assert_eq!(adapter.stop_keys(), &[&b"\x03"[..], &b"\x03"[..]]);
     assert_eq!(adapter.paste_image(), Some(&b"\x16"[..]));
 }
@@ -644,7 +701,7 @@ fn a_finished_turn_stays_read_in_the_next_daemon() {
     let read = desk.row(id);
     assert_eq!(read.status, Status::None);
     assert_eq!(
-        read.session.running_agent().unwrap().kind,
+        read.session.agent.as_ref().unwrap().kind,
         gsp_agents::DEFAULT.kind()
     );
     assert!(read.activity.since_ms > Some(1), "idle since it was read");
@@ -840,15 +897,17 @@ fn clearing_then_exiting_keeps_only_the_first_conversation() {
 
 #[test]
 fn npm_launchers_show_the_agent_before_it_reports() {
-    for (index, script) in [
-        r"C:\npm\@mariozechner\pi-coding-agent\dist\cli.js",
-        "/lib/@anthropic-ai/claude-code/cli.js",
-        "/lib/@openai/codex/bin/codex.js",
-        "/lib/opencode-ai/bin/opencode",
-    ]
-    .iter()
-    .enumerate()
-    {
+    use gsp_core::AgentKind;
+    for (script, kind, returns_to_shell) in [
+        (
+            r"C:\npm\@mariozechner\pi-coding-agent\dist\cli.js",
+            gsp_agents::DEFAULT.kind(),
+            true,
+        ),
+        ("/lib/@anthropic-ai/claude-code/cli.js", AgentKind(1), false),
+        ("/lib/@openai/codex/bin/codex.js", AgentKind(2), false),
+        ("/lib/opencode-ai/bin/opencode", AgentKind(3), false),
+    ] {
         let mut desk = Desk::new();
         let shell = desk.start(false);
         desk.sessions
@@ -861,18 +920,15 @@ fn npm_launchers_show_the_agent_before_it_reports() {
         });
         desk.print("t1", "redraw");
         desk.tick();
-        assert_eq!(
-            desk.row(shell.id).session.agent.unwrap().kind,
-            gsp_agents::ALL[index].kind()
-        );
+        assert_eq!(desk.row(shell.id).session.agent.unwrap().kind, kind);
         desk.set("t1", |t| {
             t.at_root = Some(true);
             t.command = None;
         });
         desk.tick();
         let after = desk.row(shell.id);
-        assert_eq!(after.live, index == 0);
-        assert_eq!(after.session.agent.is_none(), index == 0);
+        assert_eq!(after.live, returns_to_shell);
+        assert_eq!(after.session.agent.is_none(), returns_to_shell);
     }
 }
 

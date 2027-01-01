@@ -24,11 +24,7 @@ fn codex_exit_counts_only_user_messages() {
         desk.report("t1", &Wire::new(&cwd, &["/bin/codex", "resume", A]));
         desk.tick();
         assert_eq!(conversation(&desk.row(row.id)), Some(A));
-        desk.sessions.backend.stop_session(&row, true).unwrap();
-        desk.tick();
-        let after = desk.row(row.id);
-        assert_eq!(after.live, !used);
-        assert_eq!(after.session.agent.is_some(), used);
+        desk.check_exit(&row, used);
     }
 }
 
@@ -74,10 +70,7 @@ fn typed_command_ends_its_shell_even_without_an_id() {
     desk.print(terminal, "redraw");
     desk.status(terminal, "working", 0);
     desk.tick();
-    assert_eq!(
-        desk.row(row.id).session.running_agent().unwrap().kind,
-        CODEX
-    );
+    assert_eq!(desk.row(row.id).session.agent.as_ref().unwrap().kind, CODEX);
     assert_eq!(desk.row(row.id).status, Status::Working);
     desk.print(terminal, "\x1b]2;Investigate retries\x07");
     desk.status(terminal, "blocked", 0);

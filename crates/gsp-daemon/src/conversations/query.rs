@@ -4,103 +4,42 @@ use gsp_core::{AgentKind, Session};
 use gsp_herdr_client::LiveTerminal;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+pub(super) fn recognized(live: &LiveTerminal) -> Option<&'static dyn gsp_agents::Adapter> {
+    let name = std::path::Path::new(live.command.as_deref()?)
+        .file_name()?
+        .to_str()?;
+    gsp_agents::ALL.iter().copied().find(|a| {
+        gsp_agents::command_matches(name, a.required_commands()[0])
+            || a.recognizes(name, live.app.as_deref())
+    })
+}
+
 /// Resolve npm launchers without treating the runtime itself as an agent.
 /// A one-shot command must not claim the shell, even via terminal reports.
 fn interactive(live: &mut LiveTerminal, argv: &[String]) -> bool {
+    let Some(command) = live
+        .command
+        .as_deref()
+        .and_then(|s| std::path::Path::new(s).file_name()?.to_str())
+    else {
+        return true;
+    };
     let mut args = argv.get(1..).unwrap_or_default();
-    if live.command.as_deref().is_some_and(|name| {
-        gsp_agents::command_matches(name, "node") || gsp_agents::command_matches(name, "bun")
-    }) && let Some(script) = args.first()
-    {
-        let script = script.replace('\\', "/");
-        let program = if script.ends_with("/pi-coding-agent/dist/cli.js") {
-            Some("pi")
-        } else if script.ends_with("/claude-code/cli.js") {
-            Some("claude")
-        } else if script.ends_with("/codex/bin/codex.js") {
-            Some("codex")
-        } else if script.ends_with("/opencode-ai/bin/opencode") {
-            Some("opencode")
-        } else {
-            None
+    if gsp_agents::command_matches(command, "node") || gsp_agents::command_matches(command, "bun") {
+        let Some((script, rest)) = args.split_first() else {
+            return true;
         };
-        if let Some(program) = program {
-            live.command = Some(program.into());
-            args = &args[1..];
-        }
+        let script = script.replace('\\', "/");
+        let Some(adapter) = gsp_agents::ALL
+            .iter()
+            .find(|a| script.ends_with(a.npm_script()))
+        else {
+            return true;
+        };
+        live.command = Some(adapter.required_commands()[0].into());
+        args = rest;
     }
-    let command = live.command.as_deref().unwrap_or_default();
-    let is = |name| gsp_agents::command_matches(command, name);
-    if args.iter().any(|s| {
-        matches!(
-            s.as_str(),
-            "--version"
-                | "-v"
-                | "-V"
-                | "--help"
-                | "-h"
-                | "--print"
-                | "--list-models"
-                | "--export"
-                | "--mode"
-        ) || s.starts_with("--print=")
-            || s.starts_with("--mode=")
-            || (s == "-p" && !is("codex") && !is("opencode"))
-    }) {
-        return false;
-    }
-    let first = args.first().map(String::as_str).unwrap_or_default();
-    !(is("codex")
-        && matches!(
-            first,
-            "exec"
-                | "e"
-                | "review"
-                | "login"
-                | "logout"
-                | "mcp"
-                | "mcp-server"
-                | "app-server"
-                | "completion"
-                | "sandbox"
-                | "debug"
-                | "apply"
-                | "cloud"
-                | "features"
-                | "help"
-        )
-        || is("opencode")
-            && matches!(
-                first,
-                "run"
-                    | "serve"
-                    | "web"
-                    | "models"
-                    | "auth"
-                    | "agent"
-                    | "mcp"
-                    | "export"
-                    | "import"
-                    | "stats"
-                    | "session"
-                    | "db"
-                    | "acp"
-                    | "upgrade"
-                    | "uninstall"
-            )
-        || is("claude")
-            && matches!(
-                first,
-                "agents"
-                    | "auth"
-                    | "doctor"
-                    | "install"
-                    | "mcp"
-                    | "plugin"
-                    | "setup-token"
-                    | "update"
-            )
-        || is("pi") && matches!(first, "install" | "remove" | "update" | "list" | "config"))
+    !recognized(live).is_some_and(|a| a.one_off(args))
 }
 
 #[derive(Default)]
@@ -174,7 +113,7 @@ impl Query {
         let Some(owner) = live.foreground_pid else {
             return;
         };
-        let running = row.running_agent();
+        let running = row.agent.as_ref();
         if !running.is_some_and(|a| a.launch == gsp_core::Launch::Direct)
             && live.at_root != Some(false)
         {
@@ -186,10 +125,7 @@ impl Query {
             .as_deref()
             .and_then(|name| std::path::Path::new(name).file_name()?.to_str());
         let matches = |command: &str| name.is_some_and(|s| gsp_agents::command_matches(s, command));
-        let recognized = gsp_agents::ALL.iter().copied().find(|a| {
-            matches(a.required_commands()[0])
-                || name.is_some_and(|command| a.recognizes(command, live.app.as_deref()))
-        });
+        let recognized = recognized(live);
         if running.is_none()
             && let Some(adapter) = recognized
         {

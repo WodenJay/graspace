@@ -148,7 +148,7 @@ impl Shell {
         // redraws for a default size and then again when the pane reopens.
         let _ = gsp_daemon::set_detached_size(&home, grid);
         let mut connection = Connection::connect(&self.socket)?;
-        if self.session.running_agent().is_some() {
+        if self.session.agent.is_some() {
             screen.expect_redraws();
             if connection
                 .live_terminals()?

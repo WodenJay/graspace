@@ -25,6 +25,35 @@ impl Adapter for Claude {
         // Claude binds image paste to Alt+V on Windows and Ctrl+V on Unix.
         Some(if cfg!(windows) { b"\x1bv" } else { b"\x16" })
     }
+    fn npm_script(&self) -> &'static str {
+        "/claude-code/cli.js"
+    }
+    fn one_off(&self, args: &[String]) -> bool {
+        let options = &[
+            "--model",
+            "--agent",
+            "--settings",
+            "--permission-mode",
+            "--output-format",
+            "--input-format",
+            "--session-id",
+            "--system-prompt",
+            "--append-system-prompt",
+            "--fallback-model",
+        ];
+        let commands = &[
+            "agents",
+            "auth",
+            "doctor",
+            "install",
+            "mcp",
+            "plugin",
+            "setup-token",
+            "update",
+            "upgrade",
+        ];
+        crate::one_off(args, options, commands, &["-p", "--print"])
+    }
     fn required_commands(&self) -> &'static [&'static str] {
         &["claude"]
     }

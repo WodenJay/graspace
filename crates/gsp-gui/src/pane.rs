@@ -178,7 +178,7 @@ impl Pane {
         let family = settings.font.clone().into();
         let metrics = Metrics::new(&family, settings.font_size.into(), cx);
         let live = shell.live;
-        let running_agent = shell.session.running_agent().map(|a| a.kind);
+        let running_agent = shell.session.agent.as_ref().map(|a| a.kind);
         // Attach before the first layout. The measured terminal surface takes over below.
         let viewport = window.viewport_size();
         let grid = cells(
