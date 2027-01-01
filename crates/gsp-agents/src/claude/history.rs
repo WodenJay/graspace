@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{
     fs,
-    io::{self, BufReader},
+    io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -26,8 +26,17 @@ impl Projects {
     }
 }
 
-/// None if the record cannot be read.
-pub(super) fn is_prompt(row: &Value) -> Option<bool> {
+/// Stops at the first prompt. None if a record before it cannot be read.
+pub(super) fn has_prompt(transcript: &Path) -> Option<bool> {
+    for line in BufReader::new(fs::File::open(transcript).ok()?).lines() {
+        if is_prompt(&serde_json::from_str(&line.ok()?).ok()?)? {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+fn is_prompt(row: &Value) -> Option<bool> {
     if row["type"].as_str()? != "user" || row["isMeta"] == true {
         return Some(false);
     }
@@ -96,7 +105,7 @@ impl Scan for Projects {
         let mut prompt = None;
         let mut custom = None;
         let mut generated = None;
-        // Like the live lookup, only a readable file can prove there is no prompt.
+        // Like has_prompt, only a readable file can prove there is none.
         let mut unused = !nested;
         while next_line(&mut reader, &mut line)? != 0 {
             let Ok(row) = serde_json::from_slice::<Entry>(&line) else {

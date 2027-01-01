@@ -110,7 +110,6 @@ mod history;
 struct Projects(Option<PathBuf>);
 impl History for Projects {
     fn has_user_message(&self, _: &Path, id: Option<&str>) -> Option<bool> {
-        use std::io::BufRead;
         let id = Uuid::parse_str(id?).ok()?.to_string();
         let projects = self.0.as_ref()?;
         if !projects.try_exists().ok()? {
@@ -125,12 +124,8 @@ impl History for Projects {
             if !path.try_exists().ok()? {
                 continue;
             }
-            let reader = io::BufReader::new(std::fs::File::open(path).ok()?);
-            for line in reader.lines() {
-                let row: serde_json::Value = serde_json::from_str(&line.ok()?).ok()?;
-                if history::is_prompt(&row)? {
-                    return Some(true);
-                }
+            if history::has_prompt(&path)? {
+                return Some(true);
             }
         }
         Some(false)

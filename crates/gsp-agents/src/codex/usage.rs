@@ -1,10 +1,10 @@
+use super::rollout;
 use crate::{Event, pricing::Tokens};
 use serde_json::Value;
 use std::collections::HashSet;
 
 pub(super) struct Usage<'a> {
-    thread: &'a str,
-    inherited: u64,
+    meta: &'a Value,
     events: Vec<Event>,
     model: Option<String>,
     turn: Option<String>,
@@ -68,14 +68,9 @@ impl Counts {
 
 impl<'a> Usage<'a> {
     pub fn new(meta: &'a Value) -> Self {
-        // Referenced history may seed the first snapshot with the parent's usage.
-        let inherited = meta["forked_from_ordinal_exclusive"]
-            .as_u64()
-            .or_else(|| meta["subagent_history_start_ordinal"].as_u64())
-            .unwrap_or_default();
         Self {
-            thread: meta["id"].as_str().unwrap_or_default(),
-            inherited,
+            meta,
+            // Referenced history may seed the first snapshot with the parent's usage.
             previous: meta["history_base"].is_null().then(Counts::default),
             model: None,
             turn: None,
@@ -86,13 +81,9 @@ impl<'a> Usage<'a> {
         }
     }
 
-    pub fn inherited(&self, row: &Value) -> bool {
-        row["ordinal"].as_u64().is_some_and(|n| n < self.inherited)
-    }
-
     pub fn observe(&mut self, row: &Value, timestamp: i64) {
         let p = &row["payload"];
-        let inherited = self.inherited(row);
+        let inherited = rollout::inherited(self.meta, row);
         let mut event = Event {
             id: String::new(),
             timestamp,
@@ -133,10 +124,10 @@ impl<'a> Usage<'a> {
                 let Some(id) = p["response_id"].as_str().filter(|s| !s.is_empty()) else {
                     return;
                 };
-                if p["thread_id"] != self.thread || !self.seen.insert(id.to_owned()) {
+                if p["thread_id"] != self.meta["id"] || !self.seen.insert(id.to_owned()) {
                     return;
                 }
-                event.id = format!("{}:{id}", self.thread);
+                event.id = format!("{}:{id}", self.meta["id"].as_str().unwrap_or_default());
                 event.model = p["model"].as_str().map(str::to_owned).or_else(|| {
                     if self.turn.is_some() && self.turn.as_deref() != p["turn_id"].as_str() {
                         None
@@ -150,7 +141,7 @@ impl<'a> Usage<'a> {
                     self.responses.push((total.total(), usage));
                 }
             }
-            Some("event_msg") if super::rollout::prompt(row).is_some() => event.turn = true,
+            Some("event_msg") if rollout::prompt(row).is_some() => event.turn = true,
             _ => return,
         }
         self.events.push(event);

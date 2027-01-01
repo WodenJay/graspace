@@ -179,8 +179,9 @@ impl History for Home {
     fn resume<'a>(&self, workspace: &'a mut PathBuf, id: &'a str) -> io::Result<Vec<&'a str>> {
         let home = self.0.as_ref().ok_or(Failure::ConversationNotFound)?;
         // The writer lock can precede the rollout, leaving a provisional workspace.
-        *workspace = rollout::lookup(home, id)
+        *workspace = rollout::locate(home, id)
             .ok_or(Failure::ConversationNotFound)?
+            .identity
             .directory;
         let cwd = workspace.to_str().ok_or(io::ErrorKind::InvalidInput)?;
         let mut args = self.unknown()?;
