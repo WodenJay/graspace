@@ -216,7 +216,6 @@ impl Desktop {
             .id(SharedString::from(format!("overview-session-{id}")))
             .keyboard(colors)
             .test_support()
-            .cursor_pointer()
             .rounded(px(radius::ROW))
             .py(px(space::SM))
             .hover(move |el| el.bg(rgba(colors.hover)))

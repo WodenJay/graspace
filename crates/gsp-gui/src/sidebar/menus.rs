@@ -3,7 +3,7 @@ use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
         Icon, WindowExt,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         menu::{PopupMenu, PopupMenuItem},
     },
     *,
@@ -180,7 +180,7 @@ impl Desktop {
                 .title("Rename workspace")
                 .close_button(false)
                 .ok_text("Save")
-                .child(Input::new(&input));
+                .child(super::view::text_field(&input));
             let input = input.clone();
             let view = view.clone();
             dialog.on_ok(move |_, _, cx| {

@@ -17,8 +17,20 @@ fn detail(text: impl Into<SharedString>, c: Colors) -> Div {
         .child(text.into())
 }
 
+fn keyboard_focused(handle: &FocusHandle, window: &Window) -> bool {
+    handle.is_focused(window) && window.last_input_was_keyboard()
+}
+
 impl Dashboard {
-    pub(super) fn bars(&self, r: &Report, c: Colors, narrow: bool, cx: &Context<Desktop>) -> Div {
+    pub(super) fn bars(
+        &self,
+        r: &Report,
+        c: Colors,
+        narrow: bool,
+        window: &Window,
+        cx: &Context<Desktop>,
+    ) -> Div {
+        let focused = keyboard_focused(&self.bars, window);
         let count = r.bars.len();
         let max = r.bars.iter().copied().max().unwrap_or_default().max(1);
         let selected = self.bar.min(count - 1);
@@ -77,7 +89,6 @@ impl Dashboard {
                     .flex()
                     .flex_col()
                     .justify_end()
-                    .cursor_pointer()
                     .hover(move |s| s.bg(rgba(c.hover)))
                     .tooltip(move |w, cx| {
                         component::tooltip::Tooltip::new(text.clone()).build(w, cx)
@@ -105,7 +116,11 @@ impl Dashboard {
                                 .absolute()
                                 .bottom(px(-space::INSET))
                                 .w_full()
-                                .h(px(space::INSET))
+                                .h(px(if focused {
+                                    space::COMPACT
+                                } else {
+                                    space::INSET
+                                }))
                                 .bg(rgb(c.ink)),
                         )
                     }),
@@ -120,7 +135,7 @@ impl Dashboard {
         }
         let chart = div()
             .id("usage-bars")
-            .keyboard(c)
+            .tab_index(0)
             .test_support()
             .track_focus(&self.bars)
             .role(Role::Button)
@@ -205,8 +220,10 @@ impl Dashboard {
         r: &Report,
         c: Colors,
         narrow: bool,
+        window: &Window,
         cx: &Context<Desktop>,
     ) -> Div {
+        let focused = keyboard_focused(&self.calendar, window);
         let today = self.today;
         let first = today - 1.year() + 1.day();
         let start = Period::Week.start(first);
@@ -266,13 +283,14 @@ impl Dashboard {
                         date.day_of_year() as usize
                             + if date.year() == today.year() { 366 } else { 0 },
                     ))
-                    .cursor_pointer()
                     .bg(color)
                     .when(date >= r.start && date < r.end, |cell| {
                         cell.border_1().border_color(rgb(c.secondary))
                     })
                     .when(date == self.day, |cell| {
-                        cell.border_2().border_color(rgb(c.ink))
+                        cell.border_2()
+                            .border_color(rgb(c.ink))
+                            .when(focused, |cell| cell.bg(rgb(c.ink)))
                     })
                     .hover(move |cell| cell.border_2().border_color(rgb(c.ink)))
                     .tooltip(move |w, cx| {
@@ -309,7 +327,7 @@ impl Dashboard {
         key = key.child(detail("More", c));
         let chart = div()
             .id("usage-calendar")
-            .keyboard(c)
+            .tab_index(0)
             .test_support()
             .track_focus(&self.calendar)
             .role(Role::Button)
@@ -347,15 +365,7 @@ impl Dashboard {
                     .child(key),
             )
             .child(grid)
-            .child(
-                div()
-                    .mt(px(space::SM))
-                    .flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .child(detail(value(self.day), c))
-                    .child(detail("Arrow keys to explore · Enter to open day", c)),
-            )
+            .child(detail(value(self.day), c).mt(px(space::SM)))
             .a11y_disabled(false);
         div().mt(px(space::SECTION)).child(chart)
     }

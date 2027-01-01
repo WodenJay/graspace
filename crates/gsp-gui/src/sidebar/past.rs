@@ -2,10 +2,7 @@ use super::{Command, Desktop, view::Keyboard};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     base::A11yDisabledExt,
-    component::{
-        Icon,
-        input::{Input, InputEvent, InputState},
-    },
+    component::input::{InputEvent, InputState},
     prelude::FluentBuilder,
     *,
 };
@@ -198,7 +195,6 @@ impl Desktop {
                                 .items_center()
                                 .gap(px(space::MD))
                                 .h(px(ROW_HEIGHT))
-                                .cursor_pointer()
                                 .rounded(px(radius::ROW))
                                 .hover(move |el| el.bg(rgba(c.hover)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -267,10 +263,7 @@ impl Desktop {
                             )
                             .max_w(relative(0.48))
                             .w(px(180.))
-                            .child(
-                                Input::new(&past.input)
-                                    .prefix(Icon::default().path("icons/search.svg")),
-                            ),
+                            .child(super::view::search_field(&past.input)),
                     ),
             )
             .when(past.hits.is_empty(), |el| {

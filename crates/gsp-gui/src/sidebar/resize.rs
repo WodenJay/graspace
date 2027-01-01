@@ -1,6 +1,6 @@
 use super::{Desktop, WIDTH};
 use crate::tokens::space;
-use gpui_kit::{prelude::FluentBuilder, *};
+use gpui_kit::*;
 use std::{fs, path::PathBuf};
 
 pub(super) struct Split {
@@ -78,7 +78,7 @@ impl Desktop {
 
     pub(super) fn resizable(&self, root: Div, width: f32, cx: &Context<Self>) -> Div {
         let active = self.split.offset.is_some();
-        let highlight = rgb(self.colors().done);
+
         let track = |el: Div| {
             el.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if let Some(offset) = this.split.offset {
@@ -111,7 +111,6 @@ impl Desktop {
                 .id("sidebar-edge")
                 .test_support()
                 .cursor_col_resize()
-                .group("divider")
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -125,14 +124,6 @@ impl Desktop {
                         }
                         cx.notify();
                     }),
-                )
-                .child(
-                    div()
-                        .ml(px(space::INSET))
-                        .w(px(space::TIGHT))
-                        .h_full()
-                        .when(active, |el| el.bg(highlight))
-                        .group_hover("divider", move |el| el.bg(highlight)),
                 ),
         )
     }

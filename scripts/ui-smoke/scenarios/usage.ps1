@@ -40,6 +40,16 @@ Invoke-Window @(
     'key end', 'key left', 'key enter', 'focused usage-bars', 'capture day',
     'key pagedown', 'capture breakdown'
 )
+foreach ($mode in 'dark','light') {
+    Invoke-Window @(
+        'settle', 'reduce-motion', 'click settings', 'click appearance', "click theme-$mode",
+        'click usage', 'settle 75', 'hold usage-bars', "capture $mode-held",
+        'release', 'focused usage-bars', "capture $mode-selected",
+        'key right', "capture $mode-arrow", 'key tab', 'focused usage-calendar',
+        'key left', "capture $mode-calendar", 'key shift-tab', 'focused usage-bars',
+        "capture $mode-bars", 'click usage-calendar', 'focused usage-bars', "capture $mode-open"
+    )
+}
 Invoke-Window -Size small -Steps @(
     'settle', 'click settings', 'key tab', 'key tab', 'key tab', 'key enter', 'settle 40',
     'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab',

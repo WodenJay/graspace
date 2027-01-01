@@ -283,7 +283,6 @@ impl Desktop {
                     .track_focus(&page.back)
                     .keyboard(colors)
                     .text_color(rgb(colors.secondary))
-                    .cursor_pointer()
                     .hover(move |el| el.bg(rgba(colors.hover)))
                     .mb(px(space::LG))
                     .on_click(cx.listener(|this, _, w, cx| this.close_settings(w, cx))),
@@ -316,7 +315,6 @@ impl Desktop {
                         },
                     )
                     .text_color(rgb(color))
-                    .cursor_pointer()
                     .when(selected, |el| {
                         el.bg(rgb(colors.selected)).font_weight(FontWeight::MEDIUM)
                     })
@@ -664,7 +662,6 @@ impl Desktop {
                     .test_support()
                     .role(Role::Button)
                     .aria_label(label)
-                    .cursor_pointer()
                     .flex()
                     .flex_col()
                     .items_center()

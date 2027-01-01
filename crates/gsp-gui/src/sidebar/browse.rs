@@ -5,7 +5,7 @@ use gpui_kit::{
     component::{
         Icon, WindowExt,
         button::Button,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         menu::PopupMenuItem,
     },
     prelude::FluentBuilder,
@@ -312,7 +312,7 @@ impl Desktop {
             results = results.child(
                 line(symbol(row), row.title().into_owned(), colors.secondary)
                     .id(("hit", id))
-                    .cursor_pointer()
+                    .active(move |el| el.bg(rgb(colors.selected)))
                     .when(i == selected, |el| el.bg(rgb(colors.selected)))
                     .hover(move |el| el.bg(rgba(colors.hover)))
                     .child(
@@ -351,7 +351,7 @@ impl Desktop {
                     .shadow_lg()
                     .p(px(space::SM))
                     .on_mouse_down_out(cx.listener(|this, _, w, cx| this.close_quick(w, cx)))
-                    .child(Input::new(&q.input).prefix(Icon::default().path("icons/search.svg")))
+                    .child(search_field(&q.input))
                     .child(results)
                     .child(crate::scrollbar::bar(
                         "results-scrollbar",
@@ -380,10 +380,10 @@ impl Desktop {
                     .id(id)
                     .keyboard(colors)
                     .test_support()
-                    .cursor_pointer()
                     .px(px(space::MD))
                     .py(px(space::CONTROL_Y))
                     .rounded(px(radius::CONTROL))
+                    .hover(move |el| el.bg(rgba(colors.hover)))
                     .when(page.archived == archived, |el| el.bg(rgb(colors.selected)))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         let page = this.sidebar.browser_mut().unwrap();
@@ -468,9 +468,11 @@ impl Desktop {
         );
         let line = || div().flex().items_center().gap(px(space::SM));
         let search = div()
+            .id("session-search")
+            .test_support()
             .flex_1()
             .min_w_0()
-            .child(Input::new(&page.input).prefix(Icon::default().path("icons/search.svg")));
+            .child(search_field(&page.input));
         let fields = line().child(tabs).child(search);
         if compact {
             div()
@@ -548,7 +550,6 @@ impl Desktop {
                     div()
                         .id(("result", id))
                         .keyboard(colors)
-                        .cursor_pointer()
                         .flex()
                         .items_center()
                         .gap(px(space::MD))
