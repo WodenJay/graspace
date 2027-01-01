@@ -74,7 +74,7 @@ struct Edits {
 pub(super) struct Browser {
     pub(super) active: bool,
     roots: Vec<(u64, String)>,
-    playground: PathBuf,
+    directories: HashMap<u64, PathBuf>,
     trees: HashMap<u64, Vec<FileTree>>,
     // Folder expansion stays relative; choices and open tabs identify checkouts by path.
     choices: HashMap<u64, PathBuf>,
@@ -102,7 +102,7 @@ impl Browser {
         Self {
             active: false,
             roots: Vec::new(),
-            playground: PathBuf::new(),
+            directories: HashMap::new(),
             trees: HashMap::new(),
             choices: HashMap::new(),
             menu: None,
@@ -192,6 +192,16 @@ fn location((id, path): &Key, tree: Option<&FileTree>) -> Key {
             _ => path.clone(),
         },
     )
+}
+
+impl Tab {
+    fn detach(&mut self, root: &std::path::Path) {
+        self.key = (
+            gsp_core::EXTERNAL_FILE,
+            root.join(location(&self.key, self.tree.as_ref()).1),
+        );
+        self.tree = None;
+    }
 }
 
 struct Snapshot {
@@ -393,25 +403,23 @@ impl Desktop {
             .active_workspaces()
             .map(|r| (r.id, r.name.clone()))
             .collect();
-        // The Playground can change directories without a change of name or id.
-        let playground = &self.sidebar.workspace(gsp_core::PLAYGROUND).directory;
-        if self.editor.roots != roots || self.editor.playground != *playground {
-            if !self.editor.playground.as_os_str().is_empty()
-                && self.editor.playground != *playground
-            {
-                for tab in &mut self.editor.tabs {
-                    if tab.key.0 == gsp_core::PLAYGROUND {
-                        tab.key.1 = self
-                            .editor
-                            .playground
-                            .join(location(&tab.key, tab.tree.as_ref()).1);
-                        tab.key.0 = gsp_core::EXTERNAL_FILE;
-                        tab.tree = None;
+        // Archived workspaces still own their open tabs.
+        let directories: HashMap<_, _> = self
+            .sidebar
+            .workspaces
+            .iter()
+            .map(|r| (r.id, r.directory.clone()))
+            .collect();
+        if self.editor.roots != roots || self.editor.directories != directories {
+            for (id, old) in &self.editor.directories {
+                if directories.get(id) != Some(old) {
+                    for tab in self.editor.tabs.iter_mut().filter(|tab| tab.key.0 == *id) {
+                        tab.detach(old);
                     }
+                    self.editor.choices.remove(id);
                 }
-                self.editor.choices.remove(&gsp_core::PLAYGROUND);
             }
-            self.editor.playground.clone_from(playground);
+            self.editor.directories = directories;
             self.editor.roots = roots;
             let available = |id| self.editor.roots.iter().any(|r| r.0 == id);
             self.editor.expanded.retain(|(id, _)| available(*id));
@@ -497,7 +505,16 @@ impl Desktop {
                                                 .map_or(t.own, |prev| t.path == prev.path)
                                         })
                                     {
-                                        tab.tree = Some(tree.clone());
+                                        // The checkout may have gained or lost the workspace subfolder.
+                                        if tab
+                                            .tree
+                                            .as_ref()
+                                            .is_some_and(|old| old.directory != tree.directory)
+                                        {
+                                            tab.detach(&browser.directories[&tab.key.0]);
+                                        } else {
+                                            tab.tree = Some(tree.clone());
+                                        }
                                     }
                                 }
                                 browser.trees = trees;

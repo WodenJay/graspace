@@ -1,7 +1,12 @@
 //! Runs what the user asks for in order, away from the UI thread.
 use gsp_core::{Activation, Failure, ListTarget, Organize, Removal, Settings, Sidebar, Updates};
 use gsp_daemon::Client;
-use std::{io, path::PathBuf, sync::mpsc, time::Duration};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Action {
@@ -24,7 +29,7 @@ pub(super) enum Command {
     AutomaticUpdates(bool),
     CheckForUpdates,
     InstallUpdate(String),
-    StoreTabs(gsp_daemon::Tabs),
+    StoreTabs(Arc<gsp_daemon::Tabs>),
     Quit { confirmed: bool },
 }
 
@@ -52,6 +57,8 @@ impl Outcome {
         )
     }
 }
+
+const TABS_ERROR: &str = "Could not keep open tabs. Save your edits before closing.";
 
 impl Command {
     /// Ends with another session on screen.
@@ -84,9 +91,7 @@ impl Command {
             Self::Edit(_) | Self::AutomaticUpdates(_) => {
                 |_| Some("Could not save settings. Try again.".into())
             }
-            Self::StoreTabs(_) => {
-                |_| Some("Could not keep open tabs. Save your edits before closing.".into())
-            }
+            Self::StoreTabs(_) => |_| Some(TABS_ERROR.into()),
             Self::Quit { .. } => |_| Some("Could not quit Graspace. Try again.".into()),
             // The updates page polls its own state, including an unreachable daemon.
             Self::CheckForUpdates | Self::InstallUpdate(_) => |_| None,
@@ -255,6 +260,7 @@ pub(super) struct Report {
     started: usize,
     /// The daemon refused the command.
     refused: Option<String>,
+    tabs_saved: bool,
     offline: Option<String>,
 }
 
@@ -275,6 +281,7 @@ pub(super) struct Worker<D> {
     /// Outcomes waiting for a readable list, with whether each started a session.
     undelivered: Vec<(Outcome, bool)>,
     interval: Duration,
+    pending_tabs: Option<Arc<gsp_daemon::Tabs>>,
 }
 
 impl<D: Daemon> Worker<D> {
@@ -283,16 +290,48 @@ impl<D: Daemon> Worker<D> {
     fn next(&mut self) -> Option<Report> {
         use mpsc::RecvTimeoutError::{Disconnected, Timeout};
         let mut report = Report::default();
-        match self.queue.recv_timeout(self.interval) {
+        let command = self.queue.recv_timeout(self.interval);
+        // Retry on idle and once more before closing or stopping the daemon.
+        if matches!(command, Err(_) | Ok(Command::Quit { .. }))
+            && let Some(tabs) = &self.pending_tabs
+        {
+            match self.daemon.run(Command::StoreTabs(tabs.clone())) {
+                Ok(_) => {
+                    self.pending_tabs = None;
+                    report.tabs_saved = true;
+                }
+                Err(error) => {
+                    log(error);
+                    report.refused = Some(TABS_ERROR.into());
+                    if matches!(command, Ok(Command::Quit { .. })) {
+                        return Some(report);
+                    }
+                }
+            }
+        }
+        match command {
             Ok(command) => {
+                let snapshot = match &command {
+                    Command::StoreTabs(tabs) => Some(tabs.clone()),
+                    _ => None,
+                };
                 let (started, explain) = (command.starts(), command.explain());
                 match self.daemon.run(command) {
                     Ok(Outcome::Stopped) => {
                         report.outcomes.push(Outcome::Stopped);
                         return Some(report);
                     }
-                    Ok(outcome) => self.undelivered.push((outcome, started)),
+                    Ok(outcome) => {
+                        if snapshot.is_some() {
+                            self.pending_tabs = None;
+                            report.tabs_saved = true;
+                        }
+                        self.undelivered.push((outcome, started));
+                    }
                     Err(error) => {
+                        if snapshot.is_some() {
+                            self.pending_tabs = snapshot;
+                        }
                         report.started = usize::from(started);
                         report.refused = explain(log(error));
                         return Some(report);
@@ -355,6 +394,7 @@ impl Commands {
             queue: receiver,
             undelivered: Vec::new(),
             interval: Duration::from_millis(500),
+            pending_tabs: None,
         };
         (commands, worker)
     }
@@ -414,6 +454,9 @@ impl Commands {
     /// Returns what the window still has to show.
     pub fn finish(&mut self, report: Report) -> (Vec<Outcome>, Option<Sidebar>) {
         self.starting -= report.started;
+        if report.tabs_saved && self.error.as_deref() == Some(TABS_ERROR) {
+            self.error = None;
+        }
         if report.refused.is_some() {
             self.error = report.refused;
         }
@@ -508,6 +551,30 @@ mod tests {
             assert_eq!(outcomes, [expected, Outcome::Updated]);
             assert!(!commands.pending());
             assert_eq!(commands.error(), None);
+        }
+    }
+
+    #[test]
+    fn a_failed_checkpoint_retries_without_more_edits_even_on_close() {
+        for close in [false, true] {
+            let (mut commands, mut worker) = start();
+            let (ran, log) = mpsc::channel();
+            worker.daemon.ran = ran;
+            worker.daemon.refuse = true;
+            commands.send(Command::StoreTabs(Default::default()));
+            step(&mut commands, &mut worker);
+            assert!(commands.error().is_some());
+
+            worker.daemon.refuse = false;
+            if close {
+                commands.close();
+                assert!(worker.next().is_none());
+            } else {
+                step(&mut commands, &mut worker);
+                step(&mut commands, &mut worker);
+                assert_eq!(commands.error(), None);
+            }
+            assert_eq!(log.try_iter().count(), 2);
         }
     }
 

@@ -13,10 +13,10 @@ impl Desktop {
                 .workspaces
                 .iter()
                 .find(|r| r.id == saved.workspace);
-            let base = match &saved.tree {
-                Some(tree) if !tree.own => Some(&tree.directory),
-                _ => root.map(|r| &r.directory),
-            };
+            let base = root.map(|r| match &saved.tree {
+                Some(tree) if !tree.own => &tree.directory,
+                _ => &r.directory,
+            });
             let relative = base
                 .and_then(|dir| saved.path.strip_prefix(dir).ok())
                 .filter(|path| path.file_name().is_some());
@@ -73,7 +73,7 @@ impl Desktop {
             .map(|tab| {
                 let (workspace, mut path) = location(&tab.key, tab.tree.as_ref());
                 if !path.is_absolute() {
-                    path = self.sidebar.workspace(workspace).directory.join(path);
+                    path = self.editor.directories[&workspace].join(path);
                 }
                 let draft = match (&tab.content, &tab.edits.original) {
                     (Some(Preview::Text(state)), Some(doc)) if tab.edits.dirty => {
@@ -90,9 +90,12 @@ impl Desktop {
                 }
             })
             .collect();
-        self.commands.send(Command::StoreTabs(Tabs {
-            current: self.editor.current,
-            open,
-        }));
+        self.commands.send(Command::StoreTabs(
+            Tabs {
+                current: self.editor.current,
+                open,
+            }
+            .into(),
+        ));
     }
 }
