@@ -84,6 +84,24 @@ pub fn check() -> io::Result<()> {
         files.list(id, Path::new("Z"))?[0].status,
         Some(gsp_core::FileStatus::Changed)
     );
+    fs::create_dir(root.join("icon"))?;
+    fs::write(root.join("icon/a"), "")?;
+    fs::write(root.join("Z/iconic.txt"), "")?;
+    let scope = [(id, None)];
+    let found = files.find(&scope, "IC")?;
+    assert_eq!(
+        found.iter().map(|hit| hit.2.as_path()).collect::<Vec<_>>(),
+        [
+            Path::new("Z/icon"),
+            Path::new("Z/iconic.txt"),
+            Path::new("icon/a")
+        ]
+    );
+    assert!(files.find(&scope, "cache")?.is_empty());
+    assert_eq!(
+        files.find(&scope, "Z/iconic")?[0].2,
+        Path::new("Z/iconic.txt")
+    );
     drop(files);
     let run = |args: &[&str]| graph::git(&root, args);
     run(&["branch", "unused"]);
@@ -104,6 +122,21 @@ pub fn check() -> io::Result<()> {
     );
     let selected = trees.iter().find(|t| t.name == "feature/test").unwrap();
     assert_eq!(selected.directory, other.join("Z"));
+    let plain = home.path().join("plain");
+    fs::create_dir(&plain)?;
+    fs::write(plain.join("only.txt"), "")?;
+    let plain_id = client.add_workspace(&plain)?.id;
+    let results = client.files()?.find(
+        &[(nested, Some(selected.path.clone())), (plain_id, None)],
+        "only",
+    )?;
+    assert_eq!(
+        results,
+        [
+            (nested, Some(selected.clone()), "only".into()),
+            (plain_id, None, "only.txt".into())
+        ]
+    );
     let detached_tree = trees.iter().find(|t| t.path == detached).unwrap();
     assert_eq!(detached_tree.directory, detached);
     assert_eq!(detached_tree.name, run(&["rev-parse", "HEAD"])[..7]);

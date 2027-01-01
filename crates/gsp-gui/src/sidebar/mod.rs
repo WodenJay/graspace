@@ -506,7 +506,15 @@ impl Desktop {
                     self.search_focus.focus(window, cx);
                 }
                 "e" if mods.shift => self.switch_mode(!self.editor.active, window, cx),
-                "p" if mods.shift => self.open_quick(window, cx),
+                "p" if mods.shift
+                    || (self.editor.active
+                        && !self
+                            .pane
+                            .as_ref()
+                            .is_some_and(|pane| pane.read(cx).focus.is_focused(window))) =>
+                {
+                    self.open_quick(window, cx)
+                }
                 "n" if mods.shift => self.new_session(cx),
                 "b" if mods.shift => self.toggle(window, cx),
                 "w" if !mods.shift && self.editor.showing() => self.close_current_tab(window, cx),
