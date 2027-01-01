@@ -33,11 +33,13 @@ foreach ($theme in 'dark','light') {
 
 # Only the visible rows should be drawn, even at the end of a large list.
 $many = (New-Item -ItemType Directory "$fixture/Graspace/many").FullName
+$types = 'rs','js','ts','toml','md','json','py','png'
 for ($i = 0; $i -lt 4096; $i++) {
-    [IO.File]::Create(("$many/{0:D4}" -f $i)).Dispose()
+    [IO.File]::Create(("$many/{0:D4}.{1}" -f $i, $types[$i % $types.Count])).Dispose()
 }
 Invoke-Window @(
     'wait PS >', 'click mode-editor', 'settle', 'click files-1', 'settle 16',
-    'click entry-1-many', 'settle 48', 'key end', 'key up', 'settle',
-    'shown entry-1-many/4095', 'absent entry-1-many/0000', 'capture many'
+    'click entry-1-many', 'settle 48', 'shown entry-1-many/0000.rs',
+    'scroll entry-1-many/0002.ts -1200', 'settle', 'absent entry-1-many/0000.rs',
+    'key end', 'key up', 'settle', 'shown entry-1-many/4095.png', 'capture many'
 )

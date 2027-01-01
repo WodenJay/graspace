@@ -116,15 +116,6 @@ impl Desktop {
                 key.1.to_string_lossy().replace('\\', "/")
             )
         };
-        let symbol = if root && (!expanded || key.0 == gsp_core::PLAYGROUND) {
-            workspace_icon(key.0)
-        } else if *folder && expanded {
-            "folder-open"
-        } else if *folder {
-            "folder"
-        } else {
-            "file"
-        };
         let indent = key.1.components().count() as f32;
         let focused = browser.focus.is_focused(w) && i == browser.selected;
         div()
@@ -163,16 +154,18 @@ impl Desktop {
                     ))
                 }))
             })
-            .child(icon(
-                symbol,
-                if root || *ignored {
-                    color
-                } else if *folder {
-                    colors.lanes[2]
+            .child(if root {
+                let symbol = if expanded && key.0 != gsp_core::PLAYGROUND {
+                    "folder-open"
                 } else {
-                    colors.secondary
-                },
-            ))
+                    workspace_icon(key.0)
+                };
+                icon(symbol, color).into_any_element()
+            } else {
+                self.entry_icon(name, *folder, expanded)
+                    .when(*ignored, |el| el.opacity(0.5))
+                    .into_any_element()
+            })
             .child(div().flex_1().min_w_0().truncate().child(name.clone()))
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 this.editor.focus.focus(w, cx);

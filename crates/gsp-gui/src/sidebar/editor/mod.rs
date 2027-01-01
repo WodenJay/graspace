@@ -1,4 +1,5 @@
 mod chooser;
+mod icons;
 mod page;
 mod tabs;
 mod tree;

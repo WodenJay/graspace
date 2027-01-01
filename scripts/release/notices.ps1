@@ -3,6 +3,7 @@ param([string]$Destination, [string]$Build)
 $ErrorActionPreference = 'Stop'
 $null = New-Item -ItemType Directory $Destination
 Copy-Item 'crates/gsp-daemon/sounds/herdr-sound.txt' $Destination
+Copy-Item 'crates/gsp-gui/file-icons/vscode-icons.txt' $Destination
 $fonts = 'crates/gsp-gui/fonts'
 Copy-Item "$fonts/geist/OFL.txt" "$Destination/Geist-OFL.txt"
 Copy-Item "$fonts/jetbrains/OFL.txt" "$Destination/JetBrainsMono-OFL.txt"
