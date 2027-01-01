@@ -76,6 +76,7 @@ pub(super) struct Browser {
     expanded: HashSet<Key>,
     rows: Vec<Row>,
     selected: usize,
+    reveal: Option<Key>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     segments: [FocusHandle; 2],
@@ -98,6 +99,7 @@ impl Browser {
             expanded: HashSet::new(),
             rows: Vec::new(),
             selected: 0,
+            reveal: None,
             scroll: Default::default(),
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             segments: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
@@ -109,11 +111,25 @@ impl Browser {
         }
     }
 
+    pub(super) fn search_scope(&self) -> Vec<(u64, Option<PathBuf>)> {
+        self.roots
+            .iter()
+            .map(|(id, _)| (*id, self.choices.get(id).cloned()))
+            .collect()
+    }
+
     fn set_rows(&mut self, rows: Vec<Row>) {
         let key = self.rows.get(self.selected).map(|r| (&r.key, r.chooser));
         self.selected = key
             .and_then(|key| rows.iter().position(|r| (&r.key, r.chooser) == key))
             .unwrap_or_else(|| self.selected.min(rows.len().saturating_sub(1)));
+        if let Some(key) = self.reveal.take()
+            && let Some(index) = rows.iter().position(|r| r.key == key)
+        {
+            self.selected = index;
+            self.scroll
+                .scroll_to_item(index + 1, ScrollStrategy::Nearest);
+        }
         self.rows = rows;
     }
 
@@ -261,6 +277,54 @@ impl Request {
 }
 
 impl Desktop {
+    pub(super) fn open_editor_file(
+        &mut self,
+        id: u64,
+        tree: Option<FileTree>,
+        path: PathBuf,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_mode(true, w, cx);
+        if self.hidden {
+            self.toggle(w, cx);
+        }
+        let browser = &mut self.editor;
+        if let Some(t) = &tree {
+            browser.choices.insert(id, t.path.clone());
+        } else {
+            browser.choices.remove(&id);
+        }
+        browser
+            .expanded
+            .extend(path.ancestors().skip(1).map(|p| (id, p.to_owned())));
+        let key = (id, path);
+        browser.reveal = Some(key.clone());
+        if let Some(i) = browser.tabs.iter().position(|t| {
+            t.key == key && t.tree.as_ref().map(|t| &t.path) == tree.as_ref().map(|t| &t.path)
+        }) {
+            browser.tabs[i].preview = false;
+            browser.current = i;
+        } else {
+            let i = (browser.current + 1).min(browser.tabs.len());
+            browser.tabs.insert(
+                i,
+                Tab {
+                    key,
+                    tree,
+                    preview: false,
+                    content: None,
+                    edits: Default::default(),
+                },
+            );
+            browser.current = i;
+        }
+        browser.tab_scroll.scroll_to_item(browser.current);
+        browser.content_focus(cx).focus(w, cx);
+        self.refresh_files(w, cx);
+        cx.notify();
+    }
+
     pub(super) fn switch_mode(&mut self, active: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.editor.active == active {
             return;

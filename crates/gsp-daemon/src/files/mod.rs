@@ -1,5 +1,6 @@
 //! Each window holds one connection. Closing it also releases all watches.
 mod save;
+mod search;
 pub(crate) mod tabs;
 mod text;
 use super::{Client, Stream, git::Git, receive, send};
@@ -30,6 +31,7 @@ enum Query {
     Watch(Vec<Location>),
     Changed,
     Save(Location, Revision, Vec<u8>),
+    Find(Vec<search::Scope>, String),
     Tabs,
     StoreTabs,
 }
@@ -70,6 +72,10 @@ impl Files {
     pub fn watch(&mut self, paths: Vec<Location>) -> io::Result<()> {
         self.ask(Query::Watch(paths))
     }
+    /// A connection keeps one snapshot for the lifetime of Quick Search.
+    pub fn find(&mut self, scope: &[search::Scope], query: &str) -> io::Result<Vec<search::Hit>> {
+        self.ask(Query::Find(scope.to_vec(), query.to_owned()))
+    }
     pub fn changed(&mut self) -> io::Result<bool> {
         self.ask(Query::Changed)
     }
@@ -78,6 +84,7 @@ impl Files {
 pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>, home: &Path) -> io::Result<()> {
     write(&mut stream, Response::Ok(Reply::Files))?;
     let mut trees = HashMap::<u64, Vec<FileTree>>::new();
+    let mut index = search::Index::default();
     let mut statuses = HashMap::new();
     let resolve =
         |(id, path): Location, trees: &HashMap<u64, Vec<FileTree>>| -> io::Result<PathBuf> {
@@ -115,6 +122,12 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>, home: &Path) -> i
         match query {
             Query::Tabs => tabs::restore(home, &mut stream)?,
             Query::StoreTabs => tabs::store(home, &mut stream)?,
+            Query::Find(scope, query) => {
+                write(
+                    &mut stream,
+                    Ok::<_, Failure>(index.find(&roots, scope, &query)),
+                )?;
+            }
             Query::Trees(id) => {
                 statuses.clear();
                 trees.remove(&id);

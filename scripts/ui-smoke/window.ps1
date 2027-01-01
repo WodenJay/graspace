@@ -27,7 +27,7 @@ function Invoke-Window([string[]]$Steps, [string]$Size, [switch]$UpgradeReopen, 
     $start.Environment['CODEX_HOME'] = "$fixture/codex"
     $start.Environment['OPENCODE_DB'] = "$fixture/opencode.db"
     $start.Environment['PATH'] = "$fixture;$PSHOME;$env:SystemRoot/System32;$env:SystemRoot"
-    if ($Scenario.BaseName -in 'graph','session-content','editor-trees') {
+    if ($Scenario.BaseName -in 'graph','session-content','editor-trees','editor-search') {
         $start.Environment['PATH'] += ';' + (Split-Path (Get-Command git.exe).Source)
     }
     $start.Environment['POWERSHELL_TELEMETRY_OPTOUT'] = '1'

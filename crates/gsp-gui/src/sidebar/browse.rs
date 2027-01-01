@@ -26,8 +26,18 @@ pub(super) struct Page {
 pub(super) struct Quick {
     restore: Option<FocusHandle>,
     input: Entity<InputState>,
+    files: Option<FileSearch>,
     highlight: Highlight,
     scroll: ScrollHandle,
+}
+
+#[derive(Default)]
+struct FileSearch {
+    reader: Option<gsp_daemon::Files>,
+    task: Option<Task<()>>,
+    hits: Vec<(u64, Option<gsp_core::FileTree>, std::path::PathBuf)>,
+    selected: usize,
+    failed: bool,
 }
 
 /// The result that Enter opens. Results re-sort while sessions work, so it
@@ -181,7 +191,9 @@ impl Desktop {
         input.update(cx, |input, cx| input.focus(w, cx));
         cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                if let Some(q) = this.sidebar.quick() {
+                if this.sidebar.quick().is_some_and(|q| q.files.is_some()) {
+                    this.find_files(cx);
+                } else if let Some(q) = this.sidebar.quick() {
                     let hits = this.sidebar.search(&q.input.read(cx).value());
                     let highlight = Highlight::first(&hits);
                     q.scroll.scroll_to_item(0);
@@ -216,16 +228,96 @@ impl Desktop {
     pub(super) fn open_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let quick = Quick {
             restore: self.return_focus(w, cx),
-            input: self.search_input("Search sessions and workspaces", w, cx),
+            input: self.search_input(
+                if self.editor.active {
+                    "Search files"
+                } else {
+                    "Search sessions and workspaces"
+                },
+                w,
+                cx,
+            ),
+            files: self.editor.active.then(FileSearch::default),
             highlight: Highlight::first(&self.sidebar.search("")),
             scroll: Default::default(),
         };
         self.sidebar.open_quick(quick);
+        if self.editor.active {
+            self.find_files(cx);
+        }
         cx.notify();
     }
 
+    fn find_files(&mut self, cx: &mut Context<Self>) {
+        let quick = self.sidebar.quick_mut().unwrap();
+        let files = quick.files.as_mut().unwrap();
+        files.hits.clear();
+        files.selected = 0;
+        quick.scroll.scroll_to_item(0);
+        // Keep at most one request in flight; skip intermediate keystrokes.
+        if files.task.is_some() {
+            return;
+        }
+        let query = quick.input.read(cx).value().to_string();
+        let reader = files.reader.take();
+        let client = self.client.clone();
+        let scope = self.editor.search_scope();
+        files.task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut reader = match reader {
+                        Some(reader) => reader,
+                        None => client.files()?,
+                    };
+                    let hits = reader.find(&scope, &query)?;
+                    std::io::Result::Ok((reader, query, hits))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(q) = this.sidebar.quick_mut() else {
+                    return;
+                };
+                let Some(files) = q.files.as_mut() else {
+                    return;
+                };
+                files.task = None;
+                files.failed = result.is_err();
+                if let Ok((reader, query, hits)) = result {
+                    files.reader = Some(reader);
+                    if q.input.read(cx).value() == query {
+                        files.hits = hits;
+                    } else {
+                        this.find_files(cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn open_hit(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, tree, path)) = self
+            .sidebar
+            .quick()
+            .and_then(|q| q.files.as_ref())
+            .and_then(|files| files.hits.get(i))
+            .cloned()
+        else {
+            return;
+        };
+        self.close_quick(w, cx);
+        if self.sidebar.active_workspaces().any(|ws| ws.id == id) {
+            self.open_editor_file(id, tree, path, w, cx);
+        }
+    }
+
     fn close_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(quick) = self.sidebar.close_quick() {
+        if let Some(mut quick) = self.sidebar.close_quick() {
+            if let Some(files) = &mut quick.files {
+                files.task = None;
+                files.reader = None;
+            }
             self.restore_focus(&quick.restore, w, cx);
             self.leaving_quick = Some(quick);
         }
@@ -234,10 +326,27 @@ impl Desktop {
 
     pub(super) fn quick_key(&mut self, key: &Keystroke, w: &mut Window, cx: &mut Context<Self>) {
         let q = self.sidebar.quick().unwrap();
-        let hits = self.sidebar.search(&q.input.read(cx).value());
+        let hits = if q.files.is_none() {
+            self.sidebar.search(&q.input.read(cx).value())
+        } else {
+            Vec::new()
+        };
         match key.key.as_str() {
             "escape" => self.close_quick(w, cx),
             "tab" => (),
+            "enter" if q.files.is_some() => {
+                self.open_hit(q.files.as_ref().unwrap().selected, w, cx)
+            }
+            "up" | "down" if q.files.is_some() => {
+                let q = self.sidebar.quick_mut().unwrap();
+                let files = q.files.as_mut().unwrap();
+                files.selected = if key.key == "up" {
+                    files.selected.saturating_sub(1)
+                } else {
+                    (files.selected + 1).min(files.hits.len().saturating_sub(1))
+                };
+                q.scroll.scroll_to_item(files.selected);
+            }
             "enter" => {
                 if let Some(row) = hits.get(q.highlight.index(&hits)) {
                     self.open_row(row.session.id, w, cx);
@@ -268,9 +377,13 @@ impl Desktop {
             space::XL
         } else {
             space::SEARCH_TOP
+                - if q.files.is_some() {
+                    space::SECTION
+                } else {
+                    0.
+                }
         };
-        let hits = self.sidebar.search(&q.input.read(cx).value());
-        let selected = q.highlight.index(&hits);
+
         let mut results = div()
             .id("results")
             .track_scroll(&q.scroll)
@@ -280,43 +393,105 @@ impl Desktop {
                 - space::HEADER
                 - space::PAGE_Y
                 - space::LG)
-                .clamp(34., 340.)));
-        if hits.is_empty() {
-            results = results.child(
-                div()
-                    .p(px(space::MD))
-                    .text_color(rgb(colors.muted))
-                    .child("No matches"),
-            );
-        }
-        for (i, row) in hits.into_iter().enumerate() {
-            let id = row.session.id;
-            let workspace = self
-                .sidebar
-                .workspace(row.session.workspace_id)
-                .name
-                .clone();
-            let hint = if self.sidebar.archived.iter().any(|r| r.session.id == id) {
-                format!("Archived, {workspace}")
-            } else {
-                workspace
-            };
-            results = results.child(
-                line(symbol(row), row.title().into_owned(), colors.secondary)
-                    .id(("hit", id))
-                    .active(move |el| el.bg(rgb(colors.selected)))
-                    .when(i == selected, |el| el.bg(rgb(colors.selected)))
-                    .hover(move |el| el.bg(rgba(colors.hover)))
-                    .child(
-                        div()
-                            .max_w(relative(0.4))
-                            .truncate()
-                            .text_color(rgb(colors.muted))
-                            .text_size(px(type_size::LABEL))
-                            .child(hint),
-                    )
-                    .on_click(cx.listener(move |this, _, w, cx| this.open_row(id, w, cx))),
-            );
+                .clamp(34., if q.files.is_some() { 320. } else { 340. })));
+        if let Some(files) = &q.files {
+            if files.hits.is_empty() {
+                let message = if files.task.is_some() {
+                    "Searching…"
+                } else if files.failed {
+                    "Could not search files"
+                } else {
+                    "No matches"
+                };
+                results = results.child(
+                    div()
+                        .p(px(space::MD))
+                        .text_color(rgb(colors.muted))
+                        .child(message),
+                );
+            }
+            for (i, (id, _, path)) in files.hits.iter().enumerate() {
+                let Some(workspace) = self.sidebar.active_workspaces().find(|ws| ws.id == *id)
+                else {
+                    continue;
+                };
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let folder = path
+                    .parent()
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                let detail = |text: String| {
+                    div()
+                        .truncate()
+                        .text_color(rgb(colors.muted))
+                        .text_size(px(type_size::LABEL))
+                        .child(text)
+                };
+                results = results.child(
+                    div()
+                        .id(SharedString::from(format!("file-hit-{i}")))
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .h(px(32.))
+                        .flex_none()
+                        .px(px(space::MD))
+                        .gap(px(space::SM))
+                        .rounded(px(radius::ROW))
+                        .when(i == files.selected, |el| el.bg(rgb(colors.selected)))
+                        .hover(move |el| el.bg(rgba(colors.hover)))
+                        .child(icon("file", colors.secondary))
+                        .child(div().max_w(relative(0.5)).truncate().child(name))
+                        .child(detail(folder).flex_1().min_w_0())
+                        .child(detail(workspace.name.clone()).max_w(relative(0.4)))
+                        .on_click(cx.listener(move |this, _, w, cx| this.open_hit(i, w, cx))),
+                );
+            }
+        } else {
+            let hits = self.sidebar.search(&q.input.read(cx).value());
+            let selected = q.highlight.index(&hits);
+            if hits.is_empty() {
+                results = results.child(
+                    div()
+                        .p(px(space::MD))
+                        .text_color(rgb(colors.muted))
+                        .child("No matches"),
+                );
+            }
+            for (i, row) in hits.into_iter().enumerate() {
+                let id = row.session.id;
+                let workspace = self
+                    .sidebar
+                    .workspace(row.session.workspace_id)
+                    .name
+                    .clone();
+                let hint = if self.sidebar.archived.iter().any(|r| r.session.id == id) {
+                    format!("Archived, {workspace}")
+                } else {
+                    workspace
+                };
+                results = results.child(
+                    line(symbol(row), row.title().into_owned(), colors.secondary)
+                        .id(("hit", id))
+                        .active(move |el| el.bg(rgb(colors.selected)))
+                        .when(i == selected, |el| el.bg(rgb(colors.selected)))
+                        .hover(move |el| el.bg(rgba(colors.hover)))
+                        .child(
+                            div()
+                                .max_w(relative(0.4))
+                                .truncate()
+                                .text_color(rgb(colors.muted))
+                                .text_size(px(type_size::LABEL))
+                                .child(hint),
+                        )
+                        .on_click(cx.listener(move |this, _, w, cx| this.open_row(id, w, cx))),
+                );
+            }
         }
         div()
             .key_context("QuickSearch")
@@ -335,7 +510,11 @@ impl Desktop {
                     .h_auto()
                     .flex()
                     .flex_col()
-                    .gap(px(space::SM))
+                    .gap(px(if q.files.is_some() {
+                        space::TIGHT
+                    } else {
+                        space::SM
+                    }))
                     .rounded(px(radius::POPOVER))
                     .bg(rgb(colors.surface))
                     .border_1()
@@ -343,7 +522,11 @@ impl Desktop {
                     .shadow_lg()
                     .p(px(space::SM))
                     .on_mouse_down_out(cx.listener(|this, _, w, cx| this.close_quick(w, cx)))
-                    .child(search_field(&q.input))
+                    .child(if q.files.is_some() {
+                        text_field(&q.input).appearance(false).bordered(false)
+                    } else {
+                        search_field(&q.input)
+                    })
                     .child(results)
                     .child(crate::scrollbar::bar(
                         "results-scrollbar",
