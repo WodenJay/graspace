@@ -1,4 +1,6 @@
-use super::{CellWide, MouseAction, MouseButton, MouseMods, Result, Screen, Viewport};
+use super::{
+    CellWide, KeyPress, Mode, MouseAction, MouseButton, MouseMods, Result, Screen, Viewport,
+};
 use libghostty_vt::{
     fmt::{Format, Formatter},
     mouse,
@@ -6,6 +8,21 @@ use libghostty_vt::{
 };
 
 impl Screen {
+    pub fn wheel(&mut self, lines: isize) -> Result<Option<Vec<u8>>> {
+        if self.terminal.active_screen()? == libghostty_vt::screen::Screen::Alternate
+            && self.terminal.mode(Mode::ALT_SCROLL)?
+            && !self.terminal.is_mouse_tracking()?
+        {
+            let arrow = self.key(KeyPress {
+                key: if lines < 0 { "up" } else { "down" }.into(),
+                ..Default::default()
+            })?;
+            return Ok(Some(arrow.repeat(lines.unsigned_abs())));
+        }
+        self.scroll(lines)?;
+        Ok(None)
+    }
+
     /// None means local handling; captured events can produce zero bytes.
     pub fn mouse(
         &mut self,

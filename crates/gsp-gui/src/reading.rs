@@ -76,7 +76,7 @@ impl Request {
             }
             Self::Press(x, y, n) => screen.press(x, y, n)?,
             Self::Drag(x, y) => screen.drag(x, y)?,
-            Self::Scroll(n) => screen.scroll(n)?,
+            Self::Scroll(n) => return screen.wheel(n),
             Self::Mouse(action, button, mods, x, y) => {
                 return screen.mouse(action, button, mods, x, y);
             }
@@ -276,6 +276,24 @@ impl Pane {
         }
         div
     }
+}
+
+#[test]
+fn alternate_scroll_sends_arrow_keys() {
+    let mut screen = Screen::new(20, 2).unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let scroll = |screen: &mut Screen, lines| Request::Scroll(lines).handle(screen, &tx).unwrap();
+    assert_eq!(scroll(&mut screen, -1), None);
+    screen.write(b"\x1b[?1049h");
+    assert_eq!(scroll(&mut screen, -2), Some(b"\x1b[A\x1b[A".to_vec()));
+    screen.write(b"\x1b[?1h");
+    assert_eq!(scroll(&mut screen, 1), Some(b"\x1bOB".to_vec()));
+    screen.write(b"\x1b[?1007l");
+    assert_eq!(scroll(&mut screen, 1), None);
+    screen.write(b"\x1b[?1007h\x1b[?1000h");
+    assert_eq!(scroll(&mut screen, 1), None);
+    screen.write(b"\x1b[?1000l");
+    assert_eq!(scroll(&mut screen, -1), Some(b"\x1bOA".to_vec()));
 }
 
 #[test]
