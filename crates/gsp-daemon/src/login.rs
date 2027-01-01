@@ -51,8 +51,16 @@ fn capture(shell: &mut Command) -> std::io::Result<Vec<u8>> {
 
     let (mut reader, writer) = UnixStream::pair()?;
     reader.set_nonblocking(true)?;
+    // Login Bash can skip .bashrc entirely, including nvm's PATH setup.
+    let mut script = String::new();
+    if std::path::Path::new(shell.get_program()).ends_with("bash") {
+        script.push_str(
+            r#"if [[ -r ~/.bashrc ]] && ! type -P pi node >/dev/null; then . ~/.bashrc; fi; "#,
+        );
+    }
+    script.push_str(r"printf '\000GSP\000'; exec /usr/bin/env -0");
     let mut child = shell
-        .args(["-ilc", r"printf '\000GSP\000'; exec /usr/bin/env -0"])
+        .args(["-ilc", &script])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(OwnedFd::from(writer))
@@ -138,6 +146,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&pi, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(bin.path().join(".bashrc"), r#"export PATH="$HOME:$PATH""#).unwrap();
         }
         let mut child = Command::new(env::current_exe().unwrap());
         #[cfg(windows)]
@@ -156,10 +165,10 @@ mod tests {
         #[cfg(unix)]
         let output = capture(
             Command::new("/bin/bash")
-                .args(["--noprofile", "--norc"])
+                .arg("--noprofile")
                 .env_clear()
                 .env("HOME", bin.path())
-                .env("PATH", bin.path())
+                .env("PATH", "")
                 .env("PI_CODING_AGENT_DIR", "a=b")
                 .env("TEST_API_KEY", "first\nsecond"),
         )
