@@ -51,12 +51,19 @@ pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Ro
     trees.sort_by_key(|tree| Reverse(tree.changes.as_ref().map(|c| c.changed_ms)));
     let mut used = HashSet::new();
     let mut labels: HashMap<&str, Vec<(String, Option<usize>)>> = HashMap::new();
-    for tree in &trees {
-        if base.is_some_and(|b| b.name == tree.name) {
-            continue;
-        }
-        if let Some(&n) = colors.get(&tree.path) {
-            used.insert(n);
+    // A pair may share a color after the sixth checkout. Reclaim a freed
+    // color when the list shrinks, without changing it on every reorder.
+    let others = repo
+        .trees
+        .iter()
+        .filter(|tree| base.is_none_or(|b| b.name != tree.name));
+    let can_split = others.clone().count() <= 5;
+    for tree in others {
+        if let Some(&n) = colors.get(&tree.path)
+            && !used.insert(n)
+            && can_split
+        {
+            colors.remove(&tree.path);
         }
     }
     let mut next = 0;
