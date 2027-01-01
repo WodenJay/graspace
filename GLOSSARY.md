@@ -33,7 +33,7 @@ A directory in the **Sidebar** that its **Sessions** start in. A directory has a
 _Avoid_: Project, folder, root
 
 **Overview**:
-The page for one **Workspace** other than the **Playground**. It shows the state of its open **Sessions** first, then its past agent conversations.
+The page for one **Workspace**. It shows the state of its open **Sessions** first, then its past agent conversations.
 _Avoid_: Home, dashboard
 
 **Playground**:
