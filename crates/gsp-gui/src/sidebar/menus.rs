@@ -1,6 +1,7 @@
 use super::{
-    Action, Desktop, ListTarget, Page,
+    Desktop, Page,
     launch::{Site, Surface},
+    menu_actions::{MenuAction, REMOVE_KEY},
 };
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::prelude::FluentBuilder;
@@ -12,13 +13,13 @@ use gpui_kit::{
     },
     *,
 };
-use gsp_core::{Organize, PLAYGROUND};
+use gsp_core::Organize;
 use std::cell::Cell;
 
 actions!(sidebar, [RemoveItem]);
 
 pub(crate) fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("d", RemoveItem, Some("ListMenu"))]);
+    cx.bind_keys([KeyBinding::new(REMOVE_KEY, RemoveItem, Some("ListMenu"))]);
 }
 
 #[derive(Clone, Copy)]
@@ -27,17 +28,6 @@ pub(super) enum Target {
     Workspace(u64),
     Overview(u64),
     Kinds(Site),
-}
-
-impl Target {
-    fn list_target(self) -> Option<ListTarget> {
-        match self {
-            Self::Session(id) => Some(ListTarget::Session(id)),
-            Self::Workspace(PLAYGROUND) | Self::Overview(PLAYGROUND) => None,
-            Self::Workspace(id) | Self::Overview(id) => Some(ListTarget::Workspace(id)),
-            Self::Kinds(_) => None,
-        }
-    }
 }
 
 pub(super) struct Menu {
@@ -91,6 +81,17 @@ fn item(text: &'static str, icon: impl std::fmt::Display) -> PopupMenuItem {
     PopupMenuItem::new(text).icon(Icon::default().path(format!("icons/{icon}.svg")))
 }
 
+fn action_item(action: MenuAction) -> PopupMenuItem {
+    match (action, action.key()) {
+        // Only a native item honors danger(), including its keyboard highlight.
+        (MenuAction::Remove(_), _) => item(action.label(), action.icon())
+            .action(Box::new(RemoveItem))
+            .danger(),
+        (_, Some(key)) => command(action.label(), action.icon(), key),
+        (_, None) => item(action.label(), action.icon()),
+    }
+}
+
 fn command(label: &'static str, icon: &'static str, shortcut: &'static str) -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx| {
         div()
@@ -108,7 +109,7 @@ fn command(label: &'static str, icon: &'static str, shortcut: &'static str) -> P
                     .text_center()
                     .text_size(px(type_size::LABEL))
                     .text_color(component::Theme::global(cx).muted_foreground)
-                    .child(shortcut),
+                    .child(shortcut.to_uppercase()),
             )
     })
     .accessibility_label(label)
@@ -177,7 +178,7 @@ impl Desktop {
         cx.notify();
     }
 
-    fn rename_workspace(&self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn rename_workspace(&self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
         let initial = self.sidebar.workspace(id).name.clone();
         let input = cx.new(|cx| {
             InputState::new(w, cx)
@@ -243,91 +244,37 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let mut entries = vec![];
-        match target {
-            Target::Session(id) => {
-                let Some(row) = self.sidebar.rows.iter().find(|r| r.session.id == id) else {
-                    return;
-                };
-                let pin = !row.label.pinned;
-                entries.push(
-                    command(
-                        if pin { "Pin" } else { "Unpin" },
-                        if pin { "pin" } else { "pin-off" },
-                        "P",
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.organize(Organize::Pin(id, pin), cx)
-                        }),
-                    ),
-                );
-                entries.push(
-                    command("Rename", "pencil", "R")
-                        .on_click(cx.listener(move |this, _, w, cx| this.rename(id, w, cx))),
-                );
+        if let Target::Kinds(site) = target {
+            self.installed = Self::installed_agents();
+            let buttons = self.launch_buttons();
+            for choice in self.session_choices().filter(|c| !buttons.contains(c)) {
+                entries.push(item(choice.label, choice.icon()).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.send(super::Command::Create(site.workspace(), choice.agent), cx);
+                    },
+                )));
             }
-            Target::Workspace(id) | Target::Overview(id) => {
-                if matches!(target, Target::Workspace(_)) {
-                    entries.push(
-                        item("Open Overview", "layout-dashboard").on_click(cx.listener(
-                            move |this, _, _, cx| this.organize(Organize::SelectWorkspace(id), cx),
-                        )),
-                    );
-                }
-                if id == PLAYGROUND {
-                    entries.push(
-                        item("Change folder…", "folder").on_click(
-                            cx.listener(|this, _, _, cx| this.change_playground_folder(cx)),
-                        ),
-                    );
-                } else {
-                    entries.push(command("Rename", "pencil", "R").on_click(
-                        cx.listener(move |this, _, w, cx| this.rename_workspace(id, w, cx)),
-                    ));
-                }
+        }
+        for action in self.menu_actions(target) {
+            if matches!(action, MenuAction::Archive(_)) {
+                entries.push(PopupMenuItem::separator());
             }
-            Target::Kinds(site) => {
-                self.installed = Self::installed_agents();
-                let buttons = self.launch_buttons();
-                for choice in self.session_choices().filter(|c| !buttons.contains(c)) {
-                    entries.push(item(choice.label, choice.icon()).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.send(super::Command::Create(site.workspace(), choice.agent), cx);
-                        },
-                    )));
-                }
-                if entries.is_empty() {
-                    cx.notify();
-                    return;
-                }
-            }
+            entries.push(
+                action_item(action)
+                    .on_click(cx.listener(move |this, _, w, cx| this.perform(action, w, cx))),
+            );
+        }
+        if entries.is_empty() {
+            cx.notify();
+            return;
         }
         let restore = self.return_focus(w, cx);
         let focus = restore.clone().unwrap_or_else(|| self.pane_focus(cx));
-        let actions = target.list_target().map(|subject| {
-            (
-                command("Archive", "archive", "A").on_click(
-                    cx.listener(move |this, _, _, cx| this.manage(Action::Archive(subject), cx)),
-                ),
-                // Only a native item honors danger(), including its keyboard highlight.
-                item("Remove", "trash")
-                    .action(Box::new(RemoveItem))
-                    .danger()
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.manage(Action::Remove(subject), cx)),
-                    ),
-            )
-        });
         let popup = PopupMenu::build(w, cx, move |menu, _, _| {
-            let menu = entries.into_iter().fold(
+            entries.into_iter().fold(
                 menu.action_context(focus).min_w(px(210.)).scrollable(true),
                 PopupMenu::item,
-            );
-            if let Some((archive, remove)) = actions {
-                menu.separator().item(archive).item(remove)
-            } else {
-                menu
-            }
+            )
         });
         cx.subscribe_in(&popup, w, |this, popup, _: &DismissEvent, w, cx| {
             if this.sidebar.menu().is_some_and(|m| m.popup == *popup) {
@@ -372,25 +319,19 @@ impl Desktop {
                 w.prevent_default();
                 return;
             }
-            let Some(target) = menu.target.list_target() else {
+            let actions = self.menu_actions(menu.target);
+            // The Session can leave the list while its menu is open.
+            let stale = menu.launch_site().is_none() && actions.is_empty();
+            let chosen = actions
+                .into_iter()
+                .find(|action| action.key() == Some(key.key.as_str()));
+            if chosen.is_none() && !stale {
                 return;
-            };
-            match (&target, key.key.as_str()) {
-                (ListTarget::Session(_), "p") | (_, "r" | "a" | "d") => (),
-                _ => return,
             }
             self.restore_focus(&menu.restore, w, cx);
             self.leaving_menu = self.sidebar.close_menu();
-            match target {
-                ListTarget::Session(id) if key.key == "p" => {
-                    if let Some(r) = self.sidebar.rows.iter().find(|r| r.session.id == id) {
-                        self.organize(Organize::Pin(id, !r.label.pinned), cx);
-                    }
-                }
-                target if key.key == "a" => self.manage(Action::Archive(target), cx),
-                target if key.key == "d" => self.manage(Action::Remove(target), cx),
-                ListTarget::Session(id) => self.rename(id, w, cx),
-                ListTarget::Workspace(id) => self.rename_workspace(id, w, cx),
+            if let Some(action) = chosen {
+                self.perform(action, w, cx);
             }
         } else if key.key == "escape"
             && let Some(id) = self.sidebar.close_rename()

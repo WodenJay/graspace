@@ -5,6 +5,7 @@ mod drag;
 mod dropdown;
 mod first_open;
 mod launch;
+mod menu_actions;
 mod menus;
 mod navigation;
 mod overview;
