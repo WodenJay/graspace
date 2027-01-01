@@ -1289,6 +1289,19 @@ fn real(binary: &Path) -> io::Result<()> {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(running, "the command did not start");
+        #[cfg(unix)]
+        {
+            // herdr-core only looks for a new foreground about twice a second.
+            let mut seen = false;
+            for _ in 0..100 {
+                seen = rpc.live_terminals()?[&session.terminal].at_root == Some(false);
+                if seen {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(seen, "herdr-core still names the shell");
+        }
         assert!(!client.archive(session.id, false)?, "a command is running");
         rpc.send(&session.terminal, "\x03")?;
         // A closed pane must leave its size behind, or reopening it reflows the program.
