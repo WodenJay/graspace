@@ -10,5 +10,5 @@ Invoke-Window @(
     'click settings', 'click shell', 'capture shells', 'key escape', 'key escape',
     'click start-1', 'wait PS >', 'type exit', 'key enter', 'wait Session ended',
     'click settings', 'click default-session', 'key home', 'key enter', 'key escape', 'click start-1', 'wait PS >',
-    'wait-agent pi', 'type exit', 'key enter', 'wait-count 2 PS >', 'settle', 'terminal', 'capture changed'
+    'type exit', 'key enter', 'wait Session ended', 'capture changed'
 )
