@@ -7,7 +7,6 @@ use gsp_terminal::{Frame, KeyPress, Screen};
 use std::{
     env,
     path::PathBuf,
-    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -39,17 +38,11 @@ impl Shell {
         let (client, sessions) = if let Some(pair) = connect() {
             pair
         } else {
-            let mut command = Command::new(
-                env::current_exe()?
+            let mut child = gsp_daemon::background_command(
+                &env::current_exe()?
                     .with_file_name(format!("gsp-daemon{}", env::consts::EXE_SUFFIX)),
-            );
-            #[cfg(windows)]
-            std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
-            let mut child = command
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?;
+            )
+            .spawn()?;
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 if let Some(pair) = connect() {

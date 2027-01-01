@@ -23,6 +23,33 @@ use std::{
     thread,
 };
 
+pub fn background_command(path: &Path) -> std::process::Command {
+    let command = upgrade::hidden(path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe extern "C" {
+            fn setsid() -> i32;
+        }
+        // The test supervisor kills its whole process group on interruption.
+        if std::env::var_os("GSP_TEST_ROOT").is_none() {
+            let mut command = command;
+            // SAFETY: setsid is async-signal-safe. Keep the launch terminal's
+            // Ctrl+C and hangup signals out of both background processes.
+            unsafe {
+                command.pre_exec(|| {
+                    if setsid() == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            return command;
+        }
+    }
+    command
+}
+
 fn receive(stream: &mut Stream) -> io::Result<Vec<u8>> {
     let mut length = [0; 4];
     stream.read_exact(&mut length)?;
@@ -452,6 +479,23 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn background_process_leads_its_own_session() -> io::Result<()> {
+        unsafe extern "C" {
+            fn getsid(pid: i32) -> i32;
+        }
+        // Keep the child alive until we have inspected its session.
+        let mut child = background_command(Path::new("/bin/cat"))
+            .stdin(std::process::Stdio::piped())
+            .spawn()?;
+        let pid = child.id() as i32;
+        let session = unsafe { getsid(pid) };
+        child.wait()?;
+        assert_eq!(session, pid);
+        Ok(())
+    }
 
     // An installer and the daemon it replaces are different builds, so these
     // bytes can never change.

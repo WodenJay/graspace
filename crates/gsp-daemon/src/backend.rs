@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     env, fs, io,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::Child,
     time::Duration,
 };
 
@@ -114,20 +114,15 @@ impl Backend {
         let dir = config.join("herdr-core");
         fs::create_dir_all(&dir)?;
         super::save(&dir.join("config.toml"), b"history_mb = 20\n".to_vec())?;
-        let mut command = Command::new(binary);
+        let mut command = super::background_command(&binary);
         command.env(gsp_herdr_client::config_variable(), config);
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
         // A launchd handoff would replace the PID we check before adopting or stopping the server.
         #[cfg(target_os = "macos")]
         command.env("HC_LAUNCHD_DIRECT", std::process::id().to_string());
         command
             .arg("serve")
             .env("HC_SESSION", session)
-            .env("HC_SOCKET", &socket)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .env("HC_SOCKET", &socket);
         let mut child = command.spawn()?;
         let ready = (|| {
             for _ in 0..300 {
