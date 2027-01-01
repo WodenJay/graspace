@@ -166,6 +166,21 @@ impl Database {
 }
 
 impl History for Database {
+    fn has_user_message(&self, _: &Path, id: Option<&str>) -> Option<bool> {
+        // Shell launches can have several tabs. An activity id is not a selection.
+        let id = id?;
+        let path = self.0.as_ref()?;
+        if !path.try_exists().ok()? {
+            return Some(false);
+        }
+        let db = Self::open(path).ok()?;
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_message WHERE session_id = ? AND type='user')",
+            [id],
+            |row| row.get(0),
+        )
+        .ok()
+    }
     fn start(&self) -> (Option<String>, Vec<&'static str>) {
         // OSC 7501 record ids have a 32-byte limit.
         let id = format!("ses_{:.26}", Uuid::new_v4().simple().to_string());

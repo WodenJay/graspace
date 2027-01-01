@@ -57,11 +57,11 @@ impl<B: Terminals> Sessions<B> {
     }
 
     /// Returns what the user should hear about.
-    pub fn observe(&mut self, now: Instant) -> Vec<Notification> {
+    pub fn observe(&mut self, now: Instant, shell: Option<&Path>) -> Vec<Notification> {
         if self.retry.at.is_some_and(|at| now < at) {
             return Vec::new();
         }
-        match self.check(now) {
+        match self.check(now, shell) {
             Ok(notifications) => {
                 self.retry = Retry::default();
                 notifications
@@ -76,11 +76,48 @@ impl<B: Terminals> Sessions<B> {
         }
     }
 
-    fn check(&mut self, now: Instant) -> io::Result<Vec<Notification>> {
+    fn check(&mut self, now: Instant, shell: Option<&Path>) -> io::Result<Vec<Notification>> {
         self.records.expire_undo(now)?;
         self.keep_ended();
-        self.observers
-            .drain(&self.backend, &mut self.records, &self.output, now)
+        let notifications =
+            self.observers
+                .drain(&self.backend, &mut self.records, &self.output, now)?;
+        while let Some((terminal, returned)) = self.observers.exited.last().cloned() {
+            if let Some(row) = self.records.at(&terminal) {
+                if self.observers.conversations.unused(row) {
+                    let id = row.id;
+                    self.records.change(|r| r.drop_agent(id))?;
+                    if !returned {
+                        self.observers
+                            .waiting
+                            .insert(terminal, now + Duration::from_secs(1));
+                    }
+                } else if returned {
+                    let mut shell = row.clone();
+                    shell.agent = None;
+                    self.backend.stop_session(&shell, true)?;
+                    self.output.keep(row);
+                }
+            }
+            self.observers.exited.pop();
+        }
+        // herdr-core may publish the snapshot just after removing the PTY.
+        // Retain its address without blocking unrelated sessions.
+        let mut waiting = std::mem::take(&mut self.observers.waiting);
+        waiting.retain(|terminal, deadline| {
+            let Some(row) = self.records.at(terminal) else {
+                return false;
+            };
+            self.output.keep(row);
+            if now < *deadline && !self.output.copied(row) {
+                return true;
+            }
+            // Failed launches leave the ended row available for New shell.
+            let _ = self.reopen(row.id, true, shell);
+            false
+        });
+        self.observers.waiting = waiting;
+        Ok(notifications)
     }
 
     pub fn running(&self) -> io::Result<usize> {

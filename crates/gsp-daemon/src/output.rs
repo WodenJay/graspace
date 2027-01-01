@@ -119,6 +119,10 @@ impl Output {
         }
     }
 
+    pub fn copied(&self, row: &Session) -> bool {
+        self.copied.contains(&row.terminal)
+    }
+
     pub fn keep(&mut self, row: &Session) {
         if row.is_dormant()
             || self.copied.contains(&row.terminal)

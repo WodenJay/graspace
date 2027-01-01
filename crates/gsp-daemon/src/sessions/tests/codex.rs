@@ -3,6 +3,36 @@ use super::*;
 const CODEX: gsp_core::AgentKind = gsp_core::AgentKind(2);
 
 #[test]
+fn codex_exit_counts_only_user_messages() {
+    for used in [false, true] {
+        let mut desk = Desk::new();
+        let row = desk
+            .sessions
+            .create(desk.workspace.id, Some(CODEX), None)
+            .unwrap();
+        let cwd = desk.workspace.directory.clone();
+        let path = rollout(&desk, A, &cwd);
+        if !used {
+            let meta = json!({"type":"session_meta", "payload":{"id":A, "cwd":cwd}});
+            fs::write(path, format!("{meta}\n")).unwrap();
+        }
+        #[cfg(windows)]
+        let _writer = writer(&desk, A);
+        #[cfg(windows)]
+        desk.set("t1", |t| t.foreground_pid = Some(std::process::id()));
+        #[cfg(unix)]
+        desk.report("t1", &Wire::new(&cwd, &["/bin/codex", "resume", A]));
+        desk.tick();
+        assert_eq!(conversation(&desk.row(row.id)), Some(A));
+        desk.sessions.backend.stop_session(&row, true).unwrap();
+        desk.tick();
+        let after = desk.row(row.id);
+        assert_eq!(after.live, !used);
+        assert_eq!(after.session.agent.is_some(), used);
+    }
+}
+
+#[test]
 fn unknown_opens_the_picker_instead_of_starting_over() {
     let mut desk = Desk::new();
     let session = desk
@@ -18,6 +48,8 @@ fn unknown_opens_the_picker_instead_of_starting_over() {
     }
     assert_eq!(*desk.sessions.backend.args.borrow(), expected);
     desk.sessions.backend.live.borrow_mut().clear();
+    desk.tick();
+    assert!(desk.row(session.id).session.agent.is_some());
     desk.sessions
         .reopen(session.id, false, None)
         .unwrap()
@@ -27,7 +59,7 @@ fn unknown_opens_the_picker_instead_of_starting_over() {
 }
 
 #[test]
-fn typed_command_keeps_its_shell_and_reports_without_an_id() {
+fn typed_command_ends_its_shell_even_without_an_id() {
     let mut desk = Desk::new();
     let row = desk.start(false);
     let terminal = &row.terminal;
@@ -62,7 +94,11 @@ fn typed_command_keeps_its_shell_and_reports_without_an_id() {
     });
     desk.tick();
     let after = desk.row(row.id);
-    assert!(after.session.running_agent().is_none());
+    assert!(!after.live);
+    assert_eq!(
+        crate::saved_output(desk.home.path(), row.id).unwrap(),
+        b"final"
+    );
     assert_eq!(after.title(), "Investigate retries");
     assert_eq!(conversation(&after), None);
     assert_eq!(desk.sessions.backend.launched.get(), 1);

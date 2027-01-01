@@ -80,6 +80,39 @@ mod history;
 #[derive(Clone)]
 struct Projects(Option<PathBuf>);
 impl History for Projects {
+    fn has_user_message(&self, _: &Path, id: Option<&str>) -> Option<bool> {
+        use std::io::BufRead;
+        let id = Uuid::parse_str(id?).ok()?.to_string();
+        let projects = self.0.as_ref()?;
+        if !projects.try_exists().ok()? {
+            return Some(false);
+        }
+        for project in std::fs::read_dir(projects).ok()? {
+            let project = project.ok()?;
+            if !project.file_type().ok()?.is_dir() {
+                continue;
+            }
+            let path = project.path().join(format!("{id}.jsonl"));
+            if !path.try_exists().ok()? {
+                continue;
+            }
+            let reader = io::BufReader::new(std::fs::File::open(path).ok()?);
+            for line in reader.lines() {
+                let row: serde_json::Value = serde_json::from_str(&line.ok()?).ok()?;
+                if row["type"].as_str()? != "user" || row["isMeta"] == true {
+                    continue;
+                }
+                let content = row["message"].get("content")?;
+                if crate::history::prompt_text(content).is_some_and(|text| {
+                    text.starts_with("<command-name>") || text.starts_with("<local-command-")
+                }) {
+                    continue;
+                }
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
     fn start(&self) -> (Option<String>, Vec<&'static str>) {
         (Some(Uuid::new_v4().to_string()), vec!["--session-id"])
     }

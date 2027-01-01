@@ -63,14 +63,16 @@ pub struct Agent {
     pub conversation: Option<String>,
     pub restricted: bool,
     pub reporter: Option<u32>,
+    /// The foreground process reported a session we could not verify.
+    pub unverified: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy, Default)]
 pub enum Launch {
     #[default]
     Direct,
-    InShell,
-    Returned,
+    /// Foreground process, which can be a launcher rather than the reporter.
+    InShell(u32),
 }
 
 impl Agent {
@@ -85,12 +87,8 @@ impl Session {
         self.terminal.is_empty()
     }
 
-    /// The agent in control of the terminal. It hands control back to the
-    /// shell that started it when it exits.
     pub fn running_agent(&self) -> Option<&Agent> {
-        self.agent
-            .as_ref()
-            .filter(|agent| agent.launch != Launch::Returned)
+        self.agent.as_ref()
     }
 }
 
