@@ -52,7 +52,9 @@ pub fn check() -> io::Result<()> {
     let client = connect(home.path())?;
     let id = client.add_workspace(home.path())?.id;
     assert_eq!(read(&client, id, 100)?, Graph::Outside);
-    let dir = home.path().join("repo");
+    // Git reports resolved paths even when /tmp is a symlink.
+    let root = dunce::canonicalize(home.path())?;
+    let dir = root.join("repo");
     std::fs::create_dir(&dir)?;
     let run = |args: &[&str]| git(&dir, args);
     run(&["init", "-b", "main"]);
@@ -82,28 +84,28 @@ pub fn check() -> io::Result<()> {
     run(&["commit", "--allow-empty", "-m", "Start"]);
     run(&["tag", "v1"]);
     run(&["worktree", "add", "../merged", "-b", "merged"]);
-    let merged = home.path().join("merged");
+    let merged = root.join("merged");
     std::fs::write(merged.join("merged.txt"), "merged")?;
     git(&merged, &["add", "."]);
     git(&merged, &["commit", "--allow-empty", "-m", "Feature"]);
     std::fs::write(merged.join("new"), "other")?;
     run(&["merge", "--no-ff", "merged", "-m", "Merge"]);
     run(&["worktree", "add", "../ahead", "-b", "ahead", "v1"]);
-    let ahead = home.path().join("ahead");
+    let ahead = root.join("ahead");
     std::fs::write(ahead.join("new"), "committed")?;
     git(&ahead, &["add", "."]);
     git(&ahead, &["commit", "-m", "Ahead"]);
     std::fs::write(ahead.join("work"), "work")?;
     run(&["worktree", "add", "--detach", "../detached", "v1"]);
     run(&["worktree", "add", "../missing", "-b", "missing"]);
-    std::fs::remove_dir_all(home.path().join("missing"))?;
+    std::fs::remove_dir_all(root.join("missing"))?;
     let graph = read(&client, id, 2)?;
     let Graph::Ready(short) = graph else {
         panic!("{graph:?}")
     };
     assert_eq!(short.trees.len(), 4);
     // A partially deleted worktree can leave a directory but no Git link.
-    std::fs::create_dir(home.path().join("missing"))?;
+    std::fs::create_dir(root.join("missing"))?;
     assert!(short.more);
     assert_eq!(short.commits.len(), 2);
     let Graph::Ready(full) = read(&client, id, 100)? else {
@@ -119,8 +121,15 @@ pub fn check() -> io::Result<()> {
     let merge = full.commits.iter().find(|c| c.subject == "Merge").unwrap();
     assert_eq!(merge.parents.len(), 2);
     assert_eq!(merge.parents[0], start.id);
+    // A broken linked checkout isn't evidence that the Workspace is outside git.
+    let link = root.join("detached/.git");
+    let original = std::fs::read(&link)?;
+    std::fs::write(&link, "gitdir: ../notfound\n")?;
+    assert!(matches!(read(&client, id, 99)?, Graph::Failed(_)));
+    std::fs::write(link, original)?;
+
     run(&["worktree", "add", "../dirty", "-b", "dirty"]);
-    let dirty = home.path().join("dirty");
+    let dirty = root.join("dirty");
     run(&["branch", "release"]);
     run(&["update-ref", "refs/remotes/origin/release", "HEAD"]);
     run(&[
@@ -174,7 +183,7 @@ pub fn check() -> io::Result<()> {
         ]
     );
     assert_eq!(files[3].also.len(), 2);
-    let tree = |name: &str| details(&client, id, Selection::Tree(home.path().join(name)));
+    let tree = |name: &str| details(&client, id, Selection::Tree(root.join(name)));
     assert_eq!(tree("merged")?.standing, "Merged");
     assert_eq!(tree("dirty")?.standing, "No commits");
     assert_eq!(tree("ahead")?.standing, "1 commit ahead    2 behind");
@@ -205,7 +214,7 @@ pub fn check() -> io::Result<()> {
             .iter()
             .any(|f| f.path == "extra" && f.lines == Some((2, 0)))
     );
-    let outside = home.path().join("private");
+    let outside = root.join("private");
     std::fs::write(&outside, "secret\nsecret\nsecret")?;
     #[cfg(windows)]
     let linked = std::os::windows::fs::symlink_file(&outside, dirty.join("link"));
