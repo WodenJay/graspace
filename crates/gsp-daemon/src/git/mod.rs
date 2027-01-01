@@ -73,16 +73,7 @@ impl Cache {
     pub fn get(&mut self, directory: PathBuf, limit: usize) -> Option<Graph> {
         self.graph
             .poll((directory, limit), |git, (directory, limit)| {
-                Arc::new(match git.repository(directory, *limit) {
-                    Ok(repo) => Graph::Ready(repo),
-                    Err(e)
-                        if e.kind() == io::ErrorKind::NotFound
-                            || e.to_string().contains("not a git repository") =>
-                    {
-                        Graph::Outside
-                    }
-                    Err(e) => Graph::Failed(e.to_string()),
-                })
+                Arc::new(git.graph(directory, *limit))
             })
             .map(|g| g.as_ref().clone())
     }

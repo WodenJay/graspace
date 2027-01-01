@@ -1,5 +1,5 @@
 use super::command::Git;
-use gsp_core::{Branch, Commit, Repository, Worktree};
+use gsp_core::{Branch, Commit, Graph, Repository, Worktree};
 use std::{
     collections::HashMap,
     io,
@@ -7,8 +7,23 @@ use std::{
 };
 
 impl Git {
-    pub fn repository(&self, dir: &Path, limit: usize) -> io::Result<Repository> {
-        let list = self.run(dir, &["worktree", "list", "--porcelain", "-z"])?;
+    pub fn graph(&self, dir: &Path, limit: usize) -> Graph {
+        match self.run(dir, &["worktree", "list", "--porcelain", "-z"]) {
+            Ok(list) => match self.repository(dir, limit, &list) {
+                Ok(repo) => Graph::Ready(repo),
+                Err(e) => Graph::Failed(e.to_string()),
+            },
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    || e.to_string().contains("not a git repository") =>
+            {
+                Graph::Outside
+            }
+            Err(e) => Graph::Failed(e.to_string()),
+        }
+    }
+
+    fn repository(&self, dir: &Path, limit: usize, list: &str) -> io::Result<Repository> {
         let mut trees = Vec::new();
         let mut main = None;
         for (index, record) in list.split("\0\0").enumerate() {

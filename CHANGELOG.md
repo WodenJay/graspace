@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.4.1
+
+### Added
+
+- Updates can reuse the installed terminal runtime, so Graspace can remove old app versions without stopping active terminals.
+
+### Changed
+
+- Quick launch buttons in the workspace overview show icons only. Hover to see their names.
+
+### Fixed
+
+- Using `/exit` in pi keeps the conversation's saved output and no longer creates an extra terminal session.
+- Remove the extra blank line between restored terminal history and live output.
+
 ## v0.4.0
 
 ### Added
