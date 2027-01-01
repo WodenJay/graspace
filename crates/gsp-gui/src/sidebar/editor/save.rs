@@ -67,8 +67,20 @@ impl Desktop {
     }
 
     pub(in crate::sidebar) fn save_on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.auto_save == AutoSave::OnFocusChange && self.editor.showing() {
-            self.auto_save(self.editor.current, w, cx);
+        if self.editor.showing() {
+            self.blur_editor(self.editor.current, w, cx);
+        }
+    }
+
+    pub(super) fn blur_editor(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        // Windows can leave a preedit marked after focus moves.
+        if let Some(Preview::Text(state)) = &self.editor.tabs[i].content
+            && state.read(cx).is_composing()
+        {
+            state.update(cx, |s, cx| s.unmark_text(w, cx));
+        }
+        if self.settings.auto_save == AutoSave::OnFocusChange {
+            self.auto_save(i, w, cx);
         }
     }
 
@@ -193,8 +205,13 @@ impl Desktop {
                     Err(error) => {
                         // A delete can race the watcher between editing and committing.
                         this.refresh_files(w, cx);
+                        let message = if error.kind() == std::io::ErrorKind::InvalidInput {
+                            "Some characters can’t be saved in this file’s encoding."
+                        } else {
+                            "Your edits are still open. Check the file and folder permissions, then try again."
+                        };
                         w.open_alert_dialog(cx, move |d, _, _| {
-                            d.title("Cannot save file").child(error.to_string())
+                            d.title("Cannot save file").child(message)
                         });
                     }
                 }

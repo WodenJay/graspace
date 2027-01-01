@@ -12,9 +12,13 @@ Invoke-Window @(
     'right-click entry-1-lib/main.rs', 'settle', 'key down', 'key down', 'key down', 'key enter', 'settle',
     'type app.rs', 'key enter', 'key ctrl-s', 'settle 36', 'shown dirty-app.rs'
 ) -Size '1273x869'
+$path = [IO.Path]::GetFullPath("$fixture/Graspace/lib/app.rs")
 Invoke-Window @(
     'wait PS >', 'click mode-editor', 'settle 36', 'shown path-lib/next.rs', 'shown dirty-app.rs',
     'click files-1', 'settle 36', 'click entry-1-lib', 'settle 36', 'click tab-app.rs', 'key ctrl-s', 'settle 36', 'absent dirty-app.rs',
+    'right-click entry-1-lib/app.rs', 'settle', 'key up', 'key enter', 'settle', "expect-reveal $path",
+    'right-click entry-1-lib/app.rs', 'settle', 'key up', 'key up', 'key enter', 'settle', 'expect-clipboard lib/app.rs',
+    'right-click entry-1-lib/app.rs', 'settle', 'key up', 'key up', 'key up', 'key enter', 'settle', "expect-clipboard $path",
     'click mode-agent', 'settle', "type if ((Get-Content lib/app.rs) -eq 'edits' -and !(Test-Path src)) { 'renamed'+42 }", 'key enter', 'wait renamed42',
     'click mode-editor', 'settle', 'click editor-text', 'type later', 'settle',
     'right-click entry-1-lib/app.rs', 'settle', 'key down', 'key down', 'key down', 'key down', 'key enter', 'settle',

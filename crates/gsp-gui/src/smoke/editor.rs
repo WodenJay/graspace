@@ -1,30 +1,13 @@
 use super::*;
 use gpui_kit::component::input::EditorState;
 
-pub(crate) struct Trial(pub Entity<EditorState>);
-impl Global for Trial {}
-
-pub(super) fn exercise(case: &str, w: &mut Window, cx: &mut App) -> Result<()> {
+pub(super) fn exercise(
+    case: &str,
+    state: Entity<EditorState>,
+    w: &mut Window,
+    cx: &mut App,
+) -> Result<()> {
     let start = Instant::now();
-    if matches!(case, "large" | "long" | "ime") {
-        let text = match case {
-            "large" => "fn example() { let greeting = \"Hello, world!\"; }\n".repeat(105_000),
-            "long" => "x".repeat(1_000_000),
-            _ => String::new(),
-        };
-        let state = cx.new(|cx| {
-            EditorState::new(w, cx)
-                .language("rust")
-                .line_number(true)
-                .soft_wrap(false)
-                .default_value(text)
-        });
-        state.focus_handle(cx).focus(w, cx);
-        cx.set_global(Trial(state));
-        cx.refresh_windows();
-        w.render_frame(cx);
-    }
-    let state = cx.global::<Trial>().0.clone();
     state.update(cx, |s, cx| -> Result<()> {
         match case {
             "ime" => {
@@ -55,14 +38,15 @@ pub(super) fn exercise(case: &str, w: &mut Window, cx: &mut App) -> Result<()> {
                     "missing second preedit"
                 );
             }
-            "blur" => w.blur(cx),
             "check" => {
                 ensure!(!s.focus_handle(cx).is_focused(w), "still focused");
                 ensure!(
                     s.marked_text_range(w, cx).is_none(),
                     "composition stuck after blur"
                 );
-                s.focus(w, cx);
+            }
+            "resume" => {
+                ensure!(s.focus_handle(cx).is_focused(w), "focus not restored");
                 s.replace_text_in_range(None, "!", w, cx);
                 ensure!(s.value() == "你好shi!", "lost preedit on resume");
             }
@@ -74,7 +58,7 @@ pub(super) fn exercise(case: &str, w: &mut Window, cx: &mut App) -> Result<()> {
                     "edit failed"
                 );
             }
-            _ => {}
+            _ => bail!("unknown editor risk: {case}"),
         }
         Ok(())
     })?;

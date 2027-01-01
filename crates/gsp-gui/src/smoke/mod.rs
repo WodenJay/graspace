@@ -8,7 +8,8 @@ use std::{
 };
 
 mod editor;
-pub(crate) use editor::Trial;
+pub struct Revealed(pub PathBuf);
+impl Global for Revealed {}
 pub struct Clipboard(pub ClipboardItem);
 impl Global for Clipboard {}
 
@@ -384,7 +385,14 @@ pub async fn drive(
     for step in steps {
         let (op, value) = step.split_once(' ').unwrap_or((&step, ""));
         match op {
-            "editor-risk" => handle.update(cx, |_, w, cx| editor::exercise(value, w, cx))??,
+            "editor-risk" => handle.update(cx, |_, w, cx| {
+                let state = desktop
+                    .read(cx)
+                    .active_editor()
+                    .context("no editor")?
+                    .clone();
+                editor::exercise(value, state, w, cx)
+            })??,
             "click" | "hover" | "right-click" | "double-click" | "hold" | "middle-down" => {
                 handle.update(cx, |_, w, cx| {
                     w.render_frame(cx);
@@ -640,7 +648,12 @@ pub async fn drive(
             })??,
             "editor-scrolled" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
-                let (text, y) = desktop.read(cx).editor_position(cx).context("no editor")?;
+                let editor = desktop
+                    .read(cx)
+                    .active_editor()
+                    .context("no editor")?
+                    .read(cx);
+                let (text, y) = (editor.value(), editor.scroll_offset().y);
                 ensure!(text.contains(value), "missing editor text: {value}");
                 ensure!(y < px(-50.), "expected scrolled editor, got {y:?}");
                 Ok(())
@@ -797,6 +810,14 @@ pub async fn drive(
             "clipboard" => {
                 cx.update(|cx| cx.set_global(Clipboard(ClipboardItem::new_string(value.into()))))
             }
+            "expect-reveal" => cx.update(|cx| {
+                let actual = cx.try_global::<Revealed>().map(|item| item.0.as_path());
+                ensure!(
+                    actual == Some(std::path::Path::new(value)),
+                    "expected reveal {value:?}, got {actual:?}"
+                );
+                anyhow::Ok(())
+            })?,
             "expect-clipboard" => cx.update(|cx| {
                 let actual = cx.try_global::<Clipboard>().and_then(|item| item.0.text());
                 ensure!(

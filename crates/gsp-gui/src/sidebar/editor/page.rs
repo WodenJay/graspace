@@ -82,10 +82,8 @@ impl Tab {
                         ) else {
                             return;
                         };
-                        if matches!(event, component::input::InputEvent::Blur)
-                            && this.settings.auto_save == gsp_core::AutoSave::OnFocusChange
-                        {
-                            this.auto_save(i, w, cx);
+                        if matches!(event, component::input::InputEvent::Blur) {
+                            this.blur_editor(i, w, cx);
                         }
                         if matches!(event, component::input::InputEvent::Change) {
                             let tab = &mut this.editor.tabs[i];
@@ -125,12 +123,11 @@ impl Tab {
 
 impl Desktop {
     #[cfg(all(debug_assertions, feature = "ui-smoke"))]
-    pub(crate) fn editor_position(&self, cx: &App) -> Option<(SharedString, Pixels)> {
+    pub(crate) fn active_editor(&self) -> Option<&Entity<EditorState>> {
         let Preview::Text(state) = self.editor.content()? else {
             return None;
         };
-        let state = state.read(cx);
-        Some((state.value(), state.scroll_offset().y))
+        Some(state)
     }
 
     pub(in crate::sidebar) fn file_page(&self) -> Div {

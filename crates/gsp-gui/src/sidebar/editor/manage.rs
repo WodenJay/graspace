@@ -144,22 +144,22 @@ impl Desktop {
     }
 
     fn name_entry(&mut self, folder: bool, rename: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let b = &mut self.editor;
-        let Some(row) = b.rows.get(b.selected) else {
+        let browser = &mut self.editor;
+        let Some(row) = browser.rows.get(browser.selected) else {
             return;
         };
         let mut key = row.key.clone();
-        let mut index = b.selected;
+        let mut index = browser.selected;
         if !rename {
             if !row.folder {
                 key.1.pop();
             } else {
                 index += 1;
             }
-            if b.rows.get(index).is_some_and(|r| r.chooser) {
+            if browser.rows.get(index).is_some_and(|r| r.chooser) {
                 index += 1;
             }
-            b.expanded.insert(key.clone());
+            browser.expanded.insert(key.clone());
         }
         let name = if rename {
             row.name.clone()
@@ -198,14 +198,14 @@ impl Desktop {
             cx.notify();
         })
         .detach();
-        b.naming = Some(Naming {
+        browser.naming = Some(Naming {
             index,
             rename,
             key,
             folder,
             input,
         });
-        b.reveal_row(index);
+        browser.reveal_row(index);
         self.refresh_files(w, cx);
         cx.notify();
     }
@@ -308,10 +308,15 @@ impl Desktop {
             }
             self.editor.moving = Some(source.clone());
         }
-        let title = match change {
-            Change::Create(..) => "Cannot create entry",
-            Change::Rename(_) => "Cannot rename",
-            Change::Delete => "Cannot move to trash",
+        let name_hint = "Try a different name or check the folder’s permissions.";
+        let (title, message) = match change {
+            Change::Create(_, false) => ("Cannot create file", name_hint),
+            Change::Create(_, true) => ("Cannot create folder", name_hint),
+            Change::Rename(_) => ("Cannot rename", name_hint),
+            Change::Delete => (
+                "Cannot move to trash",
+                "Check that the trash is available and you have permission to move this item.",
+            ),
         };
         cx.spawn_in(w, async move |this, cx| {
             let result = cx
@@ -330,15 +335,15 @@ impl Desktop {
                 })
                 .await;
             let _ = this.update_in(cx, |this, w, cx| {
-                let b = &mut this.editor;
+                let browser = &mut this.editor;
                 if moving {
-                    b.moving = None;
+                    browser.moving = None;
                 }
                 match result {
                     Ok(Change::Create(name, false)) => {
                         return this.open_editor_file(id, tree, old.1.join(name), w, cx);
                     }
-                    Ok(Change::Create(name, true)) => b.reveal = Some((id, old.1.join(name))),
+                    Ok(Change::Create(name, true)) => browser.reveal = Some((id, old.1.join(name))),
                     Ok(Change::Rename(name)) => {
                         let dest = old.1.with_file_name(name);
                         let retarget = |key: &mut Key| {
@@ -352,12 +357,12 @@ impl Desktop {
                                 };
                             }
                         };
-                        for t in &mut b.tabs {
+                        for t in &mut browser.tabs {
                             if t.under(&source) {
                                 retarget(&mut t.key);
                             }
                         }
-                        b.expanded = b
+                        browser.expanded = browser
                             .expanded
                             .drain()
                             .map(|mut key| {
@@ -365,14 +370,12 @@ impl Desktop {
                                 key
                             })
                             .collect();
-                        b.reveal = Some((id, dest));
+                        browser.reveal = Some((id, dest));
                         this.store_tabs(cx);
                     }
                     Ok(Change::Delete) => {}
-                    Err(error) => {
-                        w.open_alert_dialog(cx, move |d, _, _| {
-                            d.title(title).child(error.to_string())
-                        });
+                    Err(_) => {
+                        w.open_alert_dialog(cx, move |d, _, _| d.title(title).child(message));
                     }
                 }
                 this.refresh_files(w, cx);

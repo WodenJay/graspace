@@ -609,20 +609,6 @@ impl Render for Desktop {
         self.update_viewing(window);
         self.scroll_drag(window, cx);
         let mut layer = div().size_full().flex().flex_col().track_focus(&self.focus);
-        #[cfg(all(debug_assertions, feature = "ui-smoke"))]
-        if let Some(state) = cx
-            .try_global::<crate::smoke::Trial>()
-            .map(|trial| trial.0.clone())
-        {
-            if !state.focus_handle(cx).is_focused(window) {
-                state.update(cx, |state, cx| {
-                    if state.marked_text_range(window, cx).is_some() {
-                        state.unmark_text(window, cx);
-                    }
-                });
-            }
-            return layer.child(gpui_kit::component::input::Editor::new(&state).h(relative(1.)));
-        }
         let mut opacity = 1.;
         if let Some((old, started)) = self.theme_fade {
             let t = started.elapsed().as_secs_f32() / crate::tokens::FADE.as_secs_f32();

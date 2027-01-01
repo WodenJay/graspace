@@ -46,7 +46,10 @@ pub(super) fn encode(encoding: &Encoding, text: &str) -> io::Result<Vec<u8>> {
         Gbk => {
             let (bytes, _, lossy) = GBK.encode(text);
             if lossy || GBK.decode_without_bom_handling(&bytes).0 != text {
-                return Err(io::Error::other("Some characters cannot be saved in GBK"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Some characters cannot be saved in GBK",
+                ));
             }
             bytes.into_owned()
         }
