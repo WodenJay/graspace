@@ -209,6 +209,7 @@ impl Desktop {
                 tree: browser.tree(row.key.0).cloned(),
                 preview: !keep,
                 content: None,
+                edits: Default::default(),
             };
             browser.current = if let Some(i) = browser.tabs.iter().position(|t| t.preview) {
                 browser.tabs[i] = tab;
