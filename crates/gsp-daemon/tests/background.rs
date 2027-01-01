@@ -1273,19 +1273,16 @@ fn real(binary: &Path) -> io::Result<()> {
             std::thread::sleep(Duration::from_millis(50));
         }
         // ConPTY may still name the shell as foreground while it waits on a program.
-        rpc.send(
-            &session.terminal,
-            if cfg!(windows) {
-                "ping -n 60 127.0.0.1\r"
-            } else {
-                "sh -c 'echo 127.0.0.1; sleep 60'\r"
-            },
-        )?;
+        // The typed text can show up twice, so wait for what only the program prints.
+        let (command_line, printed) = if cfg!(windows) {
+            ("ping -n 60 127.0.0.1\r", "TTL=")
+        } else {
+            ("sh -c 'echo $((6100 + 27)); sleep 60'\r", "6127")
+        };
+        rpc.send(&session.terminal, command_line)?;
         let mut running = false;
         for _ in 0..100 {
-            // Once as typed, then again once it runs.
-            let text = rpc.read(&session.terminal)?;
-            running = text.matches("127.0.0.1").count() > 1;
+            running = rpc.read(&session.terminal)?.contains(printed);
             if running {
                 break;
             }
