@@ -134,6 +134,10 @@ fn one_off(args: &[String], options: &[&str], commands: &[&str], flags: &[&str])
 pub trait Adapter {
     fn npm_script(&self) -> &'static str;
     fn one_off(&self, args: &[String]) -> bool;
+    /// Whether a new conversation confirms its clear with an unnamed title.
+    fn titles_after_clear(&self) -> bool {
+        false
+    }
     fn finishes_on_idle(&self) -> bool {
         false
     }

@@ -219,6 +219,7 @@ impl Observers {
                         &terminal,
                         seen,
                         &live,
+                        now,
                         |row| {
                             let kind = row.agent.as_ref().map(|a| a.kind);
                             if messages.as_ref().map(|m| m.0) != kind {
@@ -293,7 +294,10 @@ impl Observers {
                 let registry = accepted.get_or_insert_with(|| terminals.accepted());
                 accepted_offset(registry, terminal, report)
             });
-            if !reports.is_empty() || (periodic && (row.agent.is_some() || observer.query.due())) {
+            if !reports.is_empty()
+                || (periodic && (row.agent.is_some() || observer.query.due()))
+                || observer.tracker.due(now)
+            {
                 self.due.push((terminal.clone(), reports));
             }
         }

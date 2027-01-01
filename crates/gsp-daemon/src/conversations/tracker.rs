@@ -2,6 +2,12 @@ use super::turn::Turn;
 use crate::{backend::Live, foreground::Foreground, records::Records};
 use gsp_agents::Identity;
 use gsp_core::{Agent, Notification, Session};
+use std::time::{Duration, Instant};
+
+enum PendingClear {
+    UnnamedTitle,
+    Deadline(Instant),
+}
 
 /// A report that came from the terminal's agent.
 pub enum Event {
@@ -32,11 +38,16 @@ pub struct Seen {
 /// Decides what one terminal's reports and state mean for its session.
 #[derive(Default)]
 pub struct Tracker {
-    cleared: bool,
+    clear: Option<PendingClear>,
     pub turn: Turn,
 }
 
 impl Tracker {
+    /// Whether to check again even without a new report.
+    pub fn due(&self, now: Instant) -> bool {
+        matches!(self.clear, Some(PendingClear::Deadline(at)) if at <= now)
+    }
+
     /// `sent` tells whether the user sent a message in the session since the last check.
     pub fn check(
         &mut self,
@@ -44,6 +55,7 @@ impl Tracker {
         terminal: &str,
         Seen { foreground, events }: Seen,
         live: &Live,
+        now: Instant,
         sent: impl FnOnce(&Session) -> bool,
     ) -> Option<Notification> {
         let state = live.get(terminal);
@@ -52,10 +64,13 @@ impl Tracker {
             && let Some(owner) = foreground.owner()
         {
             for event in events {
-                self.report(records, terminal, event, owner, live);
+                self.report(records, terminal, event, owner, live, now);
             }
-        } else if matches!(foreground, Foreground::Prompt | Foreground::Busy) {
-            self.cleared = false;
+        }
+        if matches!(foreground, Foreground::Prompt | Foreground::Busy) {
+            self.clear = None;
+        } else if state.is_some() && self.due(now) {
+            self.finish_clear(records, terminal);
         }
 
         // The terminal can belong to another row by now.
@@ -80,16 +95,23 @@ impl Tracker {
         (kind, event): (gsp_core::AgentKind, Event),
         owner: u32,
         live: &Live,
+        now: Instant,
     ) {
         let agent = records.at(terminal).and_then(|row| row.agent.as_ref());
         if agent.is_some_and(|a| a.kind != kind) {
             return;
         }
         if let Event::Clear { pid } = event {
-            // Both /new and /quit clear the resume command. A slow quit can
-            // stay in the foreground indefinitely, so wait for a fresh title.
             if agent.is_some_and(|a| a.reporter == Some(pid)) {
-                self.cleared = true;
+                // pi clears on both /new and /quit. A slow quit can outlast
+                // any deadline, but only /new sends an unnamed title next.
+                self.clear = Some(
+                    if gsp_agents::adapter(kind).is_ok_and(|a| a.titles_after_clear()) {
+                        PendingClear::UnnamedTitle
+                    } else {
+                        PendingClear::Deadline(now + Duration::from_millis(900))
+                    },
+                );
             }
             return;
         }
@@ -120,21 +142,11 @@ impl Tracker {
                     agent.title = Some(title);
                 }
             }
-            Event::Title(None) if self.cleared => {
-                self.cleared = false;
-                let reporter = agent.reporter;
-                records.new_conversation(
-                    terminal,
-                    Agent {
-                        kind,
-                        reporter,
-                        ..Default::default()
-                    },
-                    None,
-                );
+            Event::Title(None) if matches!(self.clear, Some(PendingClear::UnnamedTitle)) => {
+                self.finish_clear(records, terminal);
             }
             Event::Title(name) => {
-                if !self.cleared && name.is_some() && agent.duplicate.is_none() {
+                if self.clear.is_none() && name.is_some() && agent.duplicate.is_none() {
                     agent.title = name;
                 }
             }
@@ -142,7 +154,7 @@ impl Tracker {
                 if agent.reporter.is_some_and(|previous| previous != pid) {
                     return;
                 }
-                self.cleared = false;
+                self.clear = None;
                 let incoming = Agent {
                     kind: agent.kind,
                     conversation: Some(identity.id),
@@ -172,6 +184,19 @@ impl Tracker {
             }
             Event::Clear { .. } => unreachable!(),
         }
+    }
+
+    fn finish_clear(&mut self, records: &mut Records, terminal: &str) {
+        self.clear = None;
+        let Some(agent) = records.at(terminal).and_then(|row| row.agent.as_ref()) else {
+            return;
+        };
+        let next = Agent {
+            kind: agent.kind,
+            reporter: agent.reporter,
+            ..Default::default()
+        };
+        records.new_conversation(terminal, next, None);
     }
 }
 
@@ -249,6 +274,7 @@ mod tests {
                         .collect(),
                 },
                 &self.live,
+                Instant::now(),
                 |_| false,
             )
         }

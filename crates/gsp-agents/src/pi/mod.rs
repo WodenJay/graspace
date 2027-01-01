@@ -8,6 +8,9 @@ use std::path::PathBuf;
 
 pub struct Pi;
 impl Adapter for Pi {
+    fn titles_after_clear(&self) -> bool {
+        true
+    }
     fn stop_keys(&self) -> &'static [&'static [u8]] {
         &[b"\x03", b"\x03"]
     }
