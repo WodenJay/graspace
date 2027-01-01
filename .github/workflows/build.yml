@@ -68,6 +68,9 @@ jobs:
           $suffix = $IsWindows ? '.exe' : ''
           $env:GSP_TEST_HERDR = (Resolve-Path "target/debug/herdr/herdr-core$suffix").Path
           cargo test --locked --workspace
+      # Window tests need GPUI's test support, which the app ships without.
+      - if: inputs.check
+        run: cargo test --locked -p gsp-gui --lib --features ui-smoke
       - name: Build and check the package
         id: package
         if: inputs.package
