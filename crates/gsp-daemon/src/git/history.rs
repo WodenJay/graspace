@@ -21,7 +21,7 @@ impl Git {
                 main = branch;
             }
             let path = PathBuf::from(path);
-            if !path.is_dir() {
+            if !path.is_dir() || field("prunable ").is_some() {
                 continue;
             }
             trees.push(Worktree {
@@ -69,6 +69,12 @@ impl Git {
                     .and_then(|s| s.split_once('/'))
                     .map(|(_, branch)| branch);
             }
+        }
+        // Before the first commit the main checkout's branch has no ref yet.
+        if let Some(name) = main
+            && trees.iter().all(|tree| tree.head.is_empty())
+        {
+            branches.entry(name).or_insert("");
         }
         let base = [remote, Some("main"), Some("master"), main]
             .into_iter()

@@ -56,6 +56,16 @@ pub fn check() -> io::Result<()> {
     assert_eq!(read(&other, workspace.id, 100)?, Graph::Outside);
     other.quit_all()?;
 
+    std::fs::write(dir.join("first"), "first\n")?;
+    let id = client.add_workspace(&dir)?.id;
+    let Graph::Ready(initial) = read(&client, id, 1)? else {
+        panic!("expected a repository before the first commit")
+    };
+    assert_eq!(initial.base.unwrap().name, "main");
+    assert!(initial.commits.is_empty());
+    assert_eq!(initial.trees[0].changes.as_ref().unwrap().added, 1);
+    std::fs::remove_file(dir.join("first"))?;
+
     run(&["commit", "--allow-empty", "-m", "Start"]);
     run(&["tag", "v1"]);
     run(&["worktree", "add", "../merged", "-b", "merged"]);
@@ -72,11 +82,13 @@ pub fn check() -> io::Result<()> {
     run(&["worktree", "add", "--detach", "../detached", "v1"]);
     run(&["worktree", "add", "../missing", "-b", "missing"]);
     std::fs::remove_dir_all(home.path().join("missing"))?;
-    let id = client.add_workspace(&dir)?.id;
     let graph = read(&client, id, 2)?;
     let Graph::Ready(short) = graph else {
         panic!("{graph:?}")
     };
+    assert_eq!(short.trees.len(), 4);
+    // A partially deleted worktree can leave a directory but no Git link.
+    std::fs::create_dir(home.path().join("missing"))?;
     assert!(short.more);
     assert_eq!(short.commits.len(), 2);
     let Graph::Ready(full) = read(&client, id, 100)? else {
