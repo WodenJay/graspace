@@ -356,6 +356,10 @@ impl Terminals for Backend {
             drop(rpc);
             self.interrupt_agents([(terminal, &live)]);
             rpc = self.control()?;
+        } else if cfg!(windows) && live.at_root == Some(true) {
+            // PowerShell can interpret Ctrl+D as command input instead of EOF.
+            rpc.kill(terminal)?;
+            return Ok(true);
         } else {
             // EOF must not submit a partially typed command.
             let exit = if live.at_root == Some(true) {

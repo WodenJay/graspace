@@ -664,6 +664,8 @@ fn remove_workspace() -> io::Result<()> {
     assert_eq!(client.remove(Workspace(ws.id), false)?, Removal::Confirm);
     assert_eq!(client.sessions()?.len(), 2);
     assert_eq!(client.remove(Workspace(ws.id), true)?, Removal::Done);
+    assert!(home.path().join("shell-exit").exists());
+    assert_eq!(home.path().join("shell-input").exists(), !cfg!(windows));
     assert!(client.sessions()?.is_empty());
     let sidebar = client.sidebar()?;
     assert!(sidebar.archived.is_empty());
@@ -1306,6 +1308,7 @@ fn stub() -> io::Result<()> {
                 }
                 "terminal.send" => {
                     if request["params"]["terminal"] == "t8" {
+                        std::fs::write(old.with_file_name("shell-input"), [])?;
                         assert_eq!(request["params"]["text"], "\x03\x04");
                         std::fs::write(old.with_file_name("shell-exit"), [])?;
                     } else {
@@ -1316,9 +1319,13 @@ fn stub() -> io::Result<()> {
                     json!({})
                 }
                 "terminal.kill" => {
-                    assert_eq!(request["params"]["terminal"], "t7");
-                    assert!(old.with_file_name("asked").exists());
-                    std::fs::write(old.with_file_name("killed"), [])?;
+                    if cfg!(windows) && request["params"]["terminal"] == "t8" {
+                        std::fs::write(old.with_file_name("shell-exit"), [])?;
+                    } else {
+                        assert_eq!(request["params"]["terminal"], "t7");
+                        assert!(old.with_file_name("asked").exists());
+                        std::fs::write(old.with_file_name("killed"), [])?;
+                    }
                     json!({})
                 }
                 "terminal.list"
