@@ -761,7 +761,8 @@ fn browse(client: &Client, home: &Path, first: u64) -> io::Result<()> {
     assert_eq!(rows.page(true, "NOTES", Updated, None).len(), 1);
     assert_eq!(rows.search("woRK")[0].session.id, first);
     assert_eq!(rows.search(&home.display().to_string()).len(), 2);
-    assert_eq!(rows.search("aLP")[0].session.id, other.id);
+    // A random temporary directory can match the same substring.
+    assert!(rows.search("aLP").iter().any(|r| r.session.id == other.id));
     Ok(())
 }
 
