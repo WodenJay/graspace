@@ -247,6 +247,7 @@ impl Render for Pane {
             .pb(px(space::XL))
             .track_focus(&self.focus)
             .key_context("Terminal")
+            .when(cfg!(target_os = "macos"), |el| Self::edit_actions(el, cx))
             .on_key_down(cx.listener(Self::key_down))
             .when_some(self.reading.query.as_ref(), |el, query| {
                 let count = self

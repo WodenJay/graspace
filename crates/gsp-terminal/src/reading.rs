@@ -150,6 +150,12 @@ impl Screen {
         .then_some(url))
     }
 
+    pub fn select_all(&mut self) -> Result<()> {
+        self.terminal.set_selection(self.terminal.select_all()?)?;
+        self.dirty = true;
+        Ok(())
+    }
+
     pub fn copy(&self) -> Result<Option<String>> {
         let Some(selection) = self.terminal.selection()? else {
             return Ok(None);

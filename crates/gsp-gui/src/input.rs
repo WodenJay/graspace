@@ -37,10 +37,18 @@ fn native_text(key: &Keystroke, macos: bool) -> bool {
 }
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys(
-        ["tab", "shift-tab", "ctrl-c", "ctrl-v", "cmd-c", "cmd-v"]
-            .map(|key| KeyBinding::new(key, NoAction {}, Some("Terminal"))),
-    );
+    cx.bind_keys(bindings(cfg!(target_os = "macos")));
+}
+
+fn bindings(macos: bool) -> Vec<KeyBinding> {
+    let block = |key| KeyBinding::new(key, NoAction {}, Some("Terminal"));
+    let mut bindings = Vec::from(["tab", "shift-tab", "ctrl-c", "ctrl-v"].map(block));
+    if macos {
+        bindings.extend(crate::mac_menu::bindings());
+    } else {
+        bindings.extend(["cmd-c", "cmd-v"].map(block));
+    }
+    bindings
 }
 
 fn clipboard(cx: &App) -> Option<ClipboardItem> {
@@ -90,6 +98,25 @@ impl Pane {
         }
     }
 
+    pub fn edit_actions(el: Div, cx: &mut Context<Self>) -> Div {
+        use base::input::{Copy, Paste, SelectAll};
+
+        // Terminal output is read-only: leave Cut to editable fields.
+        el.on_action(cx.listener(|this, _: &Copy, _, _| this.copy_or_interrupt()))
+            .on_action(cx.listener(|this, _: &SelectAll, _, _| this.select_all()))
+            .on_action(cx.listener(|this, _: &Paste, window, cx| {
+                if this.live && this.composition.text.is_empty() {
+                    this.paste_clipboard(window, cx);
+                }
+            }))
+    }
+
+    fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(item) = clipboard(cx) {
+            self.paste(item, window, cx);
+        }
+    }
+
     pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus.is_focused(window)
             || event.prefer_character_input
@@ -110,9 +137,7 @@ impl Pane {
         if shortcut_modifiers(key, cfg!(target_os = "macos")) {
             match name {
                 "v" if !mods.shift => {
-                    if let Some(item) = clipboard(cx) {
-                        self.paste(item, window, cx);
-                    }
+                    self.paste_clipboard(window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -313,6 +338,37 @@ impl EntityInputHandler for Pane {
 #[cfg(test)]
 mod tests {
     use super::{Keystroke, Modifiers, native_text, shortcut_modifiers};
+
+    #[test]
+    fn mac_window_shortcuts_work_with_terminal_focus() {
+        let keymap = gpui_kit::Keymap::new(super::bindings(true));
+        let terminal = gpui_kit::KeyContext::parse("Terminal").unwrap();
+        let menus = crate::mac_menu::menus();
+        for (key, title) in [
+            ("cmd-w", "Close Window"),
+            ("cmd-q", "Quit Graspace"),
+            ("cmd-m", "Minimize"),
+            ("cmd-h", "Hide Graspace"),
+            ("cmd-c", "Copy"),
+            ("cmd-v", "Paste"),
+            ("cmd-a", "Select All"),
+        ] {
+            let (matches, _) = keymap.bindings_for_input(
+                &[Keystroke::parse(key).unwrap()],
+                std::slice::from_ref(&terminal),
+            );
+            let binding = matches
+                .first()
+                .unwrap_or_else(|| panic!("{key} is unbound"));
+            assert!(
+                menus.iter().flat_map(|menu| &menu.items).any(|item| {
+                    matches!(item, gpui_kit::MenuItem::Action { name, action, .. }
+                    if name.as_ref() == title && action.partial_eq(binding.action()))
+                }),
+                "{key} should invoke {title}"
+            );
+        }
+    }
 
     #[test]
     fn session_switching_uses_control_even_on_macos() {
