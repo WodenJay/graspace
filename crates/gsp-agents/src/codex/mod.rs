@@ -1,14 +1,15 @@
-use crate::{Adapter, Conversation, History, Identity, Messages, Report, Resume, Scan};
+use crate::{Adapter, History, Identity, Messages, Report, Resume, Scan};
 use gsp_core::{AgentKind, Failure, Session, Status};
 use std::{
     io,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
+mod history;
 #[cfg(windows)]
 mod locks;
 mod rollout;
+mod usage;
 
 pub struct Codex;
 struct Home(Option<PathBuf>);
@@ -138,22 +139,13 @@ impl History for Home {
         Ok(args)
     }
     fn scan(&self, _: &[PathBuf]) -> Box<dyn Scan> {
-        Box::new(Codex)
+        Box::new(history::Rollouts::new(self.0.as_deref()))
     }
     fn messages(&self) -> Box<dyn Messages> {
         Box::new(Codex)
     }
 }
 
-impl Scan for Codex {
-    fn visit(&self, _: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {}
-    fn read(&self, _: &Path, _: bool) -> io::Result<Option<Conversation>> {
-        Ok(None)
-    }
-    fn resumable(&self, _: &Path, _: &Conversation) -> bool {
-        false
-    }
-}
 impl Messages for Codex {
     fn sent(&mut self, _: &Session) -> bool {
         false

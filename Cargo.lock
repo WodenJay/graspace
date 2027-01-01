@@ -3433,6 +3433,7 @@ dependencies = [
  "tokio",
  "tray-icon",
  "windows-sys 0.61.2",
+ "zstd",
 ]
 
 [[package]]
