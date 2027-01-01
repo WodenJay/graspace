@@ -25,7 +25,6 @@ pub struct Pane {
     pub(super) family: SharedString,
     images: render::Textures,
     pub(crate) composition: input::Composition,
-    pub(crate) draft: crate::keys::Draft,
     blink_on: bool,
 }
 #[::core::prelude::v1::test]
@@ -213,6 +212,7 @@ impl Pane {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text))
                                 }
                                 Response::Open(url) if !hidden => cx.open_url(&url),
+                                Response::Submitted => cx.emit(Submitted),
                                 Response::Matches(result) => pane.reading.matches = result,
                                 _ => (),
                             }
@@ -252,7 +252,6 @@ impl Pane {
                 ..Default::default()
             }),
             composition: Default::default(),
-            draft: Default::default(),
             blink_on: true,
             error: None,
         }

@@ -316,6 +316,16 @@ mod tests {
     }
 
     #[test]
+    fn the_command_key_never_mixes_with_control() {
+        let (ctrl, cmd) = (Modifiers::control(), Modifiers::command());
+        for macos in [true, false] {
+            assert_eq!(command_for(ctrl, macos), !macos);
+            assert_eq!(command_for(cmd, macos), macos);
+            assert!(!command_for(ctrl | cmd, macos));
+        }
+    }
+
+    #[test]
     fn session_switching_uses_control_even_on_macos() {
         let shortcut = |keys, macos| shortcut_modifiers(&Keystroke::parse(keys).unwrap(), macos);
         for macos in [true, false] {

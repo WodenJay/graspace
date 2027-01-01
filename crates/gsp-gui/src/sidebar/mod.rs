@@ -330,8 +330,10 @@ impl Desktop {
                     cx,
                 )
             });
-            cx.subscribe(&pane, move |this, _, _: &crate::pane::Submitted, _| {
-                if let Some(row) = this.sidebar.current()
+            cx.subscribe(&pane, |this, pane, _: &crate::pane::Submitted, _| {
+                // The report can arrive just after another session replaced this one.
+                if this.pane.as_ref() == Some(&pane)
+                    && let Some(row) = this.sidebar.current()
                     && row.status != gsp_core::Status::Blocked
                 {
                     this.commands.send(Command::Activity(row.session.id));

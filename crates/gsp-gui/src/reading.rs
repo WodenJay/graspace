@@ -28,7 +28,6 @@ impl Metrics {
 }
 
 pub enum Request {
-    CopyOrInterrupt,
     SelectAll,
     Find(String, bool),
     Link(u16, u16),
@@ -41,6 +40,8 @@ pub enum Request {
 pub enum Response {
     Copy(String),
     Open(String),
+    /// A line with text went to the program.
+    Submitted,
     Matches(Option<(usize, usize)>),
 }
 impl Request {
@@ -51,23 +52,6 @@ impl Request {
     ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
         match self {
             Self::SelectAll => screen.select_all()?,
-            Self::CopyOrInterrupt => match screen.copy()? {
-                Some(text) => {
-                    let _ = tx.send(Response::Copy(text));
-                    if !cfg!(target_os = "macos") {
-                        screen.clear_selection()?;
-                    }
-                }
-                None if cfg!(target_os = "macos") => {}
-                None => {
-                    screen.follow_input()?;
-                    return Ok(Some(screen.key(gsp_terminal::KeyPress {
-                        key: "c".into(),
-                        control: true,
-                        ..Default::default()
-                    })?));
-                }
-            },
             Self::Find(query, reverse) => {
                 let _ = tx.send(Response::Matches(screen.find(&query, reverse)?));
             }
@@ -108,7 +92,7 @@ impl Pane {
     }
 
     pub fn copy_or_interrupt(&self) {
-        self.request(Request::CopyOrInterrupt);
+        let _ = self.tx.send(Input::CopyOrInterrupt);
     }
 
     pub fn find_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
@@ -286,48 +270,6 @@ fn select_all_includes_scrollback_without_sending_input() {
         screen.copy().unwrap().as_deref(),
         Some("first\nsecond\nthird")
     );
-}
-
-#[test]
-fn copy_takes_precedence_over_interrupt() {
-    let mut screen = Screen::new(20, 2).unwrap();
-    screen.write(b"selected");
-    let (tx, rx) = std::sync::mpsc::channel();
-    screen.press(1, 0, 2).unwrap();
-    assert!(
-        Request::CopyOrInterrupt
-            .handle(&mut screen, &tx)
-            .unwrap()
-            .is_none()
-    );
-    assert!(matches!(rx.try_recv(), Ok(Response::Copy(s)) if s == "selected"));
-    if cfg!(target_os = "macos") {
-        assert_eq!(screen.copy().unwrap().as_deref(), Some("selected"));
-        screen.press(1, 0, 1).unwrap();
-    }
-    let ctrl = Modifiers {
-        control: true,
-        ..Default::default()
-    };
-    let cmd = Modifiers {
-        platform: true,
-        ..Default::default()
-    };
-    assert_eq!(command(ctrl), !cfg!(target_os = "macos"));
-    assert_eq!(command(cmd), cfg!(target_os = "macos"));
-    assert!(!command(Modifiers {
-        platform: true,
-        ..ctrl
-    }));
-    let bytes = Request::CopyOrInterrupt.handle(&mut screen, &tx).unwrap();
-    if cfg!(target_os = "macos") {
-        assert_eq!(
-            bytes, None,
-            "Cmd+C without a selection must not send SIGINT"
-        );
-    } else {
-        assert_eq!(bytes, Some(vec![3]));
-    }
 }
 
 fn button(button: MouseButton) -> Option<Button> {
