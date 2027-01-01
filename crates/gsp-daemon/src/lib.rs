@@ -419,7 +419,11 @@ pub fn serve(
                     .into_iter()
                     .find(|w| w.id == id)
                     .ok_or(io::ErrorKind::NotFound)?;
-                Ok(Reply::Graph(graphs.get(workspace.directory, limit)))
+                let mut graph = graphs.get(workspace.directory, limit);
+                if let Some(gsp_core::Graph::Ready(repo)) = &mut graph {
+                    sessions.place_sessions(id, &mut repo.trees);
+                }
+                Ok(Reply::Graph(graph))
             }
             Request::Conversations(id) => {
                 Ok(Reply::Conversations(sessions.conversations(&history, id)?))

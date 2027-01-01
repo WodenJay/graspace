@@ -86,6 +86,11 @@ fn opencode_tracks_prompts_and_mutable_tools_in_wal() {
     desk.tick();
     drop(desk.sessions.view(row.id).unwrap());
     assert_eq!(desk.row(row.id).activity.progress.as_deref(), Some("Three"));
+    let mut seq = 5;
+    desk.check_worktrees(row.id, other.id, |name, args| {
+        seq += 1;
+        message(seq,"assistant",json!({"content":[{"type":"tool","id":"a","name":name,"state":{"status":"completed","input":args}}]}));
+    });
 }
 
 #[test]

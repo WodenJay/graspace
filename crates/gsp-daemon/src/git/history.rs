@@ -40,6 +40,7 @@ impl Git {
                 continue;
             }
             trees.push(Worktree {
+                sessions: Vec::new(),
                 changes: self.changes(&path, head.bytes().all(|b| b == b'0'))?,
                 path,
                 name: branch.unwrap_or(&head[..7]).to_owned(),

@@ -72,7 +72,10 @@ impl crate::preview::Source for Projects {
         }
         let content = &row["message"]["content"];
         match row["type"].as_str()? {
-            "assistant" => preview.assistant(content),
+            "assistant" => {
+                preview.location.directory(&row["cwd"]);
+                preview.assistant(content);
+            }
             "user" => {
                 let mut result = false;
                 for part in content.as_array().into_iter().flatten() {

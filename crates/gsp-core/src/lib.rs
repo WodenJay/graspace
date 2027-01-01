@@ -242,6 +242,8 @@ pub struct Changes {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Worktree {
+    #[serde(default)]
+    pub sessions: Vec<u64>,
     pub changes: Option<Changes>,
     pub path: PathBuf,
     pub name: String,

@@ -2,10 +2,23 @@ $null = New-Item -ItemType File "$fixture/empty", "$fixture/claude.exe", "$fixtu
 $root = New-Item -ItemType Directory "$fixture/pi/sessions" -Force
 $project = New-Item -ItemType Directory "$fixture/claude/projects/opaque" -Force
 $cwd = (New-Item -ItemType Directory "$fixture/code/Graspace" -Force).FullName
+git -C $cwd init -q -b main
+git -C $cwd -c user.email=test@example.org -c user.name=Test -c commit.gpgsign=false commit -q --allow-empty -m 'ci: run the GUI window tests'
+$issue = "$fixture/issue"
+git -C $cwd worktree add -q -b issue-76 $issue
+git -C $cwd worktree add -q -b fix/frames73 "$fixture/frames"
+git -C $cwd worktree add -q -b feat/overview-worktrees "$fixture/feature"
+Set-Content "$issue/CHANGELOG.md" 'Update notes'
+git -C $issue add .
+Set-Content "$issue/CHANGELOG.md" 'Revised notes'
+Set-Content "$issue/settings.rs" 'fn settings() {}'
 $time = [DateTime]::UtcNow.AddHours(-1).ToString('o')
 function Session($id, $title, $task, $progress, $tool) {
     if ($id -eq 'updates') { $time = [DateTime]::UtcNow.AddMinutes(-45).ToString('o') }
     $parts = @(@{type='text'; text=$progress})
+    if ($id -eq 'focus') {
+        $parts += @{type='toolCall'; id='0'; name='edit'; arguments=@{path="$fixture/frames/view.rs"}}
+    }
     if ($tool) { $parts += $tool }
     @(
         @{type='session'; id=$id; cwd=$cwd; timestamp=$time}
@@ -15,7 +28,7 @@ function Session($id, $title, $task, $progress, $tool) {
     ) | ForEach-Object { ConvertTo-Json $_ -Depth 8 -Compress } | Set-Content "$root/test_$id.jsonl"
 }
 Session 'focus' 'Focus rings on click' '点击按钮后也会出现焦点框，只有用键盘时才应该显示' '焦点框现在只在键盘操作时出现，窗口测试已通过。CI 里的窗口测试还没有提交，要一起放进这个分支吗？'
-Session 'updates' 'Keep user data across updates' '升级后不能丢用户数据，从 v0.3.0 开始每种格式都要能迁移' 'history-v6 和 settings 的迁移写完了，正在补从 v0.3.0 升级的回归测试。' @{type='toolCall'; id='1'; name='bash'; arguments=@{command='cargo test --test preservation'}}
+Session 'updates' 'Keep user data across updates' '升级后不能丢用户数据，从 v0.3.0 开始每种格式都要能迁移' 'history-v6 和 settings 的迁移写完了，正在补从 v0.3.0 升级的回归测试。' @{type='toolCall'; id='1'; name='bash'; arguments=@{command='cargo test --test preservation'; workdir=$issue}}
 
 . "$PSScriptRoot/../opencode-history.ps1"
 $ms = [DateTimeOffset]::UtcNow.AddHours(-1).ToUnixTimeMilliseconds()
@@ -34,6 +47,7 @@ $rollouts = New-Item -ItemType Directory "$fixture/codex/sessions/2026/05/02" -F
     @{type='session_meta'; payload=@{id=$thread; cwd=$cwd; source='cli'}}
     @{type='event_msg'; payload=@{type='user_message'; message='把页面选择收到一个地方，切换页面时不要闪'}}
     @{type='event_msg'; payload=@{type='agent_message'; message='页面选择已经合并到一处，还剩 Past conversations 的预加载。'}}
+    @{type='response_item'; payload=@{type='custom_tool_call'; name='apply_patch'; input="*** Update File: $fixture/feature/page.rs"; call_id='patch'}}
     @{type='response_item'; payload=@{type='function_call'; name='read'; arguments='{"path":"crates/gsp-gui/src/sidebar/past.rs"}'; call_id='call_1'}}
 ) | ForEach-Object { $_.timestamp=$time; ConvertTo-Json $_ -Depth 6 -Compress } | Set-Content "$rollouts/rollout-2026-05-02T10-00-00-$thread.jsonl"
 @{id=$thread; thread_name='Overview page choice'; updated_at=$time} | ConvertTo-Json -Compress | Set-Content "$fixture/codex/session_index.jsonl"
@@ -46,7 +60,7 @@ $id = '11fe322d-455f-4c60-9aba-864ae3831372'
         @{type='text'; text='The daemon already returns the cause. I am moving the startup check ahead of the first window.'}
         @{type='tool_use'; id='2'; name='Edit'; input=@{file_path='crates/gsp-gui/src/startup.rs'}}
     )}}
-) | ForEach-Object { $_.sessionId=$id; $_.timestamp=$time; $_.cwd=$cwd; ConvertTo-Json $_ -Depth 8 -Compress } | Set-Content "$project/$id.jsonl"
+) | ForEach-Object { $_.sessionId=$id; $_.timestamp=$time; $_.cwd=if ($_.type -eq 'assistant') { $issue } else { $cwd }; ConvertTo-Json $_ -Depth 8 -Compress } | Set-Content "$project/$id.jsonl"
 
 function Resume-Session($key, $app, $state) {
     "click past-$key"
@@ -92,7 +106,26 @@ Invoke-Window -Size large -Steps @(
             'settle'
             'hover sidebar-edge'
             'settle'
+            if (!$suffix) {
+                'above session-branch-3-fix/frames73 session-branch-5-issue-76'
+                'above session-branch-4-issue-76 session-branch-1-main'
+            }
             "capture $mode$suffix"
+            if (!$suffix) {
+                'click overview-worktrees'
+                'settle 70'
+                'above graph-session-5 graph-session-1'
+                'above graph-session-4 graph-session-2'
+                'above overview-session-5 graph-file-0'
+                'above overview-session-4 graph-file-0'
+                "capture $mode-worktrees"
+                'click overview-session-5'
+                'wait PS >'
+                'click workspace-1'
+                'settle 30'
+                'click overview-sessions'
+                'settle'
+            }
         }
     }
 )

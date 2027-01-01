@@ -54,6 +54,12 @@ fn claude_tracks_prompts_and_live_tools() {
     desk.status(&row.terminal, "idle", 1);
     desk.tick();
     assert_eq!(desk.row(row.id).activity.progress.as_deref(), Some("Three"));
+    desk.check_worktrees(row.id, other.id, |name, mut args| {
+        if let Some(path) = args.get_mut("path") {
+            args["file_path"] = path.take();
+        }
+        append(json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"2","name":name.to_uppercase(),"input":args}]}}));
+    });
 }
 
 #[test]

@@ -428,6 +428,52 @@ impl Desk {
             .unwrap()
     }
 
+    fn check_worktrees(&mut self, agent: u64, terminal: u64, mut call: impl FnMut(&str, Value)) {
+        let trees = ["", "nested tree", "../peer"].map(|name| gsp_core::Worktree {
+            path: if name == "../peer" {
+                self.home.path().join("peer")
+            } else {
+                self.workspace.directory.join(name)
+            },
+            name: name.into(),
+            head: "abc".into(),
+            changes: None,
+            sessions: vec![],
+        });
+        let absolute = self.workspace.directory.join("new.md");
+        let mut check = |index: usize| {
+            self.tick();
+            let mut reply = trees.clone();
+            self.sessions.place_sessions(self.workspace.id, &mut reply);
+            assert!(reply[0].sessions.contains(&terminal));
+            for (i, tree) in reply.iter_mut().enumerate() {
+                assert_eq!(tree.sessions.contains(&agent), i == index, "{}", tree.name);
+                tree.sessions.clear();
+            }
+            assert_eq!(reply, trees, "attribution must not change Git data");
+        };
+        check(0);
+        call("edit", json!({"path":"nested tree/dir/../file.rs"}));
+        check(1);
+        call("read", json!({"path":"README.md"}));
+        check(1);
+        call("unknown", json!({}));
+        check(1);
+        call("edit", json!({"path":"../peer-other/outside"}));
+        check(1);
+        call("bash", json!({"command":"cargo test","workdir":"../peer"}));
+        check(2);
+        call(
+            "bash",
+            json!({"command":"cd \"nested tree\" && cargo test"}),
+        );
+        check(1);
+        call("bash", json!({"command":"git -C ../peer status"}));
+        check(2);
+        call("edit", json!({"path":absolute}));
+        check(0);
+    }
+
     fn check_exit(&mut self, row: &Session, used: bool) {
         self.sessions.stop_terminal(row, true).unwrap();
         self.tick();
@@ -861,6 +907,10 @@ fn sent_messages_order_sessions_and_replies_describe_them() {
             (gsp_core::SessionState::Idle, other)
         ]
     );
+
+    desk.check_worktrees(agent, other, |name, args| {
+        say(&log, json!({"role":"assistant","content":[{"type":"toolCall","id":"2","name":name,"arguments":args}]}));
+    });
 
     let thought = json!({"type":"thinking","thinking":"private"});
     let text = "First\nSecond\n**Third**\n```rust\nsecret\n```\n[Fourth](url)\nShip `it`?";

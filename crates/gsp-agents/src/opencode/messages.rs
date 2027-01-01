@@ -45,6 +45,16 @@ impl Messages {
                 [&self.session],
                 |r| r.get::<_, bool>(0),
             )?;
+        if initial {
+            let query = if current {
+                "SELECT directory FROM session_v2 WHERE id=?"
+            } else {
+                "SELECT directory FROM session WHERE id=?"
+            };
+            if let Ok(cwd) = tx.query_row(query, [&self.session], |r| r.get::<_, String>(0)) {
+                self.preview.location.directory(&Value::String(cwd));
+            }
+        }
         let parts = tx.table_exists(None, if current { "session_part" } else { "part" })?;
         let mut stmt = tx.prepare(if current {
             "SELECT * FROM (
@@ -98,6 +108,7 @@ impl Messages {
                 }
             } else if role == "assistant" {
                 // Tool state and streamed text can change without a new message id.
+                self.preview.location.directory(&data["path"]["cwd"]);
                 self.preview.finish();
                 if let Some(content) = data["content"].as_array().filter(|c| !c.is_empty()) {
                     for part in content.iter().filter(|part| visible(part)) {
@@ -149,17 +160,18 @@ fn read_parts(
 fn assistant(preview: &mut Preview, part: &Value) {
     match part["type"].as_str() {
         Some("text") => preview.assistant(&part["text"]),
-        Some("tool")
-            if matches!(
-                part["state"]["status"].as_str(),
-                Some("pending" | "streaming" | "running")
-            ) =>
-        {
+        Some("tool") => {
             if let (Some(id), Some(name)) = (
                 part["id"].as_str().or_else(|| part["callID"].as_str()),
                 part["name"].as_str().or_else(|| part["tool"].as_str()),
             ) {
                 preview.tool(id, name, &part["state"]["input"]);
+                if !matches!(
+                    part["state"]["status"].as_str(),
+                    Some("pending" | "streaming" | "running")
+                ) {
+                    preview.result(id);
+                }
             }
         }
         _ => {}
@@ -167,6 +179,10 @@ fn assistant(preview: &mut Preview, part: &Value) {
 }
 
 impl crate::Messages for Messages {
+    fn locations(&self) -> &[std::path::PathBuf] {
+        &self.preview.location.paths
+    }
+
     fn activity(&self, status: Status, message: Option<&str>) -> Activity {
         if self.version.is_some() {
             self.preview.activity(status, message)

@@ -141,6 +141,9 @@ pub trait Scan {
 }
 
 pub trait Messages {
+    fn locations(&self) -> &[PathBuf] {
+        &[]
+    }
     fn sent(&mut self, row: &Session) -> bool;
     fn activity(&self, status: Status, message: Option<&str>) -> gsp_core::Activity;
 }
