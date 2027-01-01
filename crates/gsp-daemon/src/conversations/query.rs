@@ -25,6 +25,7 @@ impl Query {
     pub fn update(
         &mut self,
         backend: &impl Terminals,
+        conversations: &gsp_agents::Conversations,
         row: &Session,
         live: &LiveTerminal,
         events: &mut Vec<(AgentKind, Event)>,
@@ -48,6 +49,29 @@ impl Query {
                 s.eq_ignore_ascii_case(command) || s.eq_ignore_ascii_case(&format!("{command}.exe"))
             })
         };
+        let recognized = gsp_agents::ALL
+            .iter()
+            .copied()
+            .find(|a| name.is_some_and(|command| a.recognizes(command, live.app.as_deref())));
+        if running.is_none()
+            && let Some(adapter) = recognized
+        {
+            events.push((adapter.kind(), Event::Title(None)));
+        }
+        if let Some(kind) = running
+            .map(|a| a.kind)
+            .or_else(|| recognized.map(|a| a.kind()))
+            && let Some(history) = conversations.get(kind)
+        {
+            use gsp_agents::Attribution;
+            match history.foreground(row, self.changed, &|pid| backend.runs_under(pid, owner)) {
+                Attribution::Known(pid, identity) => {
+                    events.push((kind, Event::Conversation { pid, identity }));
+                }
+                Attribution::Ambiguous => events.push((kind, Event::Ambiguous)),
+                Attribution::Unknown => {}
+            }
+        }
         // OSC app names can suggest which listing to check, not prove ownership.
         let candidate = running
             .and_then(|a| gsp_agents::adapter(a.kind).ok())

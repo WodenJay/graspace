@@ -91,7 +91,17 @@ pub struct Identity {
     pub directory: PathBuf,
 }
 
+pub enum Attribution {
+    Unknown,
+    Ambiguous,
+    Known(u32, Identity),
+}
+
 pub trait History: Send + Sync {
+    /// Reconcile process-owned state. `changed` indicates new terminal output.
+    fn foreground(&self, _: &Session, _: bool, _: &dyn Fn(u32) -> bool) -> Attribution {
+        Attribution::Unknown
+    }
     fn start(&self) -> (Option<String>, Vec<&'static str>) {
         (None, vec![])
     }
@@ -99,7 +109,7 @@ pub trait History: Send + Sync {
         Ok(vec![])
     }
     fn identify(&self, workspace: &Path, resume: &Resume) -> Option<Identity>;
-    fn resume<'a>(&self, workspace: &Path, id: &'a str) -> io::Result<Vec<&'a str>>;
+    fn resume<'a>(&self, workspace: &'a Path, id: &'a str) -> io::Result<Vec<&'a str>>;
     fn scan(&self, directories: &[PathBuf]) -> Box<dyn Scan>;
     fn messages(&self) -> Box<dyn Messages>;
 }

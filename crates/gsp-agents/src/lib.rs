@@ -1,7 +1,9 @@
 mod claude;
+mod codex;
 mod history;
 mod launcher;
 mod pi;
+mod resume;
 pub use history::*;
 use std::{
     io,
@@ -21,8 +23,17 @@ pub struct Resume {
 #[derive(Clone)]
 pub enum Report {
     Title(Option<String>),
-    Clear { pid: u32, time: u64 },
-    Resume { pid: u32, time: u64, resume: Resume },
+    /// Generic OSC 0 or 2, meaningful only for a recognized process.
+    TerminalTitle(String),
+    Clear {
+        pid: u32,
+        time: u64,
+    },
+    Resume {
+        pid: u32,
+        time: u64,
+        resume: Resume,
+    },
 }
 
 #[derive(Default)]
@@ -74,6 +85,10 @@ pub fn reported(row: &gsp_core::Session, state: Option<&str>) -> gsp_core::Statu
 pub trait Adapter {
     fn stop_keys(&self) -> &'static [&'static [u8]];
     fn paste_image(&self) -> Option<&'static [u8]>;
+    /// Recognizes an interactive process even before it reports a conversation.
+    fn recognizes(&self, _command: &str, _app: Option<&str>) -> bool {
+        false
+    }
     /// An out-of-band listing, refreshed after terminal output.
     fn query(&self) -> Option<&'static [&'static str]> {
         None
@@ -103,7 +118,7 @@ pub trait Adapter {
     }
 }
 
-pub const ALL: &[&dyn Adapter] = &[DEFAULT, &claude::Claude];
+pub const ALL: &[&dyn Adapter] = &[DEFAULT, &claude::Claude, &codex::Codex];
 
 pub fn adapter(kind: gsp_core::AgentKind) -> io::Result<&'static dyn Adapter> {
     ALL.iter()

@@ -152,6 +152,7 @@ impl Observers {
                 if periodic && let (Some(row), Some(state)) = (row, live.get(&terminal)) {
                     self.terminals.get_mut(&terminal).unwrap().query.update(
                         terminals,
+                        &self.conversations,
                         row,
                         state,
                         &mut events,
@@ -247,6 +248,21 @@ impl Observers {
         };
         match report {
             Report::Title(name) => Some(Event::Title(name)),
+            Report::TerminalTitle(name) => {
+                if row.running_agent().is_none() {
+                    let state = live.get(&row.terminal)?;
+                    let program = std::path::Path::new(state.command.as_deref()?)
+                        .file_name()?
+                        .to_str()?;
+                    if !gsp_agents::adapter(kind)
+                        .ok()?
+                        .recognizes(program, state.app.as_deref())
+                    {
+                        return None;
+                    }
+                }
+                Some(Event::Title(Some(name)))
+            }
             Report::Clear { pid, .. } => in_foreground(pid).then_some(Event::Clear { pid }),
             Report::Resume { pid, resume, .. } => {
                 if !in_foreground(pid) {
@@ -321,7 +337,7 @@ impl Inbox {
         let pending = std::mem::take(&mut self.pending);
         let events = events.into_iter().map(|event| (now, event));
         for (since, event) in pending.into_iter().chain(events) {
-            if matches!(event.1, Report::Title(_)) {
+            if matches!(event.1, Report::Title(_) | Report::TerminalTitle(_)) {
                 reports.push(event);
             } else if let Some(offset) = offset(&event.1) {
                 if offset > self.offset {
@@ -345,7 +361,7 @@ fn accepted_offset(registry: &Accepted, terminal: &str, report: &Report) -> Opti
             (pid, time, Some((&resume.argv[..], resume.cwd.as_path())))
         }
         Report::Clear { pid, time } => (pid, time, None),
-        Report::Title(_) => return None,
+        Report::Title(_) | Report::TerminalTitle(_) => return None,
     };
     registry.offset(terminal, *pid, *time, command)
 }
