@@ -48,6 +48,7 @@ pub enum Report {
 #[derive(Default)]
 pub struct Parser {
     bytes: Vec<u8>,
+    bracketed_paste_disabled: bool,
 }
 impl Parser {
     pub fn feed(
@@ -70,6 +71,14 @@ impl Parser {
                         if row.agent.as_ref().is_none_or(|a| a.kind == adapter.kind())
                             && let Some(event) = adapter.parse(text, &row.workspace)
                         {
+                            // Pi can restore its unnamed title while shutting down.
+                            // Only a title from the active editor can confirm /new.
+                            if self.bracketed_paste_disabled
+                                && adapter.titles_after_clear()
+                                && matches!(event, Report::Title(None))
+                            {
+                                continue;
+                            }
                             report((adapter.kind(), event));
                         }
                     }
@@ -78,10 +87,17 @@ impl Parser {
             } else if b == 27 && !self.bytes.starts_with(b"\x1b]") {
                 self.bytes.clear();
                 self.bytes.push(b);
-            } else if self.bytes.len() >= 2048 || self.bytes == [27] && b != b']' {
+            } else if self.bytes.len() >= 2048 {
                 self.bytes.clear();
             } else if !self.bytes.is_empty() {
                 self.bytes.push(b);
+                match self.bytes.as_slice() {
+                    b"\x1b[?2004l" => self.bracketed_paste_disabled = true,
+                    b"\x1b[?2004h" => self.bracketed_paste_disabled = false,
+                    seq if seq.starts_with(b"\x1b]") || b"\x1b[?2004".starts_with(seq) => continue,
+                    _ => {}
+                }
+                self.bytes.clear();
             }
         }
     }
