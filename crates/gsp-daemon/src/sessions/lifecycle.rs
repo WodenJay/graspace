@@ -89,7 +89,7 @@ impl<B: Terminals> Sessions<B> {
         let terminal = self.backend.launch(&session, shell, &args)?;
         relaunch(&mut session, terminal);
         let recorded = self.backend.follow(&session.terminal).and_then(|feed| {
-            self.observers.attach(&session.terminal, Some(feed));
+            self.observers.attach(&session.terminal, Some(feed), false);
             self.records.change(|r| r.launched(session.clone()))
         });
         if let Err(error) = recorded {

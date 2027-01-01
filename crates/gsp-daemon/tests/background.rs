@@ -16,6 +16,7 @@ mod common;
 mod endings;
 mod history;
 mod preservation;
+mod sounds;
 mod updates;
 mod upgrade;
 
@@ -55,7 +56,10 @@ impl Drop for Daemon {
 }
 
 fn daemon_command(home: &Path, binary: &Path) -> io::Result<Command> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_gsp-daemon"));
+    configured_command(home, binary, Command::new(env!("CARGO_BIN_EXE_gsp-daemon")))
+}
+
+fn configured_command(home: &Path, binary: &Path, mut command: Command) -> io::Result<Command> {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
     for key in [
@@ -115,6 +119,7 @@ fn connect(home: &Path) -> io::Result<Client> {
 fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
         Some("serve") => return stub(),
+        Some("sound-daemon") => return sounds::daemon(),
         Some("supervise") => return common::supervise(),
         Some("tests") => {}
         _ => return common::run(),
@@ -129,6 +134,7 @@ fn main() -> io::Result<()> {
     // Slowest first, so a long scenario doesn't start last and run alone.
     let mut scenarios: Vec<(&str, Scenario)> = vec![
         ("conversations", Box::new(conversations)),
+        ("sounds", Box::new(sounds::check)),
         ("history", Box::new(history::check)),
         ("preservation", Box::new(preservation::check)),
         ("current", Box::new(preservation::current)),
@@ -1636,8 +1642,11 @@ fn stub() -> io::Result<()> {
                             };
                             json!({"state":state,"app":"pi","msg":msg})
                         });
+                    let first_status = std::fs::read_to_string(old.with_file_name("first-status"))
+                        .ok()
+                        .map(|state| json!({"state":state,"app":"pi"}));
                     json!({"terminals":[
-                        {"address":"t7","state":if exited {"finished"} else {"live"},"pid":7,"foreground":{"pid":30,"name":"vim"}},
+                        {"address":"t7","state":if exited {"finished"} else {"live"},"pid":7,"status":first_status,"turn":turn,"foreground":{"pid":30,"name":"vim"}},
                         {"address":"t8","state":if old.with_file_name("shell-exit").exists() {"finished"} else {"live"},"status":status,"status_ms":1780000000000_u64,"turn":turn,"pid":8,"foreground":{"pid":if child {30}else{8},"name":if child {"node"}else{"sh"}}}
                     ]})
                 }

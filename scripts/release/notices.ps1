@@ -2,6 +2,7 @@
 param([string]$Destination, [string]$Build)
 $ErrorActionPreference = 'Stop'
 $null = New-Item -ItemType Directory $Destination
+Copy-Item 'crates/gsp-daemon/sounds/herdr-sound.txt' $Destination
 $fonts = 'crates/gsp-gui/fonts'
 Copy-Item "$fonts/geist/OFL.txt" "$Destination/Geist-OFL.txt"
 Copy-Item "$fonts/jetbrains/OFL.txt" "$Destination/JetBrainsMono-OFL.txt"
@@ -24,6 +25,11 @@ foreach ($crate in $packages | Where-Object source) {
     if (!$files) {
         # Some workspace members omit their shared license from the .crate.
         if ($crate.license -match 'Apache-2.0') { 'See LICENSE-APACHE below or above.' | Add-Content $notices; continue }
+        if ($crate.repository -eq 'https://github.com/pdeljanov/Symphonia' -and $crate.license -eq 'MPL-2.0') {
+            'Mozilla Public License 2.0: https://mozilla.org/MPL/2.0/' | Add-Content $notices
+            "Unmodified source: https://crates.io/api/v1/crates/$($crate.name)/$($crate.version)/download" | Add-Content $notices
+            continue
+        }
         if ($crate.name -like 'rust-i18n-*') {
             $files = Get-Item "$(Split-Path ($packages | Where-Object name -eq 'rust-i18n')[0].manifest_path)/LICENSE"
         } elseif ($crate.name -eq 'harfrust' -and $crate.version -eq '0.5.2') {

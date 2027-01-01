@@ -485,12 +485,22 @@ impl Desktop {
     fn general(&self, cx: &Context<Self>) -> Div {
         let colors = self.colors();
         let path = super::workspace_label(&self.sidebar.workspace(gsp_core::PLAYGROUND).directory);
-        let notifications = div().id("notifications").test_support().child(
-            toggle(colors, "notify", "Notifications")
+        let desktop_label = "Desktop notifications";
+        let sound_label = "Notification sounds";
+        let notifications = div().id(desktop_label).test_support().child(
+            toggle(colors, "notify", desktop_label)
                 .checked(self.settings.notifications)
                 .on_click(cx.listener(|this, enabled: &bool, _, cx| {
                     let enabled = *enabled;
                     this.change(move |s| s.notifications = enabled, cx)
+                })),
+        );
+        let sounds = div().id(sound_label).test_support().child(
+            toggle(colors, "sounds", sound_label)
+                .checked(self.settings.notification_sounds)
+                .on_click(cx.listener(|this, enabled: &bool, _, cx| {
+                    let enabled = *enabled;
+                    this.change(move |s| s.notification_sounds = enabled, cx)
                 })),
         );
         div()
@@ -545,9 +555,15 @@ impl Desktop {
             .child(heading(colors, "Application"))
             .child(row(
                 colors,
-                "Notifications",
-                "When a session finishes or needs you",
+                desktop_label,
+                "When an agent finishes or needs approval while you’re away",
                 notifications,
+            ))
+            .child(row(
+                colors,
+                sound_label,
+                "When an agent finishes or needs approval, even while you’re watching",
+                sounds,
             ))
             .child(row(
                 colors,
