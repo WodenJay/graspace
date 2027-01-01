@@ -3,6 +3,12 @@ use super::{Desktop, Row, Tab};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{prelude::FluentBuilder, *};
 
+impl super::Browser {
+    pub(super) fn row_height(&self) -> f32 {
+        if self.expanded.is_empty() { 34. } else { 27. }
+    }
+}
+
 impl Desktop {
     pub(in crate::sidebar) fn mode_switch(&self, cx: &Context<Self>) -> Div {
         let colors = self.colors();
@@ -55,7 +61,14 @@ impl Desktop {
                 range
                     .map(|i| {
                         if i == 0 {
-                            return div().w_full().child(this.item(0, w, cx)).into_any_element();
+                            return div()
+                                .w_full()
+                                .h(px(this.editor.row_height()))
+                                .when(!this.editor.expanded.is_empty(), |el| {
+                                    el.relative().bottom(px(space::SM))
+                                })
+                                .child(this.item(0, w, cx))
+                                .into_any_element();
                         }
                         let mut row = i - 1;
                         if let Some(n) = &this.editor.naming {
@@ -72,13 +85,19 @@ impl Desktop {
             }),
         )
         .track_scroll(&browser.scroll)
+        .pr(px(space::ICON_GAP))
         .w_full()
         .flex_1()
         .min_h_0()
-        .mt(px(space::ICON_GAP));
+        .mt(px(if browser.expanded.is_empty() {
+            space::ICON_GAP
+        } else {
+            space::XL
+        }));
         side.child(
             div()
                 .id("file-tree")
+                .test_support()
                 .w_full()
                 .flex()
                 .flex_col()
@@ -116,7 +135,8 @@ impl Desktop {
             Some(gsp_core::FileStatus::New) => colors.file_status()[0],
             Some(gsp_core::FileStatus::Changed) => colors.file_status()[1],
             None if *ignored => colors.ended,
-            None => colors.ink,
+            None if root => colors.ink,
+            None => colors.secondary,
         };
         let id = if root {
             format!("files-{}", key.0)
@@ -133,15 +153,18 @@ impl Desktop {
             .id(SharedString::from(id))
             .test_support()
             .w_full()
-            .h(px(34.))
+            .h(px(browser.row_height()))
+            .when(root && !browser.expanded.is_empty(), |el| {
+                el.relative().bottom(px(space::XS))
+            })
             .pl(px(space::MD + indent * space::ACTION_GAP))
             .pr(px(space::SM))
             .flex()
             .items_center()
-            .gap(px(space::ICON_GAP))
+            .gap(px(if root { space::ICON_GAP } else { space::SM }))
             .rounded(px(radius::ROW))
             .when(root, |el| el.font_weight(FontWeight::MEDIUM))
-            .when(!root, |el| el.text_size(px(type_size::DETAIL)))
+            .when(!root, |el| el.text_size(px(type_size::BODY)))
             .when(
                 browser
                     .current()
@@ -183,12 +206,7 @@ impl Desktop {
                 cx.listener(move |this, event: &MouseUpEvent, w, cx| {
                     this.editor.selected = i;
                     this.editor.focus.focus(w, cx);
-                    let target = if root {
-                        super::super::menus::Target::Workspace(this.editor.rows[i].key.0)
-                    } else {
-                        super::super::menus::Target::File
-                    };
-                    this.open_menu(target, event.position, w, cx);
+                    this.entry_menu(event.position, w, cx);
                 }),
             )
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
@@ -245,15 +263,38 @@ impl Desktop {
         cx.notify();
     }
 
+    fn entry_menu(&mut self, position: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
+        use super::super::menus::Target;
+        let row = &self.editor.rows[self.editor.selected];
+        let target = if row.key.1.as_os_str().is_empty() {
+            Target::Workspace(row.key.0)
+        } else {
+            Target::File
+        };
+        self.open_menu(target, position, w, cx);
+    }
+
     fn file_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let browser = &mut self.editor;
-        if !browser.focus.is_focused(w) || event.keystroke.modifiers != Modifiers::default() {
+        if !browser.focus.is_focused(w) {
             return;
         }
         let i = browser.selected;
         let Some(row) = browser.rows.get(i) else {
             return;
         };
+        let key = &event.keystroke;
+        if key.key == "f10" && key.modifiers.shift {
+            let list = browser.scroll.0.borrow().base_handle.clone();
+            let y = list.offset().y + px((i + 2) as f32 * browser.row_height());
+            self.entry_menu(list.bounds().origin + point(px(space::INDENT), y), w, cx);
+            w.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if key.modifiers != Modifiers::default() {
+            return;
+        }
         let last = browser.rows.len() - 1;
         let expanded = browser.expanded.contains(&row.key);
         let next = match event.keystroke.key.as_str() {

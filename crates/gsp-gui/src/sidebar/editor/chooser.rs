@@ -75,8 +75,7 @@ impl Desktop {
                 div()
                     .id(("tree-name", id))
                     .min_w_0()
-                    .overflow_x_scroll()
-                    .whitespace_nowrap()
+                    .truncate()
                     .child(tree.name.clone()),
             )
             .child(
@@ -92,8 +91,8 @@ impl Desktop {
                 this.choose_tree(id, w, cx);
             }));
         div()
-            .pl(px(space::SECTION + space::INSET))
-            .h(px(34.))
+            .pl(px(space::SECTION + space::TIGHT))
+            .h(px(self.editor.row_height()))
             .flex()
             .items_center()
             .child(
@@ -108,7 +107,8 @@ impl Desktop {
         let popup = PopupMenu::build(w, cx, |mut menu, _, _| {
             menu = menu
                 .action_context(self.editor.focus.clone())
-                .min_w(px(237.));
+                .min_w(px(234.))
+                .max_w(px(320.));
             for tree in &self.editor.trees[&id] {
                 let current = self.editor.tree(id) == Some(tree);
                 let color = self.branch_color(tree);
@@ -120,7 +120,7 @@ impl Desktop {
                         div()
                             .flex_1()
                             .flex()
-                            .min_h(px(30.))
+                            .min_h(px(31.))
                             .font_weight(FontWeight::MEDIUM)
                             .pl(px(space::INSET))
                             .pr(px(space::XS))
@@ -128,12 +128,13 @@ impl Desktop {
                             .gap(px(space::SM))
                             .text_size(px(type_size::BODY))
                             .child(branch(color))
-                            .child(div().flex_1().min_w_0().child(name.clone()))
+                            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                             .when(current, |el| {
                                 el.child(
                                     svg()
                                         .path("icons/check.svg")
                                         .size(px(space::MD))
+                                        .flex_none()
                                         .text_color(rgb(colors.ready)),
                                 )
                             })

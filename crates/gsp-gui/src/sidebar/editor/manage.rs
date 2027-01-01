@@ -210,16 +210,16 @@ impl Desktop {
         let depth = n.key.1.components().count() + usize::from(!n.rename);
         let name = n.input.read(cx).value();
         div()
-            .h(px(34.))
+            .h(px(self.editor.row_height()))
             .w_full()
             .flex()
             .items_center()
             .pl(px(space::MD
                 + depth as f32 * space::ACTION_GAP
                 + 12.
-                + space::ICON_GAP))
+                + space::SM))
             .pr(px(space::SM))
-            .gap(px(space::ICON_GAP))
+            .gap(px(space::SM))
             .child(self.entry_icon(
                 &name,
                 n.folder,

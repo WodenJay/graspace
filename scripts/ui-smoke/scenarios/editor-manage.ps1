@@ -1,13 +1,13 @@
 $null = New-Item -ItemType Directory "$fixture/trash"
 Invoke-Window @(
     'wait PS >', 'click mode-editor', 'settle', 'pane-focused', 'key ctrl-n', 'key alt-n', 'wait ^Nn', 'absent file-name', 'key ctrl-c', 'settle',
-    'right-click files-1', 'settle', 'shown list-menu', 'capture workspace', 'key down', 'key enter', 'settle 30',
+    'key ctrl-shift-f6', 'tab-to file-tree', 'key home', 'key down', 'key shift-f10', 'settle', 'shown list-menu', 'capture workspace', 'key down', 'key enter', 'settle 30',
     'shown file-name', 'type cancelled', 'key escape', 'settle', 'absent file-name', 'absent entry-1-cancelled',
     'key alt-n', 'settle', 'type src', 'settle', 'capture folder', 'key enter', 'settle 36', 'shown entry-1-src',
     'key ctrl-n', 'settle', 'type main.rs', 'settle', 'capture file', 'key enter', 'settle 36', 'shown entry-1-src/main.rs', 'shown tab-main.rs',
     'click editor-text', 'type edits', 'key alt-n', 'settle', 'shown file-name', 'key escape', 'settle',
     'click editor-text', 'key ctrl-shift-b', 'settle', 'key ctrl-n', 'settle', 'shown file-name', 'type next.rs', 'key enter', 'settle 36', 'shown entry-1-src/next.rs', 'shown dirty-main.rs',
-    'right-click entry-1-src', 'settle', 'capture menu', 'key down', 'key down', 'key down', 'key enter', 'settle',
+    'key ctrl-shift-f6', 'tab-to file-tree', 'key home', 'key down', 'key down', 'key shift-f10', 'settle', 'shown list-menu', 'capture menu', 'key down', 'key down', 'key down', 'key enter', 'settle',
     'type lib', 'settle', 'capture rename', 'key enter', 'key ctrl-s', 'settle 48', 'shown path-lib/next.rs', 'shown dirty-main.rs',
     'right-click entry-1-lib/main.rs', 'settle', 'key down', 'key down', 'key down', 'key enter', 'settle',
     'type app.rs', 'key enter', 'key ctrl-s', 'settle 36', 'shown dirty-app.rs', 'click tab-app.rs', 'key ctrl-s', 'settle 36', 'absent dirty-app.rs',
