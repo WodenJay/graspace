@@ -3,6 +3,60 @@ use super::*;
 const CLAUDE: gsp_core::AgentKind = gsp_core::AgentKind(1);
 
 #[test]
+fn claude_tracks_prompts_and_live_tools() {
+    let mut desk = Desk::new();
+    let other = desk.start(false);
+    let row = desk
+        .sessions
+        .create(desk.workspace.id, Some(CLAUDE), None)
+        .unwrap();
+    let id = row.agent.unwrap().conversation.unwrap();
+    let dir = desk.home.path().join("adapter/projects/project");
+    fs::create_dir_all(&dir).unwrap();
+    let mut file = fs::File::create(dir.join(format!("{id}.jsonl"))).unwrap();
+    let mut append = |mut entry: Value| {
+        entry["sessionId"] = json!(id);
+        writeln!(file, "{entry}").unwrap();
+    };
+    desk.sessions.line_submitted(other.id).unwrap();
+    desk.status(&row.terminal, "working", 1);
+    append(json!({"type":"user","message":{"content":"ok"}}));
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, other.id);
+    assert_eq!(desk.row(row.id).activity.task.as_deref(), Some("ok"));
+    append(json!({"type":"user","message":{"content":"Find failures"}}));
+    append(json!({"type":"user","message":{"content":"继续。"}}));
+    append(json!({"type":"user","isMeta":true,"message":{"content":"injected"}}));
+    append(json!({"type":"user","isCompactSummary":true,"message":{"content":"summary"}}));
+    append(json!({"type":"user","message":{"content":"<task-notification>done"}}));
+    append(json!({"type":"user","message":{"content":"<teammate-message teammate_id=\"a\">done"}}));
+    append(json!({"type":"user","origin":{"kind":"task"},"message":{"content":"background task"}}));
+    append(
+        json!({"type":"assistant","message":{"content":[{"type":"text","text":"One\nTwo\nThree"},{"type":"tool_use","name":"Bash","id":"1","input":{"command":"cargo test"}}]}}),
+    );
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, row.id);
+    let live = desk.row(row.id).activity;
+    assert_eq!(live.task.as_deref(), Some("Find failures"));
+    assert_eq!(live.progress.as_deref(), Some("Two\nThree"));
+    assert_eq!(live.action.as_deref(), Some("cargo test"));
+    append(
+        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1","content":"output"}]}}),
+    );
+    desk.tick();
+    assert_eq!(desk.row(row.id).activity.action, None);
+    desk.status(&row.terminal, "blocked", 1);
+    desk.tick();
+    assert_eq!(
+        desk.row(row.id).activity.progress.as_deref(),
+        Some("One\nTwo\nThree")
+    );
+    desk.status(&row.terminal, "idle", 1);
+    desk.tick();
+    assert_eq!(desk.row(row.id).activity.progress.as_deref(), Some("Three"));
+}
+
+#[test]
 fn claude_exit_counts_only_user_messages() {
     for used in [false, true] {
         let mut desk = Desk::new();

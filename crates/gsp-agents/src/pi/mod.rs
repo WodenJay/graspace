@@ -1,5 +1,4 @@
 mod history;
-mod preview;
 
 mod resume;
 use super::{Adapter, Report};

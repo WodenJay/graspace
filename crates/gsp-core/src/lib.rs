@@ -42,7 +42,9 @@ pub struct SessionRow {
 pub struct Activity {
     pub since_ms: Option<u64>,
     pub kind: Option<String>,
-    pub detail: Option<String>,
+    pub task: Option<String>,
+    pub progress: Option<String>,
+    pub action: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy, Default)]

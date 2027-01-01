@@ -112,27 +112,25 @@ impl Observers {
         state: &LiveTerminal,
     ) -> (Status, Activity) {
         let message = state.message.as_deref();
-        let (status, since_ms, detail) = match self.terminals.get(&session.terminal) {
+        let (status, since_ms, mut activity) = match self.terminals.get(&session.terminal) {
             Some(Observer {
                 tracker, messages, ..
             }) => {
                 let status = tracker.turn.status();
                 let since = tracker.turn.since(records, session, state);
-                (
-                    status,
-                    since,
-                    messages
-                        .as_ref()
-                        .and_then(|(_, m)| m.detail(status, message)),
-                )
+                let activity = messages
+                    .as_ref()
+                    .map(|(_, m)| m.activity(status, message))
+                    .unwrap_or_default();
+                (status, since, activity)
             }
-            None => (Status::None, state.since_ms, None),
+            None => (Status::None, state.since_ms, Activity::default()),
         };
-        let activity = Activity {
-            since_ms,
-            kind: state.kind.clone(),
-            detail: detail.or_else(|| state.kind.clone()),
-        };
+        activity.since_ms = since_ms;
+        activity.kind = state.kind.clone();
+        if activity.task.is_none() && activity.progress.is_none() && activity.action.is_none() {
+            activity.progress = state.kind.clone();
+        }
         (status, activity)
     }
 

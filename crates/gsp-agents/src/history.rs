@@ -142,15 +142,15 @@ pub trait Scan {
 
 pub trait Messages {
     fn sent(&mut self, row: &Session) -> bool;
-    fn detail(&self, status: Status, message: Option<&str>) -> Option<String>;
+    fn activity(&self, status: Status, message: Option<&str>) -> gsp_core::Activity;
 }
 
 impl Messages for () {
     fn sent(&mut self, _: &Session) -> bool {
         false
     }
-    fn detail(&self, _: Status, _: Option<&str>) -> Option<String> {
-        None
+    fn activity(&self, _: Status, _: Option<&str>) -> gsp_core::Activity {
+        Default::default()
     }
 }
 

@@ -813,7 +813,7 @@ fn sent_messages_order_sessions_and_replies_describe_them() {
     desk.tick();
     assert_eq!(desk.rows()[0].session.id, other);
     assert_eq!(
-        desk.row(agent).activity.detail.as_deref(),
+        desk.row(agent).activity.progress.as_deref(),
         Some("Checking files")
     );
 
@@ -827,17 +827,25 @@ fn sent_messages_order_sessions_and_replies_describe_them() {
     assert_eq!(desk.rows()[0].session.id, agent);
 
     let call = json!({"type":"toolCall","id":"1","name":"read","arguments":{"path":"plan.md"}});
-    say(&log, json!({"role":"assistant","content":[call]}));
-    desk.tick();
-    assert_eq!(
-        desk.row(agent).activity.detail.as_deref(),
-        Some("read plan.md")
+    say(&log, json!({"role":"user","content":"Continue!"}));
+    say(
+        &log,
+        json!({"role":"user","content":"<system-reminder>injected</system-reminder>"}),
     );
+    say(
+        &log,
+        json!({"role":"assistant","content":[{"type":"text","text":"Checking the plan"},call]}),
+    );
+    desk.tick();
+    let working = desk.row(agent).activity;
+    assert_eq!(working.task.as_deref(), Some("sent"));
+    assert_eq!(working.progress.as_deref(), Some("Checking the plan"));
+    assert_eq!(working.action.as_deref(), Some("Read plan.md"));
     say(&log, json!({"role":"toolResult","toolCallId":"1"}));
     desk.tick();
     assert_eq!(
-        desk.row(agent).activity.detail.as_deref(),
-        Some("Checking files"),
+        desk.row(agent).activity.action.as_deref(),
+        None,
         "the tool has finished"
     );
     let groups = desk.sessions.sidebar().unwrap();
@@ -861,8 +869,14 @@ fn sent_messages_order_sessions_and_replies_describe_them() {
     desk.status("t2", "blocked", 0);
     desk.tick();
     assert_eq!(
-        desk.row(agent).activity.detail.as_deref(),
+        desk.row(agent).activity.progress.as_deref(),
         Some("Third\nFourth\nShip it?")
+    );
+    desk.status("t2", "idle", 0);
+    desk.tick();
+    assert_eq!(
+        desk.row(agent).activity.progress.as_deref(),
+        Some("Ship it?")
     );
 }
 

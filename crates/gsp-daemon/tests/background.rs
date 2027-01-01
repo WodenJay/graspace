@@ -1181,7 +1181,7 @@ fn conversations() -> io::Result<()> {
     assert_eq!(alert.session, shell.id);
     assert_eq!(alert.title, "Review");
     assert_eq!(
-        client.sidebar()?.rows[0].activity.detail.as_deref(),
+        client.sidebar()?.rows[0].activity.progress.as_deref(),
         Some("Allow access?")
     );
     assert_eq!(alert.status, Status::Blocked);
