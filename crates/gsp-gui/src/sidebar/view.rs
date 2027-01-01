@@ -4,24 +4,33 @@ use gpui_kit::{
     component::{
         Disableable,
         button::{Button, ButtonVariants},
+        input::{Input, InputState},
     },
     prelude::FluentBuilder,
     *,
 };
 
+pub(super) fn text_field(state: &Entity<InputState>) -> Input {
+    Input::new(state).focus_bordered(false)
+}
+
+pub(super) fn search_field(state: &Entity<InputState>) -> Input {
+    text_field(state).prefix(component::Icon::default().path("icons/search.svg"))
+}
+
 pub(super) trait Keyboard: StatefulInteractiveElement + Sized {
     fn keyboard(self, colors: Colors) -> Self {
         // Insets keep focus inside clipped rows without reflowing their text.
-        let ring = |color| BoxShadow {
-            color: rgb(color).into(),
+        let ring = BoxShadow {
+            color: rgb(colors.chart).into(),
             offset: Default::default(),
             blur_radius: px(0.),
             spread_radius: px(space::TIGHT),
             inset: true,
         };
         self.tab_index(0)
-            .active(move |s| s.shadow(vec![ring(colors.muted)]))
-            .focus_visible(move |s| s.shadow(vec![ring(colors.chart)]))
+            .active(move |s| s.bg(rgb(colors.selected)))
+            .focus_visible(move |s| s.shadow(vec![ring]))
     }
 }
 impl Keyboard for Stateful<Div> {}
@@ -266,7 +275,6 @@ impl Desktop {
             .items_center()
             .justify_center()
             .rounded(px(radius::CONTROL))
-            .cursor_pointer()
             .hover(move |el| el.bg(rgba(colors.hover)))
             .role(Role::Button)
             .aria_label(if self.hidden {
@@ -357,7 +365,6 @@ impl Desktop {
                     .id("browse")
                     .keyboard(colors)
                     .test_support()
-                    .cursor_pointer()
                     .when(self.sidebar.browser().is_some(), |el| {
                         el.bg(rgb(colors.selected))
                     })
@@ -388,7 +395,6 @@ impl Desktop {
                     .track_focus(&self.settings_focus)
                     .keyboard(colors)
                     .test_support()
-                    .cursor_pointer()
                     .hover(move |el| el.bg(rgba(colors.hover)))
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
                     .text_color(rgb(colors.secondary))

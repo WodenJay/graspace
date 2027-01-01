@@ -132,8 +132,8 @@ impl Dashboard {
             ));
         root.child(self.filter(rows, c, cx))
             .child(self.controls(&report, c, cx))
-            .child(self.bars(&report, c, narrow, cx))
-            .child(self.calendar(&report, c, narrow, cx))
+            .child(self.bars(&report, c, narrow, window, cx))
+            .child(self.calendar(&report, c, narrow, window, cx))
             .child(breakdown("By workspace", workspaces, c))
             .child(breakdown("By model", models, c))
             .child(notes)
@@ -278,14 +278,13 @@ fn button(id: &'static str, active: bool, c: Colors) -> Stateful<Div> {
         .keyboard(c)
         .role(Role::Button)
         .aria_label(id)
-        .cursor_pointer()
         .flex()
         .items_center()
         .justify_center()
         .when(active, |el| {
             el.bg(rgb(c.selected)).font_weight(FontWeight::MEDIUM)
         })
-        .hover(move |el| el.bg(rgb(c.selected)))
+        .hover(move |el| el.bg(rgba(c.hover)))
 }
 
 fn short(n: u64) -> String {

@@ -5,10 +5,7 @@ use super::{
 };
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
-    component::{
-        Icon,
-        input::{Input, InputEvent, InputState},
-    },
+    component::input::{InputEvent, InputState},
     prelude::FluentBuilder,
     *,
 };
@@ -150,7 +147,6 @@ impl Desktop {
                 .role(Role::Button)
                 .keyboard(c)
                 .test_support()
-                .cursor_pointer()
                 .flex()
                 .items_center()
                 .flex_none()
@@ -162,8 +158,16 @@ impl Desktop {
                 .border_color(rgb(if primary { c.ink } else { c.selected }))
                 .text_color(rgb(ink))
                 .font_weight(FontWeight::MEDIUM)
-                .when(primary, |el| el.bg(rgb(c.ink)))
-                .hover(move |el| el.bg(rgb(if primary { c.secondary } else { c.selected })))
+                .when(primary, |el| {
+                    el.bg(rgb(c.ink)).active(move |el| el.bg(rgb(c.muted)))
+                })
+                .hover(move |el| {
+                    el.bg(if primary {
+                        rgb(c.secondary)
+                    } else {
+                        rgba(c.hover)
+                    })
+                })
                 .child(icon(symbol, if primary { ink } else { c.muted }))
                 .child(label)
                 .when(empty, |el| {
@@ -267,13 +271,13 @@ impl Desktop {
                                 .id(SharedString::from(format!("history-{index}")))
                                 .role(Role::Button)
                                 .test_support()
-                                .cursor_pointer()
                                 .flex()
                                 .items_center()
                                 .w_full()
                                 .h(px(56.))
                                 .px(px(space::MD))
                                 .rounded(px(radius::ROW))
+                                .active(move |el| el.bg(rgb(c.selected)))
                                 .when(index == picker.selected, |el| el.bg(rgb(c.selected)))
                                 .hover(move |el| el.bg(rgba(c.hover)))
                                 .child(
@@ -325,10 +329,9 @@ impl Desktop {
                         .when(compact, |el| el.flex_col())
                         .when(!compact, |el| el.items_center())
                         .child(
-                            div().when(!compact, |el| el.flex_1().min_w_0()).child(
-                                Input::new(&picker.input)
-                                    .prefix(Icon::default().path("icons/search.svg")),
-                            ),
+                            div()
+                                .when(!compact, |el| el.flex_1().min_w_0())
+                                .child(super::view::search_field(&picker.input)),
                         )
                         .child(controls),
                 )

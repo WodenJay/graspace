@@ -1,6 +1,6 @@
 use super::{Command, Desktop, menus::Target, view::*};
 use crate::tokens::{radius, space, type_size};
-use gpui_kit::{component::input::Input, prelude::FluentBuilder, *};
+use gpui_kit::{prelude::FluentBuilder, *};
 use gsp_core::{Group, Organize, SessionState, Sidebar};
 
 pub(super) enum Item {
@@ -231,7 +231,6 @@ impl Desktop {
                         .pr_0()
                         .keyboard(colors)
                         .when_some(focus, |el, handle| el.track_focus(handle))
-                        .cursor_pointer()
                         .font_weight(FontWeight::MEDIUM)
                         .tooltip(move |w, cx| {
                             component::tooltip::Tooltip::new(path.clone()).build(w, cx)
@@ -320,7 +319,7 @@ impl Desktop {
             && *editing == id
         {
             return base
-                .child(div().flex_1().min_w_0().child(Input::new(input)))
+                .child(div().flex_1().min_w_0().child(text_field(input)))
                 .into_any_element();
         }
         let bg = if selected {
@@ -332,7 +331,6 @@ impl Desktop {
             .keyboard(colors)
             .when_some(focus, |el, handle| el.track_focus(handle))
             .group("session")
-            .cursor_pointer()
             .hover(move |el| el.bg(rgb(bg)))
             .child(session_name(row, colors).flex_1().min_w_0())
             .when(pinned, |el| {

@@ -77,7 +77,6 @@ impl Desktop {
                                     .track_focus(&self.search_focus)
                                     .keyboard(colors)
                                     .test_support()
-                                    .cursor_pointer()
                                     .rounded(px(radius::CONTROL))
                                     .hover(move |el| el.bg(rgba(colors.hover)))
                                     .on_click(cx.listener(|this, _, w, cx| this.open_quick(w, cx)))

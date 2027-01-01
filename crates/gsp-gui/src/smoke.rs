@@ -306,15 +306,54 @@ pub async fn drive(
     for step in steps {
         let (op, value) = step.split_once(' ').unwrap_or((&step, ""));
         match op {
-            "click" | "hover" | "right-click" => handle.update(cx, |_, w, cx| {
+            "click" | "hover" | "right-click" | "hold" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 let id = SharedString::from(value.to_owned());
                 match op {
                     "hover" => w.hover(id, cx),
+                    "hold" => {
+                        w.hover(id, cx);
+                        w.dispatch_event(
+                            MouseDownEvent {
+                                position: w.mouse_position(),
+                                button: MouseButton::Left,
+                                click_count: 1,
+                                ..Default::default()
+                            }
+                            .to_platform_input(),
+                            cx,
+                        );
+                    }
                     "right-click" => w.right_click(id, cx),
                     _ => w.click(id, cx),
                 }
             })?,
+            "release" => handle.update(cx, |_, w, cx| {
+                w.dispatch_event(
+                    MouseUpEvent {
+                        position: w.mouse_position(),
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })?,
+            "move-held" => {
+                let x = px(value.parse()?);
+                handle.update(cx, |_, w, cx| {
+                    w.dispatch_event(
+                        MouseMoveEvent {
+                            position: point(x, w.mouse_position().y),
+                            pressed_button: Some(MouseButton::Left),
+                            ..Default::default()
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                })?;
+            }
             "scroll" => {
                 let (target, delta) = value
                     .split_once(' ')
