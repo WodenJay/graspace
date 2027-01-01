@@ -90,19 +90,6 @@ pub(super) fn scan(
     Ok(name.or(first))
 }
 
-pub(super) fn local(path: &Path) -> bool {
-    #[cfg(windows)]
-    if let Some(std::path::Component::Prefix(prefix)) = path.components().next()
-        && !matches!(
-            prefix.kind(),
-            std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
-        )
-    {
-        return false;
-    }
-    path.is_absolute()
-}
-
 // pi names the folder and writes the header from the same cwd, so its
 // spelling must match here. Opening a known workspace also resolves links.
 pub fn resumable_at(record: &Conversation, path: &Path, roots: &super::HistoryRoots) -> bool {
@@ -123,7 +110,7 @@ fn parse(mut reader: impl BufRead, subagent: bool) -> io::Result<Option<Conversa
         return Ok(None);
     };
     // A damaged header must not make the background scan contact a UNC share.
-    if !local(&header.cwd) {
+    if !crate::history::local(&header.cwd) {
         return Ok(None);
     }
 

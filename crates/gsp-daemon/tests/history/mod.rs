@@ -145,7 +145,75 @@ fn usage() -> io::Result<()> {
     check(185, 1.875)
 }
 
+fn claude() -> io::Result<()> {
+    use serde_json::json;
+    let home = Home::new()?;
+    let cwd = home.path();
+    let config = cwd.join("external");
+    let project = config.join("projects/opaque");
+    fs::create_dir_all(&project)?;
+    let id = "8a50eeed-fadb-485a-9511-c62127e9f7ac";
+    super::saved(cwd, id, "Older pi prompt")?;
+    let first = json!({"type":"user","sessionId":id,"cwd":cwd,"timestamp":"2026-12-29T08:00:00Z","message":{"content":"Explore"}});
+    let answer =
+        json!({"type":"assistant","sessionId":id,"cwd":config,"timestamp":"2026-12-31T10:00:00Z"});
+    let path = project.join(format!("{id}.jsonl"));
+    let name = json!({"type":"custom-title","sessionId":id,"customTitle":"Gateway"});
+    let ai = json!({"type":"ai-title","sessionId":id,"aiTitle":"Generated"});
+    fs::write(&path, format!("{first}\n{answer}\n{name}\n{ai}\n"))?;
+    let other = "8a50eeed-fadb-485a-9511-c62127e9f7ad";
+    let mut prompt = first.clone();
+    prompt["sessionId"] = json!(other);
+    prompt["cwd"] = json!(config);
+    prompt["message"]["content"] = json!([{"type":"text","text":"Read logs"}]);
+    let title = json!({"type":"ai-title","sessionId":other,"aiTitle":"Diagnose"});
+    fs::write(
+        project.join(format!("{other}.jsonl")),
+        format!("{prompt}\n{title}\n"),
+    )?;
+    let unnamed = "8a50eeed-fadb-485a-9511-c62127e9f7ae";
+    prompt["sessionId"] = json!(unnamed);
+    fs::write(project.join(format!("{unnamed}.jsonl")), prompt.to_string())?;
+    let nested = project.join(id).join("subagents");
+    fs::create_dir_all(&nested)?;
+    fs::write(nested.join(format!("{id}.jsonl")), first.to_string())?;
+    let program = super::stub_agent(cwd, "claude")?;
+    let mut command = super::daemon_command(cwd, &env::current_exe()?)?;
+    let _daemon = super::Daemon(command.env("CLAUDE_CONFIG_DIR", &config).spawn()?);
+    let client = connect(cwd)?;
+    let ws = client.add_workspace(cwd)?;
+    let suggestions = folders(&client, 2)?;
+    assert_eq!(suggestions[1].directory, config);
+    let second = client.add_workspace(&config)?;
+    let titles = client.conversations(second.id)?.unwrap();
+    assert_eq!(titles[0].title, "Diagnose");
+    assert_eq!(titles[1].title, "Read logs");
+    assert_eq!(suggestions[0].count, 2);
+    let rows = client.conversations(ws.id)?.unwrap();
+    assert_eq!(rows[0].kind, gsp_core::AgentKind(1));
+    assert_eq!(rows[0].title, "Gateway");
+    assert_eq!(rows[1].title, "Older pi prompt");
+    let opened = client.open_conversation(ws.id, rows[0].kind, id)?;
+    assert_eq!(opened.workspace, cwd);
+    assert_eq!(
+        fs::read(cwd.join("argv"))?,
+        serde_json::to_vec(&json!([program, "--resume", id]))?
+    );
+    assert_eq!(
+        client.open_conversation(ws.id, rows[0].kind, id)?.id,
+        opened.id
+    );
+    fs::remove_file(path)?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while client.conversations(ws.id)?.unwrap().len() != 1 {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(25));
+    }
+    client.quit_all()
+}
+
 pub fn check() -> io::Result<()> {
+    claude()?;
     usage()?;
     let home = Home::new()?;
     let cwd = home.path().join("code");

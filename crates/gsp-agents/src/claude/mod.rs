@@ -1,9 +1,8 @@
-use crate::{Adapter, Conversation, History, Identity, Messages, Report, Resume, Scan};
+use crate::{Adapter, History, Identity, Messages, Report, Resume, Scan};
 use gsp_core::{AgentKind, Failure, Session, Status};
 use std::{
-    env, fs, io,
+    env, io,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 use uuid::Uuid;
 
@@ -76,6 +75,9 @@ impl Adapter for Claude {
     }
 }
 
+mod history;
+
+#[derive(Clone)]
 struct Projects(Option<PathBuf>);
 impl History for Projects {
     fn start(&self) -> (Option<String>, Vec<&'static str>) {
@@ -92,40 +94,24 @@ impl History for Projects {
             return Err(Failure::ConversationNotFound.into());
         }
         let file = format!("{id}.jsonl");
-        let projects = self
-            .0
-            .as_ref()
-            .and_then(|root| fs::read_dir(root).ok())
-            .ok_or(Failure::ConversationNotFound)?;
-        if projects.flatten().any(|project| {
-            project.file_type().is_ok_and(|t| t.is_dir())
-                && project
-                    .path()
-                    .join(&file)
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() > 0)
+        if self.directories().any(|project| {
+            project
+                .join(&file)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() > 0)
         }) {
             return Ok(vec!["--resume", id]);
         }
         Err(Failure::ConversationNotFound.into())
     }
     fn scan(&self, _: &[PathBuf]) -> Box<dyn Scan> {
-        Box::new(Claude)
+        Box::new(self.clone())
     }
     fn messages(&self) -> Box<dyn Messages> {
         Box::new(Claude)
     }
 }
 
-impl Scan for Claude {
-    fn visit(&self, _: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {}
-    fn read(&self, _: &Path, _: bool) -> io::Result<Option<Conversation>> {
-        Ok(None)
-    }
-    fn resumable(&self, _: &Path, _: &Conversation) -> bool {
-        false
-    }
-}
 impl Messages for Claude {
     fn sent(&mut self, _: &Session) -> bool {
         false

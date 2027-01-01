@@ -906,7 +906,14 @@ fn remove_agent() -> io::Result<()> {
 }
 
 fn stub_pi(home: &Path) -> io::Result<std::path::PathBuf> {
-    let program = home.join(if cfg!(windows) { "pi.cmd" } else { "pi" });
+    stub_agent(home, "pi")
+}
+
+fn stub_agent(home: &Path, name: &str) -> io::Result<std::path::PathBuf> {
+    let mut program = home.join(name);
+    if cfg!(windows) {
+        program.set_extension("cmd");
+    }
     std::fs::write(&program, [])?;
     #[cfg(unix)]
     {

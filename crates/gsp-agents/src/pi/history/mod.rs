@@ -1,13 +1,16 @@
 use serde_json::Value;
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 mod record;
-use crate::Conversation;
+use crate::{
+    Conversation,
+    history::{conversation_name, next_line},
+};
 
 mod storage;
 use storage::Storage;
@@ -65,7 +68,7 @@ impl Conversations {
         let paths = [resolved.as_deref().unwrap_or(workspace), workspace];
         if let Some(cwd) = reported.filter(|cwd| !paths.contains(cwd)) {
             // Even a verified cross-folder report cannot select a network share.
-            if !record::local(cwd) {
+            if !crate::history::local(cwd) {
                 return None;
             }
             let storage = self.storage(Some(cwd))?;
@@ -163,20 +166,6 @@ impl HistoryRoots {
                 }
             }
         }
-    }
-}
-
-// Bound each entry, not the file: a rename can follow a large tool result.
-// Returns the length, zero at the end. The last line may be incomplete.
-fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<usize> {
-    const LIMIT: u64 = 32 << 20;
-    loop {
-        line.clear();
-        let n = reader.by_ref().take(LIMIT).read_until(b'\n', line)?;
-        if n as u64 != LIMIT || line.ends_with(b"\n") {
-            return Ok(n);
-        }
-        reader.skip_until(b'\n')?;
     }
 }
 
@@ -303,31 +292,12 @@ impl crate::Messages for Messages {
 }
 
 fn prompt_title(content: &Value) -> Option<String> {
-    let text = content
-        .as_str()
-        .or_else(|| {
-            content
-                .as_array()?
-                .iter()
-                .find(|part| part["type"] == "text")?["text"]
-                .as_str()
-        })?
-        .trim();
+    let text = crate::history::prompt_text(content)?.trim();
     let text = text
         .strip_prefix("<skill ")
         .and_then(|s| s.split_once("</skill>"))
         .map_or(text, |(_, body)| body);
     conversation_name(text)
-}
-
-fn conversation_name(text: &str) -> Option<String> {
-    let text: String = text
-        .trim()
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(160)
-        .collect();
-    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]

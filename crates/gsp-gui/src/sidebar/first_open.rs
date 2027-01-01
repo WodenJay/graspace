@@ -210,19 +210,13 @@ impl Desktop {
             .floor()
             .clamp(0., HistoryFolder::ACTIVITY_DAYS as f32) as usize;
         let subtitle = if picker.loading {
-            format!("Looking for {} conversations…", gsp_agents::DEFAULT.name())
+            "Looking for past conversations…"
         } else if empty {
-            format!(
-                "No {} conversations found on this computer. Choose the folder you want to work in.",
-                gsp_agents::DEFAULT.name()
-            )
+            "No past conversations found on this computer. Choose the folder you want to work in."
         } else if chart < 24 {
-            format!("Folders where you’ve used {}.", gsp_agents::DEFAULT.name())
+            "Folders with past conversations."
         } else {
-            format!(
-                "Folders where you’ve used {}. Each mark is a conversation.",
-                gsp_agents::DEFAULT.name()
-            )
+            "Folders with past conversations. Each mark is a conversation."
         };
         let body = div()
             .w_full()
