@@ -478,9 +478,9 @@ impl Render for Desktop {
                                     .child(
                                         Button::new("start-session")
                                             .label("Start in Playground")
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| this.new_session(cx)),
-                                            ),
+                                            .on_click(cx.listener(|this, _, w, cx| {
+                                                this.new_session(w, cx)
+                                            })),
                                     ),
                             )
                         })

@@ -18,6 +18,8 @@ function Invoke-Window([string[]]$Steps, [string]$Size) {
     $start.Environment['GSP_SMOKE'] = $screenshots
     $start.Environment['GSP_SMOKE_SIZE'] = $Size
     $start.Environment['CLAUDE_CONFIG_DIR'] = "$fixture/claude"
+    $start.Environment['CODEX_HOME'] = "$fixture/codex"
+    $start.Environment['OPENCODE_DB'] = "$fixture/opencode.db"
     $start.Environment['PATH'] = "$fixture;$PSHOME;$env:SystemRoot/System32;$env:SystemRoot"
     $start.Environment['POWERSHELL_TELEMETRY_OPTOUT'] = '1'
     $start.Environment['POWERSHELL_UPDATECHECK'] = 'Off'
