@@ -125,7 +125,7 @@ impl Desktop {
                 .background_executor()
                 .spawn(async move {
                     let result = client.files().and_then(|mut files| {
-                        if key.1.is_absolute() {
+                        if key.0 != gsp_core::EXTERNAL_FILE && key.1.is_absolute() {
                             files.trees(key.0)?;
                         }
                         if automatic {
