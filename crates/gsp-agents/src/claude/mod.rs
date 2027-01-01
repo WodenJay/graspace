@@ -128,16 +128,9 @@ impl History for Projects {
             let reader = io::BufReader::new(std::fs::File::open(path).ok()?);
             for line in reader.lines() {
                 let row: serde_json::Value = serde_json::from_str(&line.ok()?).ok()?;
-                if row["type"].as_str()? != "user" || row["isMeta"] == true {
-                    continue;
+                if history::is_prompt(&row)? {
+                    return Some(true);
                 }
-                let content = row["message"].get("content")?;
-                if crate::history::prompt_text(content).is_some_and(|text| {
-                    text.starts_with("<command-name>") || text.starts_with("<local-command-")
-                }) {
-                    continue;
-                }
-                return Some(true);
             }
         }
         Some(false)

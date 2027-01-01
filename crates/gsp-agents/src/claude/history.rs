@@ -1,10 +1,11 @@
 use super::{Claude, Projects};
 use crate::{
     Adapter, Conversation, Event, Scan,
-    history::{conversation_name, local, next_line},
+    history::{conversation_name, local, next_line, prompt_text},
 };
 use jiff::Timestamp;
 use serde::Deserialize;
+use serde_json::Value;
 use std::{
     fs,
     io::{self, BufReader},
@@ -23,6 +24,19 @@ impl Projects {
             .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
             .map(|entry| entry.path())
     }
+}
+
+/// None if the record cannot be read.
+pub(super) fn is_prompt(row: &Value) -> Option<bool> {
+    if row["type"].as_str()? != "user" || row["isMeta"] == true {
+        return Some(false);
+    }
+    // Claude Code writes the name first for commands it runs itself. Skills and
+    // custom commands prompt the model, and start with <command-message>.
+    let local = prompt_text(row["message"].get("content")?).is_some_and(|text| {
+        text.starts_with("<command-name>") || text.starts_with("<local-command-")
+    });
+    Some(!local)
 }
 
 impl Scan for Projects {
@@ -82,10 +96,18 @@ impl Scan for Projects {
         let mut prompt = None;
         let mut custom = None;
         let mut generated = None;
+        // Like the live lookup, only a readable file can prove there is no prompt.
+        let mut unused = !nested;
         while next_line(&mut reader, &mut line)? != 0 {
             let Ok(row) = serde_json::from_slice::<Entry>(&line) else {
+                unused = false;
                 continue;
             };
+            let user = (row.r#type == "user" && !nested)
+                .then(|| serde_json::from_slice::<Value>(&line).ok())
+                .flatten();
+            let is_prompt = user.as_ref().map_or(Some(false), is_prompt);
+            unused &= is_prompt == Some(false);
             if row.session_id != Some(id) {
                 continue;
             }
@@ -115,29 +137,28 @@ impl Scan for Projects {
                 "ai-title" => generated = row.ai_title.as_deref().and_then(conversation_name),
                 _ => {}
             }
-            if row.r#type == "user"
-                && !nested
-                && row.is_meta != Some(true)
-                && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line)
+            if let Some(value) = user.filter(|_| is_prompt == Some(true))
+                && let Some(text) = prompt_text(&value["message"]["content"])
             {
-                let content = &value["message"]["content"];
-                if let Some(text) = crate::history::prompt_text(content) {
-                    if prompt.is_none() {
-                        prompt = conversation_name(text);
-                    }
-                    if let Some(timestamp) = timestamp {
-                        events.push(Event {
-                            id: row.uuid.unwrap_or_default(),
-                            timestamp,
-                            turn: true,
-                            model: None,
-                            provider: None,
-                            tokens: 0,
-                            cost: None,
-                        });
-                    }
+                if prompt.is_none() {
+                    prompt = conversation_name(text);
+                }
+                if let Some(timestamp) = timestamp {
+                    events.push(Event {
+                        id: row.uuid.unwrap_or_default(),
+                        timestamp,
+                        turn: true,
+                        model: None,
+                        provider: None,
+                        tokens: 0,
+                        cost: None,
+                    });
                 }
             }
+        }
+        // A fork can hold only copied responses, which still count as spending.
+        if unused && events.iter().all(|event| event.tokens == 0) {
+            return Ok(None);
         }
         let (Some(directory), Some(started), Some(last_used)) =
             (directory.filter(|p| local(p)), started, last_used)
@@ -177,7 +198,6 @@ struct Entry<'a> {
     timestamp: Option<&'a str>,
     cwd: Option<PathBuf>,
     is_sidechain: Option<bool>,
-    is_meta: Option<bool>,
     custom_title: Option<String>,
     ai_title: Option<String>,
 }
@@ -256,5 +276,59 @@ impl Response {
             provider: None,
             tokens: tokens.total(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const ID: &str = "8a50eeed-fadb-485a-9511-c62127e9f7ac";
+
+    fn user(content: impl Into<Value>) -> Value {
+        json!({"type":"user","sessionId":ID,"cwd":std::env::temp_dir(),
+            "timestamp":"2026-12-29T08:00:00Z","message":{"content":content.into()}})
+    }
+
+    /// The listed conversation, which live lookup must also call used.
+    fn list(rows: &[Value], tail: &str) -> Option<Conversation> {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("projects/opaque");
+        fs::create_dir_all(&project).unwrap();
+        let mut text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        text.push_str(tail);
+        fs::write(project.join(format!("{ID}.jsonl")), &text).unwrap();
+        let listed = crate::history::listed(home.path(), Claude.kind()).pop();
+        let used = Claude
+            .history(Some(home.path().to_owned()))
+            .has_user_message(home.path(), Some(ID));
+        assert_eq!(listed.is_some(), used != Some(false), "{used:?}: {text}");
+        listed
+    }
+
+    #[test]
+    fn local_commands_alone_are_not_a_conversation() {
+        let mut caveat = user("<local-command-caveat>Ignore</local-command-caveat>");
+        caveat["isMeta"] = json!(true);
+        let model = user("<command-name>/model</command-name>");
+        let output = user("<local-command-stdout>Set model</local-command-stdout>");
+        let local = [caveat, model, output];
+        assert!(list(&local, "").is_none());
+        // An unreadable line could hold a prompt.
+        assert!(list(&local, "{").is_some());
+
+        let prompted = |prompt: Value| {
+            let mut rows = local.to_vec();
+            rows.push(user(prompt));
+            list(&rows, "").unwrap()
+        };
+        let record = prompted("Trace the retry".into());
+        assert_eq!(record.title, "Trace the retry");
+        assert_eq!(record.events.iter().filter(|e| e.turn).count(), 1);
+        // Claude Code puts the message first for commands that prompt the model.
+        let skill = "<command-message>plan</command-message>\n<command-name>/plan</command-name>";
+        assert_eq!(prompted(skill.into()).events.len(), 1);
+        prompted(json!([{"type":"image"}]));
     }
 }

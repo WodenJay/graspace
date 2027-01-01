@@ -221,3 +221,19 @@ impl Conversations {
             .collect()
     }
 }
+
+/// What `kind` offers to resume from `directory`, as the daemon scans it.
+#[cfg(test)]
+pub(crate) fn listed(directory: &Path, kind: AgentKind) -> Vec<Conversation> {
+    let roots = Conversations::in_agent_directory(directory.to_owned()).roots(Vec::new());
+    let scan = &roots[&kind];
+    let mut found = Vec::new();
+    scan.visit(&mut |path, _, _, nested| {
+        found.extend(
+            scan.read(&path, nested)
+                .unwrap()
+                .filter(|record| scan.resumable(&path, record)),
+        );
+    });
+    found
+}
