@@ -226,16 +226,19 @@ impl<V: Views> Navigation<V> {
     }
 
     pub fn sync_viewing(&mut self, active: bool, send: impl FnOnce(Option<u64>)) {
-        let next = self
-            .current()
-            .filter(|row| active && row.live && self.visible_page() == Page::Session)
-            .map(|row| (row.session.id, row.session.terminal.as_str()));
-        if self
+        let previous = self
             .viewing
             .as_ref()
-            .map(|(id, terminal)| (*id, terminal.as_str()))
-            != next
-        {
+            .map(|(id, terminal)| (*id, terminal.as_str()));
+        let next = self
+            .current()
+            .filter(|_| active && self.visible_page() == Page::Session)
+            .and_then(|row| {
+                let key = (row.session.id, row.session.terminal.as_str());
+                // Keep an existing view through exit, but never subscribe to ended output.
+                (row.live || previous == Some(key)).then_some(key)
+            });
+        if previous != next {
             send(next.map(|(id, _)| id));
             self.viewing = next.map(|(id, terminal)| (id, terminal.to_owned()));
         }
@@ -571,6 +574,25 @@ mod tests {
         navigation.sync_viewing(true, |id| seen.push(id));
         navigation.sync_viewing(false, |id| seen.push(id));
         assert_eq!(seen, [Some(1), Some(2), None]);
+    }
+
+    #[test]
+    fn steps_from_the_displayed_row_before_releasing_its_view() {
+        for (back, target) in [(false, 3), (true, 1)] {
+            let mut navigation = Navigation::new(list(&[(1, "a"), (2, "b"), (3, "c")]), Some(2));
+            let mut requests = vec![];
+            navigation.sync_viewing(true, |id| requests.push(id));
+            let mut ended = list(&[(1, "a"), (2, "b"), (3, "c")]);
+            ended.rows[1].live = false;
+            navigation.refresh(ended, None);
+            navigation.sync_viewing(true, |id| requests.push(id));
+            assert_eq!(requests, [Some(2)]);
+            assert!(navigation.step(back));
+            navigation.sync_viewing(true, |id| requests.push(id));
+            navigation.refresh(list(&[(1, "a"), (3, "c"), (2, "")]), None);
+            assert_eq!(requests, [Some(2), Some(target)]);
+            assert_eq!(current(&navigation), Some(target));
+        }
     }
 
     #[test]

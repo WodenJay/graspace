@@ -427,6 +427,64 @@ fn a_session_is_followed_again_after_its_viewer_breaks() {
 }
 
 #[test]
+fn viewing_defers_exit_but_not_a_request_for_input() {
+    let mut desk = Desk::new();
+    let first = desk.start(true).id;
+    let second = desk.start(true).id;
+    let view = desk.sessions.view(second).unwrap();
+    desk.sessions.backend.live.borrow_mut().remove("t2");
+    desk.tick();
+    assert!(!desk.row(second).live);
+    assert_eq!(desk.rows()[0].session.id, second);
+    drop(view);
+    assert_eq!(desk.rows()[0].session.id, first);
+
+    let third = desk.start(true).id;
+    let view = desk.sessions.view(first).unwrap();
+    desk.status("t1", "blocked", 0);
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, first);
+    desk.status("t1", "working", 0);
+    desk.tick();
+    assert_eq!(desk.rows()[0].session.id, first);
+    drop(view);
+    assert_eq!(desk.rows()[0].session.id, third);
+}
+
+#[test]
+fn reading_clears_the_dot_before_releasing_the_row() {
+    let mut desk = Desk::new();
+    let done = desk.start(true).id;
+    desk.status("t1", "done", 1);
+    desk.tick();
+    let newer = desk.start(true).id;
+    let view = desk.sessions.view(done).unwrap();
+    assert_eq!(desk.row(done).status, Status::None);
+    assert_eq!(desk.rows()[0].session.id, done);
+    drop(view);
+    assert_eq!(desk.rows()[0].session.id, newer);
+}
+
+#[test]
+fn sidebar_prioritizes_attention_but_interleaves_working_and_idle() {
+    let mut desk = Desk::new();
+    let done = desk.start(true).id;
+    desk.status("t1", "done", 1);
+    desk.tick();
+    let older = desk.start(true).id;
+    let working = desk.start(true).id;
+    desk.status("t3", "working", 0);
+    desk.tick();
+    let newer = desk.start(true).id;
+    let ids = desk
+        .rows()
+        .into_iter()
+        .map(|r| r.session.id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [done, newer, working, older]);
+}
+
+#[test]
 fn overview_combines_waiting_and_finished_by_latest_activity() {
     use gsp_core::SessionState::*;
     let mut desk = Desk::new();
