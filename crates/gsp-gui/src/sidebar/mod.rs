@@ -49,7 +49,7 @@ pub struct Desktop {
     updates: Option<gsp_core::Updates>,
     update_poll: Option<Task<()>>,
     settings_focus: FocusHandle,
-    has_agent: bool,
+    installed: Vec<gsp_core::AgentKind>,
     shells: Vec<PathBuf>,
     client: Client,
     socket: PathBuf,
@@ -130,8 +130,11 @@ impl Desktop {
             updates: None,
             update_poll: None,
             settings_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            has_agent: std::env::var_os("GSP_SMOKE").is_some()
-                || gsp_agents::DEFAULT.launcher().is_ok(),
+            installed: gsp_agents::ALL
+                .iter()
+                .filter(|a| a.launcher().is_ok())
+                .map(|a| a.kind())
+                .collect(),
             shells,
             client: client.clone(),
             socket: client.socket.clone(),
@@ -412,16 +415,20 @@ impl Desktop {
     }
 
     fn new_button(&self) -> Kind {
-        if self.has_agent {
+        if self.installed.contains(&gsp_agents::DEFAULT.kind()) {
             self.settings.new_button
         } else {
             Kind::Terminal
         }
     }
 
+    fn default_agent(&self) -> Option<gsp_core::AgentKind> {
+        (self.new_button() == Kind::Agent).then(|| gsp_agents::DEFAULT.kind())
+    }
+
     fn new_session(&mut self, cx: &mut Context<Self>) {
         self.send(
-            Command::Create(self.sidebar.start_workspace(), self.new_button()),
+            Command::Create(self.sidebar.start_workspace(), self.default_agent()),
             cx,
         );
     }

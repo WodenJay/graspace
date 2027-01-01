@@ -17,7 +17,8 @@ function Invoke-Window([string[]]$Steps, [string]$Size) {
     $start.Environment['GSP_HERDR'] = "$fixture/herdr/herdr-core.exe"
     $start.Environment['GSP_SMOKE'] = $screenshots
     $start.Environment['GSP_SMOKE_SIZE'] = $Size
-    $start.Environment['PATH'] = "$PSHOME;$env:PATH"
+    $start.Environment['CLAUDE_CONFIG_DIR'] = "$fixture/claude"
+    $start.Environment['PATH'] = "$fixture;$PSHOME;$env:SystemRoot/System32;$env:SystemRoot"
     $start.Environment['POWERSHELL_TELEMETRY_OPTOUT'] = '1'
     $start.Environment['POWERSHELL_UPDATECHECK'] = 'Off'
     $start.Environment['PSModuleAnalysisCachePath'] = "$fixture/modules"

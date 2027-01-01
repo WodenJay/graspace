@@ -45,6 +45,12 @@ pub struct Identity {
 }
 
 pub trait History: Send + Sync {
+    fn start(&self) -> (Option<String>, Vec<&'static str>) {
+        (None, vec![])
+    }
+    fn unknown(&self) -> io::Result<Vec<&'static str>> {
+        Ok(vec![])
+    }
     fn identify(&self, workspace: &Path, resume: &Resume) -> Option<Identity>;
     fn resume<'a>(&self, workspace: &Path, id: &'a str) -> io::Result<Vec<&'a str>>;
     fn scan(&self, directories: &[PathBuf]) -> Box<dyn Scan>;
@@ -88,17 +94,26 @@ impl Conversations {
         self.0.get(&kind).map(Box::as_ref)
     }
 
-    pub fn arguments<'a>(&self, session: &'a Session) -> io::Result<Vec<&'a str>> {
-        let Some(agent) = &session.agent else {
+    pub fn arguments(&self, session: &mut Session, new: bool) -> io::Result<Vec<String>> {
+        let Some(agent) = &mut session.agent else {
             return Ok(Vec::new());
         };
         let history = self
             .get(agent.kind)
             .ok_or(gsp_core::Failure::AgentNotFound)?;
-        match &agent.conversation {
-            Some(id) => history.resume(&session.workspace, id),
-            None => Ok(Vec::new()),
-        }
+        let args = if new {
+            let (id, mut args) = history.start();
+            agent.conversation = id;
+            if let Some(id) = agent.conversation.as_deref() {
+                args.push(id);
+            }
+            args
+        } else if let Some(id) = &agent.conversation {
+            history.resume(&session.workspace, id)?
+        } else {
+            history.unknown()?
+        };
+        Ok(args.into_iter().map(str::to_owned).collect())
     }
 
     pub fn roots(&self, directories: Vec<PathBuf>) -> HistoryRoots {

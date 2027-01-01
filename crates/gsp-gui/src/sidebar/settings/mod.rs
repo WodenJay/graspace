@@ -475,15 +475,18 @@ impl Desktop {
         let colors = self.colors();
         let path = super::workspace_label(&self.sidebar.workspace(gsp_core::PLAYGROUND).directory);
         let buttons = group(colors)
-            .when(self.has_agent, |group| {
-                group.child(self.choice(
-                    "prefer-agent",
-                    gsp_agents::DEFAULT.name(),
-                    self.new_button() == Kind::Agent,
-                    |s| s.new_button = Kind::Agent,
-                    cx,
-                ))
-            })
+            .when(
+                self.installed.contains(&gsp_agents::DEFAULT.kind()),
+                |group| {
+                    group.child(self.choice(
+                        "prefer-agent",
+                        gsp_agents::DEFAULT.name(),
+                        self.new_button() == Kind::Agent,
+                        |s| s.new_button = Kind::Agent,
+                        cx,
+                    ))
+                },
+            )
             .child(self.choice(
                 "prefer-terminal",
                 "Terminal",

@@ -4,8 +4,7 @@ mod preview;
 mod resume;
 use super::{Adapter, Report};
 use crate::Resume;
-use gsp_core::Failure;
-use std::{env, io, path::PathBuf};
+use std::path::PathBuf;
 
 pub struct Pi;
 impl Adapter for Pi {
@@ -53,51 +52,10 @@ impl Adapter for Pi {
         };
         Some(super::Report::Title(name))
     }
-    fn status(&self, state: &str) -> gsp_core::Status {
-        use gsp_core::Status;
-        match state {
-            "working" => Status::Working,
-            "blocked" | "error" | "failed" => Status::Blocked,
-            "done" => Status::Done,
-            _ => Status::None,
-        }
-    }
     fn logo(&self) -> &'static [u8] {
         include_bytes!("logo.svg")
     }
     fn name(&self) -> &'static str {
         "pi"
-    }
-    fn launcher(&self) -> io::Result<PathBuf> {
-        #[cfg(windows)]
-        let suffixes = env::var("PATHEXT")
-            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
-            .split(';')
-            .map(str::to_ascii_lowercase)
-            .filter(|s| matches!(s.as_str(), ".exe" | ".cmd" | ".bat" | ".com"))
-            .collect::<Vec<_>>();
-        #[cfg(unix)]
-        let suffixes = [""];
-        for dir in env::split_paths(&env::var_os("PATH").unwrap_or_default())
-            .filter(|dir| dir.is_absolute())
-        {
-            for suffix in &suffixes {
-                let path = dir.join(format!("pi{suffix}"));
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if !path
-                        .metadata()
-                        .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
-                    {
-                        continue;
-                    }
-                }
-                if path.is_file() {
-                    return Ok(path);
-                }
-            }
-        }
-        Err(Failure::AgentNotFound.into())
     }
 }

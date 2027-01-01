@@ -554,7 +554,12 @@ pub async fn drive(
                                 .read(cx)
                                 .pane
                                 .as_ref()
-                                .is_some_and(|pane| pane.read(cx).running_agent.is_some())
+                                .and_then(|pane| pane.read(cx).running_agent)
+                                .is_some_and(|kind| {
+                                    value.is_empty()
+                                        || gsp_agents::adapter(kind)
+                                            .is_ok_and(|agent| agent.name() == value)
+                                })
                         })
                     };
                     if ready {

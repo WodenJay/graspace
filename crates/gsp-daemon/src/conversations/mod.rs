@@ -1,4 +1,5 @@
 //! Follows the agent conversations in running terminals.
+mod query;
 mod tracker;
 mod turn;
 
@@ -27,6 +28,7 @@ struct Observer {
     inbox: Inbox,
     messages: Option<(gsp_core::AgentKind, Box<dyn Messages>)>,
     tracker: Tracker,
+    query: query::Query,
 }
 
 pub struct Observers {
@@ -96,6 +98,7 @@ impl Observers {
             inbox: Default::default(),
             messages: Default::default(),
             tracker: Default::default(),
+            query: query::Query::attached(),
         };
         self.terminals.insert(terminal.to_owned(), observer);
     }
@@ -145,7 +148,15 @@ impl Observers {
                     self.trust(terminals, row?, &live, kind, report)
                         .map(|event| (kind, event))
                 };
-                let events: Vec<_> = reports.into_iter().filter_map(trust).collect();
+                let mut events: Vec<_> = reports.into_iter().filter_map(trust).collect();
+                if periodic && let (Some(row), Some(state)) = (row, live.get(&terminal)) {
+                    self.terminals.get_mut(&terminal).unwrap().query.update(
+                        terminals,
+                        row,
+                        state,
+                        &mut events,
+                    );
+                }
                 (terminal, events)
             })
             .collect();
@@ -180,7 +191,10 @@ impl Observers {
                     }
                     // The connection can break while the terminal runs on.
                     observer.parser = Parser::default();
-                    observer.feed = terminals.follow(terminal).ok();
+                    if let Ok(feed) = terminals.follow(terminal) {
+                        observer.query = query::Query::attached();
+                        observer.feed = Some(feed);
+                    }
                 }
                 true
             });
@@ -207,7 +221,9 @@ impl Observers {
                 let registry = accepted.get_or_insert_with(|| terminals.accepted());
                 accepted_offset(registry, terminal, report)
             });
-            if !reports.is_empty() || (periodic && row.agent.is_some()) || observer.tracker.due(now)
+            if !reports.is_empty()
+                || (periodic && (row.agent.is_some() || observer.query.due()))
+                || observer.tracker.due(now)
             {
                 self.due.push((terminal.clone(), reports));
             }
@@ -255,6 +271,7 @@ impl Observer {
         for _ in 0..64 {
             match feed() {
                 Ok(Some(data)) => {
+                    self.query.changed = true;
                     // ED 3 erases saved lines, unlike ED 2 used by redraws.
                     // The sequence may straddle two observer frames.
                     if row.agent.is_none() {

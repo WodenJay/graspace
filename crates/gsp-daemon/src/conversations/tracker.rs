@@ -199,6 +199,7 @@ mod tests {
             let state = LiveTerminal {
                 size: (80, 24),
                 command: None,
+                app: None,
                 at_root,
                 foreground_pid: Some(PID),
                 status: Some(status.into()),

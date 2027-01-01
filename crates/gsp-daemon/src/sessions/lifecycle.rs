@@ -91,7 +91,7 @@ impl<B: Terminals> Sessions<B> {
         } else {
             None
         };
-        let result = self.launch(session, shell);
+        let result = self.launch(session, shell, false);
         if result.is_err()
             && let Some(moved) = moved
         {
@@ -104,11 +104,13 @@ impl<B: Terminals> Sessions<B> {
         &mut self,
         mut session: Session,
         shell: Option<&Path>,
+        new: bool,
     ) -> io::Result<Session> {
         if session.workspace_id == gsp_core::PLAYGROUND {
             std::fs::create_dir_all(&session.workspace)?;
         }
-        let args = self.observers.conversations.arguments(&session)?;
+        let args = self.observers.conversations.arguments(&mut session, new)?;
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
         let terminal = self.backend.launch(&session, shell, &args)?;
         relaunch(&mut session, terminal);
         let recorded = self.backend.follow(&session.terminal).and_then(|feed| {

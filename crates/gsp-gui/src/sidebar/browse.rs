@@ -56,14 +56,6 @@ impl Highlight {
     }
 }
 
-fn symbol(row: &SessionRow) -> &'static str {
-    if row.session.agent.is_some() {
-        "agent"
-    } else {
-        "terminal"
-    }
-}
-
 fn subtitle(row: &SessionRow) -> String {
     let path = super::workspace_label(&row.session.workspace);
     if row.updated == 0 {
@@ -93,9 +85,8 @@ impl Desktop {
             Action::Remove(ListTarget::Workspace(id)) => (
                 "Remove this workspace?",
                 format!(
-                    "This stops any running sessions in “{}” and removes all sessions, including archived ones, and their saved output. Your files and {} conversations stay on disk.",
+                    "This stops any running sessions in “{}” and removes all sessions, including archived ones, and their saved output. Your files and agent conversations stay on disk.",
                     self.sidebar.workspace(id).name,
-                    gsp_agents::DEFAULT.name(),
                 ),
                 "Remove workspace",
             ),
@@ -130,8 +121,7 @@ impl Desktop {
                     Action::Remove(_) if row.live => (
                         "Remove this session?",
                         format!(
-                            "“{name}” will stop and its saved output will be deleted. Your files and {} conversations stay on disk.",
-                            gsp_agents::DEFAULT.name()
+                            "“{name}” will stop and its saved output will be deleted. Your files and agent conversations stay on disk."
                         ),
                         "Stop and remove",
                     ),

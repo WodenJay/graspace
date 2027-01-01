@@ -1,7 +1,5 @@
 //! Runs what the user asks for in order, away from the UI thread.
-use gsp_core::{
-    Activation, Failure, ListTarget, NewButton, Organize, Removal, Settings, Sidebar, Updates,
-};
+use gsp_core::{Activation, Failure, ListTarget, Organize, Removal, Settings, Sidebar, Updates};
 use gsp_daemon::Client;
 use std::{io, path::PathBuf, sync::mpsc, time::Duration};
 
@@ -14,7 +12,7 @@ pub(super) enum Action {
 
 pub(super) enum Command {
     AddWorkspace(PathBuf),
-    Create(u64, NewButton),
+    Create(u64, Option<gsp_core::AgentKind>),
     Conversation(u64, gsp_core::AgentKind, String),
     Manage(Action, bool),
     Restore(u64),
@@ -161,10 +159,8 @@ impl Daemon for Connection {
             Command::Conversation(workspace, kind, id) => {
                 Outcome::Select(client.open_conversation(workspace, kind, &id)?.id)
             }
-            Command::Create(id, NewButton::Agent) => {
-                Outcome::Select(client.create_agent(id, gsp_agents::DEFAULT.kind())?.id)
-            }
-            Command::Create(id, NewButton::Terminal) => Outcome::Select(client.create(id)?.id),
+            Command::Create(id, Some(kind)) => Outcome::Select(client.create_agent(id, kind)?.id),
+            Command::Create(id, None) => Outcome::Select(client.create(id)?.id),
             Command::Manage(Action::Resume(id), confirmed) => {
                 match client.reopen_with_defaults(id, confirmed)? {
                     Some(row) => Outcome::Select(row.id),
@@ -467,7 +463,7 @@ mod tests {
         commands.finish(worker.next().unwrap()).0
     }
 
-    const CREATE: Command = Command::Create(1, NewButton::Terminal);
+    const CREATE: Command = Command::Create(1, None);
 
     #[test]
     fn an_outcome_waits_for_the_list_it_refers_to() {

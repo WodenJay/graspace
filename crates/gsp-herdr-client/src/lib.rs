@@ -27,6 +27,7 @@ pub fn config_variable() -> &'static str {
 pub struct LiveTerminal {
     pub size: (u16, u16),
     pub command: Option<String>,
+    pub app: Option<String>,
     pub at_root: Option<bool>,
     pub foreground_pid: Option<u32>,
     pub status: Option<String>,
@@ -172,6 +173,7 @@ impl Connection {
                             serde_json::from_value(t["rows"].clone()).unwrap_or(24),
                         ),
                         command,
+                        app: t["status"]["app"].as_str().map(str::to_owned),
                         at_root,
                         foreground_pid: foreground["pid"]
                             .as_u64()

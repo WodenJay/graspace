@@ -284,7 +284,7 @@ impl Desktop {
                         button(format!("start-{id}"), "plus")
                             .tooltip("New session")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.send(Command::Create(id, this.new_button()), cx);
+                                this.send(Command::Create(id, this.default_agent()), cx);
                             })),
                     )
                     .when(id != gsp_core::PLAYGROUND, |el| {
@@ -355,11 +355,7 @@ impl Desktop {
             .gap(px(space::ICON_GAP))
             .rounded(px(radius::ROW))
             .child(icon(
-                if row.session.agent.is_some() {
-                    "agent"
-                } else {
-                    "terminal"
-                },
+                super::view::symbol(row),
                 if selected {
                     colors.secondary
                 } else {

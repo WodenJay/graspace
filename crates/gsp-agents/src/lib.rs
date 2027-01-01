@@ -1,4 +1,6 @@
+mod claude;
 mod history;
+mod launcher;
 mod pi;
 pub use history::*;
 use std::{
@@ -72,17 +74,36 @@ pub fn reported(row: &gsp_core::Session, state: Option<&str>) -> gsp_core::Statu
 pub trait Adapter {
     fn stop_keys(&self) -> &'static [&'static [u8]];
     fn paste_image(&self) -> Option<&'static [u8]>;
+    /// An out-of-band listing, refreshed after terminal output.
+    fn query(&self) -> Option<&'static [&'static str]> {
+        None
+    }
+    fn identities(&self, _: &[u8]) -> Vec<(u32, Identity)> {
+        Vec::new()
+    }
+    /// The launcher followed by any programs its shim needs from the login shell.
     fn required_commands(&self) -> &'static [&'static str];
     fn history(&self, directory: Option<PathBuf>) -> Box<dyn History>;
     fn kind(&self) -> gsp_core::AgentKind;
     fn parse(&self, osc: &str, workspace: &Path) -> Option<Report>;
-    fn status(&self, state: &str) -> gsp_core::Status;
+    fn status(&self, state: &str) -> gsp_core::Status {
+        use gsp_core::Status;
+        match state {
+            "working" => Status::Working,
+            "blocked" | "error" | "failed" => Status::Blocked,
+            "done" => Status::Done,
+            _ => Status::None,
+        }
+    }
+
     fn logo(&self) -> &'static [u8];
     fn name(&self) -> &'static str;
-    fn launcher(&self) -> io::Result<PathBuf>;
+    fn launcher(&self) -> io::Result<PathBuf> {
+        launcher::find(self.required_commands()[0])
+    }
 }
 
-pub const ALL: &[&dyn Adapter] = &[DEFAULT];
+pub const ALL: &[&dyn Adapter] = &[DEFAULT, &claude::Claude];
 
 pub fn adapter(kind: gsp_core::AgentKind) -> io::Result<&'static dyn Adapter> {
     ALL.iter()

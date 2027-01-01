@@ -249,14 +249,7 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap(px(space::ICON_GAP))
-                    .child(icon(
-                        if row.session.agent.is_some() {
-                            "agent"
-                        } else {
-                            "terminal"
-                        },
-                        colors.muted,
-                    ))
+                    .child(icon(super::view::symbol(row), colors.muted))
                     .child(
                         div()
                             .flex_1()

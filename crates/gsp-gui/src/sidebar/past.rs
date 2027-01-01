@@ -198,6 +198,10 @@ impl Desktop {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.send(Command::Conversation(id, key.0, key.1.clone()), cx)
                                 }))
+                                .child(super::view::icon(
+                                    super::view::agent_symbol(row.kind),
+                                    c.muted,
+                                ))
                                 .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
                                 .child(
                                     div()

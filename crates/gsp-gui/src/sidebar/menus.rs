@@ -57,7 +57,7 @@ impl Menu {
     }
 }
 
-fn item(text: &'static str, icon: &'static str) -> PopupMenuItem {
+fn item(text: &'static str, icon: impl std::fmt::Display) -> PopupMenuItem {
     PopupMenuItem::new(text).icon(Icon::default().path(format!("icons/{icon}.svg")))
 }
 
@@ -233,10 +233,11 @@ impl Desktop {
                 );
             }
             Target::Kinds(id) => {
-                for (kind, label, icon) in [
-                    (super::Kind::Agent, gsp_agents::DEFAULT.name(), "agent"),
-                    (super::Kind::Terminal, "Terminal", "terminal"),
-                ] {
+                let agents = self.installed.iter().filter_map(|&kind| {
+                    let label = gsp_agents::adapter(kind).ok()?.name();
+                    Some((Some(kind), label, super::view::agent_symbol(kind)))
+                });
+                for (kind, label, icon) in agents.chain([(None, "Terminal", "terminal".into())]) {
                     entries.push(
                         item(label, icon).on_click(cx.listener(move |this, _, _, cx| {
                             this.send(super::Command::Create(id, kind), cx);

@@ -17,6 +17,10 @@ pub type Feed = Box<dyn FnMut() -> io::Result<Option<Vec<u8>>>>;
 /// Runs terminals and tells facts about them. Whether to believe what they
 /// print is up to the caller.
 pub trait Terminals {
+    fn query(
+        &self,
+        adapter: &dyn gsp_agents::Adapter,
+    ) -> io::Result<std::sync::mpsc::Receiver<Vec<u8>>>;
     fn live(&self) -> io::Result<Live>;
     fn launch(&self, session: &Session, shell: Option<&Path>, args: &[&str]) -> io::Result<String>;
     fn follow(&self, terminal: &str) -> io::Result<Feed>;
@@ -263,6 +267,53 @@ impl Backend {
 }
 
 impl Terminals for Backend {
+    fn query(
+        &self,
+        adapter: &dyn gsp_agents::Adapter,
+    ) -> io::Result<std::sync::mpsc::Receiver<Vec<u8>>> {
+        use std::{
+            io::{Read, Seek},
+            process::{Command, Stdio},
+            time::Instant,
+        };
+        if env::var_os("GSP_SMOKE").is_some() || env::var_os("GSP_TEST_ROOT").is_some() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let mut command = Command::new(adapter.launcher()?);
+        command
+            .args(adapter.query().ok_or(io::ErrorKind::Unsupported)?)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Never block the daemon on a CLI, including one stuck during startup.
+        std::thread::Builder::new().spawn(move || -> io::Result<()> {
+            let mut file = tempfile::tempfile()?;
+            let mut child = command.stdout(file.try_clone()?).spawn()?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) if status.success() => break,
+                    Ok(Some(_)) => return Ok(()),
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(25))
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok(());
+                    }
+                }
+            }
+            file.rewind()?;
+            let mut bytes = vec![];
+            file.take(4 * 1024 * 1024).read_to_end(&mut bytes)?;
+            let _ = tx.send(bytes);
+            Ok(())
+        })?;
+        Ok(rx)
+    }
     fn live(&self) -> io::Result<Live> {
         Connection::connect(&self.socket)?.live_terminals()
     }

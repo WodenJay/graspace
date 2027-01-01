@@ -141,7 +141,7 @@ impl<B: Terminals> Sessions<B> {
                 ..Default::default()
             }),
         };
-        self.launch(session, shell)
+        self.launch(session, shell, true)
     }
 
     pub fn open_conversation(
@@ -201,6 +201,7 @@ impl<B: Terminals> Sessions<B> {
                 }),
             },
             None,
+            false,
         )
     }
 

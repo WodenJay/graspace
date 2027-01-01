@@ -116,14 +116,29 @@ impl Desktop {
     }
 }
 
-pub(super) fn icon(name: &'static str, color: u32) -> impl IntoElement {
+pub(super) fn agent_symbol(kind: gsp_core::AgentKind) -> String {
+    format!("agent-{}", kind.0)
+}
+
+pub(super) fn symbol(row: &gsp_core::SessionRow) -> String {
+    row.session
+        .agent
+        .as_ref()
+        .map_or_else(|| "terminal".into(), |agent| agent_symbol(agent.kind))
+}
+
+pub(super) fn icon(name: impl std::fmt::Display, color: u32) -> impl IntoElement {
     svg()
         .path(format!("icons/{name}.svg"))
         .size(px(16.))
         .flex_none()
         .text_color(rgb(color))
 }
-pub(super) fn line(name: &'static str, label: impl Into<SharedString>, color: u32) -> Div {
+pub(super) fn line(
+    name: impl std::fmt::Display,
+    label: impl Into<SharedString>,
+    color: u32,
+) -> Div {
     div()
         .flex()
         .items_center()
