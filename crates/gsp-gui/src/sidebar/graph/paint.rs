@@ -4,11 +4,11 @@ use gpui_kit::*;
 
 const STEP: f32 = 15.;
 fn x(lane: usize) -> f32 {
-    12. + STEP * lane as f32
+    4. + STEP * lane as f32
 }
 
 pub fn width(lanes: usize) -> f32 {
-    x(lanes) + 22.
+    x(lanes.max(4)) + 22.
 }
 
 pub fn connector(color: u32) -> impl IntoElement {
@@ -25,6 +25,7 @@ pub fn connector(color: u32) -> impl IntoElement {
         },
     )
     .h_full()
+    .min_w(px(8.))
     .flex_1()
 }
 
@@ -63,7 +64,7 @@ pub fn graph(row: &Row, c: Colors, width: f32) -> impl IntoElement {
                 for line in lines {
                     let mut path = PathBuilder::stroke(px(2.));
                     if line.dashed {
-                        path = path.dash_array(&[px(4.), px(4.)]);
+                        path = path.dash_array(&[px(3.), px(3.)]);
                     }
                     let left = x(line.lane);
                     path.move_to(at(left, sign * HEIGHT / 2.));

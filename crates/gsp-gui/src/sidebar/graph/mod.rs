@@ -307,17 +307,30 @@ impl Desktop {
         let compact = f32::from(window.viewport_size().width) - self.width(window) < 510.;
         let narrow = f32::from(window.viewport_size().width) - self.width(window) < 820.;
         let margin = if compact { space::LG } else { space::XL };
+        outer = outer.relative().pr(px(space::LG));
         if let Some(diff) = &page.diff
             && let Some(file) = page.diff_file()
         {
             return outer
                 .items_center()
-                .px(px(margin))
+                .pl(px(margin))
+                .pr(px(margin + space::LG))
+                .child(crate::scrollbar::page(
+                    "diff-scrollbar",
+                    diff.scroll.clone(),
+                    cx,
+                ))
                 .child(self.diff_page(id, page, diff, file, cx));
         }
         if page.active && narrow && page.drill_down {
             return outer
-                .px(px(margin))
+                .pl(px(margin))
+                .pr(px(margin + space::LG))
+                .child(crate::scrollbar::page(
+                    "detail-scrollbar",
+                    page.files.clone(),
+                    cx,
+                ))
                 .child(self.detail_panel(id, page, true, cx));
         }
         let count = self
@@ -332,7 +345,8 @@ impl Desktop {
         };
         let mut tabs = div()
             .flex()
-            .mt(px(space::LG))
+            .mt(px(space::LG + space::TIGHT))
+            .gap(px(space::XS))
             .border_b_1()
             .border_color(rgb(c.edge));
         for (active, key, label) in [
@@ -347,7 +361,9 @@ impl Desktop {
                     .track_focus(&page.tabs[usize::from(active)])
                     .cursor_pointer()
                     .px(px(space::MD))
-                    .py(px(space::SM))
+                    .h(px(space::INDENT))
+                    .flex()
+                    .items_center()
                     .border_b_2()
                     .border_color(transparent_black())
                     .text_color(rgb(c.secondary))
@@ -391,27 +407,33 @@ impl Desktop {
         if !page.active {
             return outer.child(self.sessions_tab(id, past, cx));
         }
-        outer.child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .px(px(margin))
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(WIDTH))
-                        .min_h_0()
-                        .flex_1()
-                        .flex()
-                        .gap(px(space::COMPACT_PAGE))
-                        .child(self.graph_list(id, page, cx))
-                        .when(!narrow && !page.rows.is_empty(), |el| {
-                            el.child(self.detail_panel(id, page, false, cx))
-                        }),
-                ),
-        )
+        outer
+            .child(crate::scrollbar::page(
+                "graph-scrollbar",
+                page.list.clone(),
+                cx,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .px(px(margin))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(WIDTH))
+                            .min_h_0()
+                            .flex_1()
+                            .flex()
+                            .gap(px(space::COMPACT_PAGE))
+                            .child(self.graph_list(id, page, cx))
+                            .when(!narrow && !page.rows.is_empty(), |el| {
+                                el.child(self.detail_panel(id, page, false, cx))
+                            }),
+                    ),
+            )
     }
 }

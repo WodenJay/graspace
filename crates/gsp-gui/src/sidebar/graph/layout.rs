@@ -62,19 +62,22 @@ pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Ro
             colors.remove(&tree.path);
         }
     }
+    // Assign colors in repository order, independently of the last edit times.
     let mut next = 0;
-    for tree in trees {
+    for tree in &repo.trees {
         let is_base = base.is_some_and(|b| b.name == tree.name);
-        let color = if is_base {
-            0
-        } else {
-            *colors.entry(tree.path.clone()).or_insert_with(|| {
+        if !is_base {
+            colors.entry(tree.path.clone()).or_insert_with(|| {
                 next = next % 5 + 1;
                 let n = (1..=5).find(|n| !used.contains(n)).unwrap_or(next);
                 used.insert(n);
                 n
-            })
-        };
+            });
+        }
+    }
+    for tree in trees {
+        let is_base = base.is_some_and(|b| b.name == tree.name);
+        let color = if is_base { 0 } else { colors[&tree.path] };
         let Some(changes) = &tree.changes else {
             labels
                 .entry(&tree.head)
@@ -129,7 +132,7 @@ pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Ro
     if let Some(head) = spine {
         base_history.insert(head);
     }
-    let mut cycle = 0;
+    let mut cycle = 1;
     for commit in &repo.commits {
         let id = commit.id.as_str();
         let on_base = base_history.remove(id);
@@ -173,7 +176,19 @@ pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Ro
         node.dashed = false;
         tracks.retain(|t| t.target != id);
         let through: Vec<_> = tracks.iter().map(|t| t.line).collect();
+        let mut below = vec![];
         for (i, parent) in commit.parents.iter().enumerate() {
+            // Merge edges can join an existing lane immediately. Allocating a
+            // parallel lane to the same parent widens every row in the graph.
+            if i != 0
+                && let Some(existing) = tracks
+                    .iter()
+                    .filter(|t| t.target == parent && !t.line.dashed)
+                    .min_by_key(|t| t.line.lane)
+            {
+                below.push(existing.line);
+                continue;
+            }
             let line = if i == 0 {
                 node
             } else {
@@ -184,6 +199,7 @@ pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Ro
                     dashed: false,
                 }
             };
+            below.push(line);
             tracks.push(Track {
                 target: parent,
                 line,
@@ -199,7 +215,7 @@ pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Ro
             base: on_base,
             node,
             above,
-            below: tracks[through.len()..].iter().map(|t| t.line).collect(),
+            below,
             through,
         });
     }

@@ -14,8 +14,8 @@ pub(super) fn age(date: u64) -> String {
         .saturating_sub(date);
     match seconds {
         0..60 => "just now".into(),
-        60..3600 => format!("{} min", seconds / 60),
-        3600..86400 => format!("{} hr", seconds / 3600),
+        60..5400 => format!("{} min", seconds / 60),
+        5400..86400 => format!("{} hr", (seconds + 1800) / 3600),
         _ => format!("{} d", seconds / 86400),
     }
 }
@@ -25,11 +25,11 @@ pub(super) fn badge(name: String, branch: bool, color: u32) -> Div {
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(4.))
-        .px(px(6.))
-        .h(px(21.))
+        .gap(px(space::INSET))
+        .px(px(space::CONTROL_Y))
+        .h(px(20.))
         .rounded(px(5.))
-        .bg(rgb(color).opacity(0.12))
+        .bg(rgb(color).opacity(0.16))
         .border_1()
         .border_color(rgb(color).opacity(0.3))
         .when(branch, |el| {
@@ -41,7 +41,7 @@ pub(super) fn badge(name: String, branch: bool, color: u32) -> Div {
                     .text_color(rgb(color)),
             )
         })
-        .child(div().truncate().child(name))
+        .child(div().min_w_0().truncate().child(name))
 }
 
 fn branch(row: &Row, c: Colors) -> Div {
@@ -74,9 +74,9 @@ impl Desktop {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .pr(px(space::XS))
+            .overflow_hidden()
             .max_w(px(WIDTH))
-            .pt(px(space::MD));
+            .pt(px(space::ICON_GAP));
         if let Graph::Failed(message) = &page.data {
             return body
                 .child("Can't read this repository")
@@ -94,7 +94,7 @@ impl Desktop {
                 .text_size(px(type_size::LABEL))
                 .child(div().w(px(BRANCH)).flex_none().child("Branch"))
                 .child(div().w(px(width)).flex_none().child("Graph"))
-                .child(div().flex_1().child("Description"))
+                .child(div().flex_1().min_w_0().truncate().child("Description"))
                 .child("Date"),
         );
         let rows = list(
@@ -144,7 +144,12 @@ impl Desktop {
                             return;
                         };
                         let last = page.rows.len().saturating_sub(1);
+                        let step = (f32::from(page.list.viewport_bounds().size.height) / HEIGHT)
+                            .floor()
+                            .max(1.) as usize;
                         let next = match event.keystroke.key.as_str() {
+                            "pageup" => index.saturating_sub(step),
+                            "pagedown" => (index + step).min(last),
                             "up" => index.saturating_sub(1),
                             "down" => (index + 1).min(last),
                             "home" => 0,
@@ -182,12 +187,16 @@ impl Desktop {
                         .child(
                             div()
                                 .ml(px(space::SM))
+                                .flex_none()
+                                .text_size(px(type_size::DETAIL))
                                 .text_color(rgb(c.ready))
                                 .child(format!("+{}", changes.added)),
                         )
                         .child(
                             div()
                                 .ml(px(space::XS))
+                                .flex_none()
+                                .text_size(px(type_size::DETAIL))
                                 .text_color(rgb(c.danger))
                                 .child(format!("−{}", changes.removed)),
                         );
@@ -206,7 +215,8 @@ impl Desktop {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .ml(px(space::XS))
+                            .ml(px(space::SM))
+                            .gap(px(space::TIGHT))
                             .child(session_icon(session, c))
                             .children(marker(session.state(), c)),
                     );
@@ -227,11 +237,6 @@ impl Desktop {
         .flex_1()
         .min_h_0()
         .w_full();
-        body.child(rows).child(crate::scrollbar::bar(
-            "graph-scrollbar",
-            &page.list,
-            crate::scrollbar::Style::Regular,
-            cx,
-        ))
+        body.child(rows)
     }
 }

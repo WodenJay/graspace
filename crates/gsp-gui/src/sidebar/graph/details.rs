@@ -17,7 +17,11 @@ impl Desktop {
             .flex()
             .flex_col()
             .min_h_0()
-            .pt(px(if narrow { space::SECTION } else { space::LG }))
+            .pt(px(if narrow {
+                space::INDENT
+            } else {
+                space::COMPACT_PAGE
+            }))
             .when(narrow, |el| el.flex_1())
             .when(!narrow, |el| el.w(px(330.)).flex_none());
         let Some(row) = page.rows.get(page.selected) else {
@@ -42,11 +46,7 @@ impl Desktop {
                         .child("←")
                         .child("Worktrees")
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            if let Some(page) = this.graphs.pages.get_mut(&id) {
-                                page.drill_down = false;
-                                page.focus.focus(w, cx);
-                                cx.notify();
-                            }
+                            this.overview_back(id, w, cx);
                         }))
                         .a11y_disabled(false),
                 ),
@@ -60,7 +60,11 @@ impl Desktop {
             .overflow_y_scroll()
             .track_scroll(&page.files)
             .pl(px(space::SM))
-            .pr(px(space::MD))
+            .pr(px(if !narrow && page.files.max_offset().y > px(0.) {
+                space::XL
+            } else {
+                space::SM
+            }))
             .pb(px(space::LG));
         let muted = || {
             div()
@@ -83,24 +87,40 @@ impl Desktop {
         match &row.key {
             Selection::Tree(_) => {
                 if let Some(details) = &page.details {
-                    body = body.child(muted().child(details.standing.clone()));
+                    body = body.child(
+                        muted()
+                            .mb(px(space::COMPACT))
+                            .child(details.standing.clone()),
+                    );
                 }
                 for session in page.sessions(id, row, &self.sidebar) {
                     body = body.child(self.overview_row(session, true, cx));
                 }
             }
             Selection::Commit(hash) => {
+                let mut age = rows::age(row.date);
+                if age != "just now" {
+                    age.push_str(" ago");
+                }
                 body = body
                     .child(
                         div()
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
                             .child(row.subject.clone()),
                     )
                     .child(
                         muted()
                             .mt(px(space::TIGHT))
                             .mb(px(space::SM))
-                            .child(format!("{}    {}", &hash[..7], rows::age(row.date))),
+                            .flex()
+                            .gap(px(space::MD))
+                            .child(
+                                div()
+                                    .font_family(self.settings.font.clone())
+                                    .child(hash[..7].to_string()),
+                            )
+                            .child(age),
                     );
             }
         }
@@ -113,7 +133,7 @@ impl Desktop {
                     body = body.child(
                         muted()
                             .font_weight(FontWeight::MEDIUM)
-                            .mt(px(space::LG))
+                            .mt(px(space::MD))
                             .mb(px(space::XS))
                             .child(format!("{group} {n}")),
                     );
@@ -125,11 +145,13 @@ impl Desktop {
         }
         panel
             .child(focus_scroll("detail-scroll", &page.files, body))
-            .child(crate::scrollbar::page(
-                "detail-scrollbar",
-                page.files.clone(),
-                cx,
-            ))
+            .when(!narrow, |el| {
+                el.child(crate::scrollbar::page(
+                    "detail-scrollbar",
+                    page.files.clone(),
+                    cx,
+                ))
+            })
     }
 
     pub(in crate::sidebar) fn session_branch(
@@ -224,7 +246,14 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap(px(space::XS))
-                    .child(div().min_w_0().truncate().child(name.to_owned()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_none()
+                            .max_w(relative(0.84))
+                            .truncate()
+                            .child(name.to_owned()),
+                    )
                     .child(
                         div()
                             .min_w_0()
@@ -244,7 +273,7 @@ impl Desktop {
                 div()
                     .flex()
                     .min_w_0()
-                    .max_w(px(126.))
+                    .max_w(relative(0.44))
                     .items_center()
                     .gap(px(space::XS))
                     .child(

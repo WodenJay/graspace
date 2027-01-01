@@ -5,7 +5,7 @@ use gsp_core::{Diff, FileChange, Selection};
 
 #[derive(Default)]
 pub(super) struct Preview {
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     data: Option<Result<Diff, ()>>,
 }
 
@@ -37,7 +37,7 @@ impl Page {
 }
 
 impl Desktop {
-    pub(in crate::sidebar) fn close_diff(
+    pub(in crate::sidebar) fn overview_back(
         &mut self,
         id: u64,
         w: &mut Window,
@@ -46,11 +46,15 @@ impl Desktop {
         let Some(page) = self.graphs.pages.get_mut(&id) else {
             return false;
         };
-        if page.diff.take().is_none() {
+        if page.diff.take().is_some() {
+            if let Some(index) = page.file {
+                page.file_focus[index].focus(w, cx);
+            }
+        } else if page.active && page.drill_down {
+            page.drill_down = false;
+            page.focus.focus(w, cx);
+        } else {
             return false;
-        }
-        if let Some(index) = page.file {
-            page.file_focus[index].focus(w, cx);
         }
         cx.notify();
         true
@@ -65,6 +69,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Div {
         let c = self.colors();
+        let scroll = diff.scroll.clone();
         let back = div()
             .id("diff-back")
             .keyboard(c)
@@ -78,10 +83,30 @@ impl Desktop {
             .h(px(30.))
             .text_color(rgb(c.secondary))
             .hover(move |el| el.text_color(rgb(c.ink)))
+            .on_key_down(move |event, w, cx| {
+                if event.keystroke.modifiers != Modifiers::default() {
+                    return;
+                }
+                let step = scroll.bounds().size.height - px(18.);
+                let mut offset = scroll.offset();
+                offset.y = match event.keystroke.key.as_str() {
+                    "up" => offset.y + px(18.),
+                    "down" => offset.y - px(18.),
+                    "pageup" => offset.y + step,
+                    "pagedown" => offset.y - step,
+                    "home" => px(0.),
+                    "end" => -scroll.max_offset().y,
+                    _ => return,
+                };
+                scroll.set_offset(offset);
+                w.refresh();
+                w.prevent_default();
+                cx.stop_propagation();
+            })
             .child("←")
             .child("Worktrees")
             .on_click(cx.listener(move |this, _, w, cx| {
-                this.close_diff(id, w, cx);
+                this.overview_back(id, w, cx);
             }))
             .a11y_disabled(false);
         let title = div()
@@ -111,12 +136,14 @@ impl Desktop {
                 )
             });
         let mut code = div()
+            .id("diff-code")
+            .test_support()
             .border_1()
             .border_color(rgb(c.edge))
             .rounded(px(radius::ROW))
             .py(px(space::SM))
             .font_family(self.settings.font.clone())
-            .text_size(px(type_size::DETAIL))
+            .text_size(px(type_size::LABEL))
             .line_height(px(18.));
         let note = |s: String| div().px(px(space::MD)).text_color(rgb(c.muted)).child(s);
         if let Some(Ok(data)) = &diff.data {
@@ -131,7 +158,7 @@ impl Desktop {
                     Some(b'@') => row
                         .text_color(rgb(c.muted))
                         .mb(px(space::XS))
-                        .when(i != 0, |el| el.mt(px(space::LG))),
+                        .when(i != 0, |el| el.mt(px(space::COMPACT))),
                     _ => row,
                 };
                 code = code.child(row.child(line.clone()));
@@ -164,15 +191,10 @@ impl Desktop {
                     .track_scroll(&diff.scroll)
                     .min_h_0()
                     .flex_1()
-                    .py(px(space::SECTION))
+                    .py(px(space::INDENT))
                     .child(div().flex().child(back))
-                    .child(title)
+                    .child(title.mb(px(space::XS)))
                     .child(code),
             )
-            .child(crate::scrollbar::page(
-                "diff-scrollbar",
-                diff.scroll.clone(),
-                cx,
-            ))
     }
 }

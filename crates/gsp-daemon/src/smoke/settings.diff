@@ -1,0 +1,126 @@
+@@ -1,7 +1,7 @@
+ use super::{Client, save};
+ use gsp_core::{Reply, Request, Settings};
+ use std::{
+-    env, fs, io,
++    env, io,
+     path::{Path, PathBuf},
+ };
+
+@@ -75,12 +75,85 @@ impl Client {
+     }
+ }
+
++const FORMAT: &[u8] = b"GSP-settings-1:";
++
+ pub fn load(home: &Path) -> io::Result<Settings> {
+-    match fs::read(home.join("settings")) {
+-        Ok(bytes) => Ok(postcard::from_bytes(&bytes).unwrap_or_default()),
+-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
+-        Err(e) => Err(e),
++    Ok(crate::storage::load(&home.join("settings"), |bytes| {
++        // The manual rollback fixture models a replacement missing a reader.
++        #[cfg(feature = "upgrade-fixture")]
++        if env::var("GSP_TEST_UPGRADE").as_deref() == Ok("manual") && bytes.starts_with(FORMAT) {
++            return Err(io::ErrorKind::InvalidData.into());
++        }
++        let value = match bytes.strip_prefix(FORMAT) {
++            Some(payload) => crate::storage::decode(payload)?,
++            None => legacy(bytes)?,
++        };
++        // A configured shell can have been uninstalled since the last run.
++        if !valid(&value) {
++            return Err(io::ErrorKind::InvalidData.into());
++        }
++        Ok(value)
++    })?
++    .unwrap_or_default())
++}
++
++// v0.3.0 stored positional enum indices, without a header.
++fn legacy(bytes: &[u8]) -> io::Result<Settings> {
++    use gsp_core::{AgentKind, ColorMode, NewButton, Theme};
++    #[derive(serde::Deserialize)]
++    enum Button {
++        Unset,
++        Agent(u8),
++        Terminal,
+     }
++    let (shell, font, font_size, mode, dark, light, button, notifications): (
++        Option<PathBuf>,
++        String,
++        u8,
++        u32,
++        u32,
++        u32,
++        Button,
++        bool,
++    ) = crate::storage::decode(bytes)?;
++    let theme = |index: u32| {
++        [
++            Theme::Dark,
++            Theme::Light,
++            Theme::CodeDark,
++            Theme::CodeLight,
++            Theme::OneDark,
++            Theme::Dracula,
++            Theme::TokyoNight,
++            Theme::Catppuccin,
++            Theme::Gruvbox,
++            Theme::Nord,
++            Theme::GithubDark,
++            Theme::GithubLight,
++        ]
++        .get(index as usize)
++        .copied()
++        .ok_or(io::ErrorKind::InvalidData)
++    };
++    Ok(Settings {
++        shell,
++        font,
++        font_size,
++        notifications,
++        color_mode: match mode {
++            0 => ColorMode::System,
++            1 => ColorMode::Dark,
++            2 => ColorMode::Light,
++            _ => return Err(io::ErrorKind::InvalidData.into()),
++        },
++        dark_theme: theme(dark)?,
++        light_theme: theme(light)?,
++        new_button: match button {
++            Button::Unset => NewButton::Unset,
++            Button::Agent(kind) => NewButton::Agent(AgentKind(kind)),
++            Button::Terminal => NewButton::Terminal,
++        },
++    })
+ }
+
+ fn executable(path: &Path) -> bool {
+@@ -100,17 +173,19 @@ fn executable(path: &Path) -> bool {
+     }
+ }
+
++fn valid(value: &Settings) -> bool {
++    (8..=32).contains(&value.font_size)
++        && !value.font.trim().is_empty()
++        && !value.dark_theme.light()
++        && value.light_theme.light()
++}
++
+ pub fn store(home: &Path, value: &Settings) -> io::Result<()> {
+-    if value.shell.as_ref().is_some_and(|p| !executable(p))
+-        || !(8..=32).contains(&value.font_size)
+-        || value.font.trim().is_empty()
+-        || value.dark_theme.light()
+-        || !value.light_theme.light()
+-    {
++    if value.shell.as_ref().is_some_and(|p| !executable(p)) || !valid(value) {
+         return Err(io::ErrorKind::InvalidInput.into());
+     }
+     save(
+         &home.join("settings"),
+-        postcard::to_stdvec(value).map_err(io::Error::other)?,
++        crate::storage::encode(FORMAT, value)?,
+     )
+ }

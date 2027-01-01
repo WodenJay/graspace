@@ -1,0 +1,80 @@
+c14fe6b 1013 553ed4e : fix(daemon): qualify Unix shell file lookup
+03613a1 1500 ec58929 : docs(glossary): give the Playground an Overview
+19ec8f0 1509 553ed4e : fix(gui): reserve focus rings for keyboard use
+ec58929 2110 d36d1e6 : fix(daemon): wait for a title only on pi clear
+d36d1e6 2791 553ed4e : fix(daemon): keep pi resumable on slow exit
+553ed4e 3331 fca6eef : ci: run the GUI window tests
+fca6eef 3957 7e155e4 : fix(daemon): keep recorded usage when updating
+7e155e4 4027 d8967d2 : docs(adr): keep user data across updates
+d8967d2 4159 e6df170 : test: wait for herdr-core to see the command
+e6df170 4510 5318199 : test: wait for output only the command prints
+5318199 6687 532aea1 : fix(gui): ignore typing into ended output
+532aea1 6687 22a2b21 : fix(daemon): tell idle Windows shells from busy ones
+22a2b21 7113 714ce44 : refactor: choose the page once and prepare it early
+714ce44 7113 c21055b : refactor: give a pane one way to its terminal
+c21055b 7113 5c20869 : refactor: gather desktop effects in one module
+5c20869 7113 3d985f9 : fix: keep history when a read fails
+3d985f9 7113 a4dfb0f : fix: clear the draft when Ctrl+C interrupts
+a4dfb0f 9227 7d4083c : refactor(daemon): give history a synchronous core
+7d4083c 9227 14b68c1 : refactor(agents): share conversation rules with live lookup
+14b68c1 9227 a3c58a5 : fix(agents): hide Claude chats with only local commands
+a3c58a5 9227 62cdc7c : refactor(daemon): give terminal endings one owner
+62cdc7c 9513 22d8df9 : fix: give one verdict on what a terminal runs
+22d8df9 9861 037c129 : fix: keep notifications when a later step fails
+037c129 10555 905db6c : chore: release v0.3.0
+905db6c 15770 8c6e684 : fix: keep Playground folded on unarchive
+8c6e684 16959 48359a3 : fix: protect shells across agent exits
+48359a3 18444 aead2fd 1278e0e : Merge branch 'integrate/67-71' into task/70
+aead2fd 18587 02754b3 : test: use ended shell for Playground traversal
+02754b3 18648 9b715b5 a4383df : merge: align Playground with agent exits
+1278e0e 18679 93b7256 a4383df : merge: test sidebar order with agent exits
+9a456cd 18790 1d945f2 : refactor(daemon): own terminal endings and retries
+9b715b5 18934 c05d016 : feat: put Playground first and fold by default
+a4383df 19060 01879d1 : test: await shell after unused agent exits
+93b7256 19171 c05d016 : feat: order sidebar sessions by state
+1d945f2 19247 6857a20 : refactor(pi): share history discovery and parsing
+6857a20 19357 6b9e086 : fix(pi): open history by exact header ID
+01879d1 19564 6b9e086 : test: keep settings smoke on its default shell
+6b9e086 20027 44a29d0 c05d016 : merge: reconcile session states with exits
+44a29d0 20043 0e542a3 : fix: offer resume only after a conversation
+c05d016 20842 76cd457 : test: acknowledge a failed turn on view
+76cd457 21125 0e542a3 : feat: distinguish four session states
+0e542a3 22154 dee11dd 1817af5 : feat: integrate Claude Code, Codex and OpenCode
+1817af5 25746 78e2e80 : test: allow temp paths to match search terms
+78e2e80 25747 dafdec3 : fix: recheck installed agents before launch
+dafdec3 25747 3d2208f : fix: reconcile agent resume, turns and usage
+3d2208f 27410 a3e44d4 e02d6f2 : chore: sync agent integration for #66
+e02d6f2 27663 a219157 : test: normalize Codex fixture launch path
+a219157 28051 53d2b75 : feat: index Codex rollouts and price usage
+a3e44d4 28184 53d2b75 : feat: read OpenCode history and usage
+53d2b75 29519 7067a53 d8c3ce6 : chore: sync session adapters for #62
+7067a53 29799 ce7d537 : feat: count Claude Code usage and filter by agent
+d8c3ce6 29836 51497f1 afb7b2c : fix: reconcile agent titles and recognition
+afb7b2c 29909 4ac8a1f : fix: route shared OSC reports by active agent
+4ac8a1f 30249 0b0e93f ce7d537 : chore: sync agent integration for #63
+0b0e93f 30290 212b2fb : feat: track and resume Codex sessions
+51497f1 30302 212b2fb : feat: track and resume OpenCode sessions
+ce7d537 30729 2a552ef 212b2fb : chore: merge agent integration into default choice
+2a552ef 30730 e995bc5 : feat: choose a default for new sessions
+212b2fb 31025 e995bc5 : feat: list Claude Code history alongside pi
+e995bc5 32037 184f5e8 : fix: send Claude Code image paste shortcuts
+184f5e8 32201 4a6acea : feat: track and resume Claude Code sessions
+dee11dd 33137 cffaaaa : fix(daemon): close Windows shells directly
+cffaaaa 33584 5927e88 : docs(glossary): tie Agent Sessions to resumability
+4a6acea 33688 6f72b26 : fix: retain usage after history deletion
+6f72b26 34295 d4d5eaa : test: target agent-scoped conversation rows
+d4d5eaa 34575 5927e88 : refactor: route agent behavior by kind
+5927e88 36812 d3aed43 24c014b : chore: merge main into feat/scrollbars
+24c014b 37792 55db540 : refactor(daemon): follow agents behind Sessions
+55db540 37792 c6027ef : refactor(gui): deepen commands and navigation
+c6027ef 37792 56088ba : fix(gui): paste into Find on ended sessions
+56088ba 37818 962101b : docs(adr): record Codex and OpenCode launch choices
+d3aed43 38836 98884b4 : feat(gui): add page and terminal scrollbars
+962101b 39293 98884b4 : fix(gui): stop tearing panes on switch and resize
+98884b4 39666 d174079 : docs(glossary): add Sidebar and Quick Search
+d174079 47405 f8c0a38 : chore: release v0.2.1
+f8c0a38 48307 ea0b096 : test: resolve Windows short paths in pi fixture
+ea0b096 49722 bcbbce4 : fix(pi): retain nested history under env override
+bcbbce4 50336 3843778 : test: wait for foreground pi before paste
+3843778 50337 d2b196f : fix(gui): preserve Alt on ABC keyboards
+d2b196f 50337 f899e7c : fix: load missing Bash startup exports

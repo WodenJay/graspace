@@ -1,4 +1,4 @@
-function Invoke-Window([string[]]$Steps, [string]$Size, [switch]$UpgradeReopen) {
+function Invoke-Window([string[]]$Steps, [string]$Size, [switch]$UpgradeReopen, [string]$OverviewTheme) {
     $start = [Diagnostics.ProcessStartInfo]::new("$fixture/gsp-gui.exe")
     $start.WorkingDirectory = "$fixture/Graspace"
     $start.CreateNoWindow = $true
@@ -17,6 +17,7 @@ function Invoke-Window([string[]]$Steps, [string]$Size, [switch]$UpgradeReopen) 
     $start.Environment['GSP_HERDR'] = "$fixture/herdr/herdr-core.exe"
     $start.Environment['GSP_SMOKE'] = $screenshots
     $start.Environment['GSP_SMOKE_SIZE'] = $Size
+    if ($OverviewTheme) { $start.Environment['GSP_SMOKE_OVERVIEW'] = $OverviewTheme }
     if ($UpgradeReopen) { $start.Environment['GSP_UPGRADE_REOPEN'] = '1' }
     $start.Environment['CLAUDE_CONFIG_DIR'] = "$fixture/claude"
     $start.Environment['CODEX_HOME'] = "$fixture/codex"

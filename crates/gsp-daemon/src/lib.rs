@@ -13,6 +13,8 @@ mod history;
 mod records;
 mod sessions;
 mod settings;
+#[cfg(all(debug_assertions, feature = "ui-smoke"))]
+mod smoke;
 mod sound;
 mod storage;
 mod updates;
@@ -93,6 +95,13 @@ impl Client {
         Ok(Self { address, socket })
     }
     fn request(&self, request: Request) -> io::Result<Reply> {
+        #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+        if std::env::var_os("GSP_SMOKE").is_some()
+            && let Ok(theme) = std::env::var("GSP_SMOKE_OVERVIEW")
+            && let Some(reply) = smoke::overview(&request, &theme)
+        {
+            return Ok(reply);
+        }
         Ok(self.exchange(request)?.0)
     }
     fn exchange(&self, request: Request) -> io::Result<(Reply, Stream)> {

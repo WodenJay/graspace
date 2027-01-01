@@ -34,7 +34,7 @@ const WIDTH: f32 = 269.;
 fn workspace_label(path: &std::path::Path) -> String {
     // Smoke fixtures live under the user's temp directory. Keep it out of screenshots.
     #[cfg(all(debug_assertions, feature = "ui-smoke"))]
-    if std::env::var_os("GSP_SMOKE").is_some() {
+    if std::env::var_os("GSP_SMOKE").is_some() && std::env::var_os("GSP_SMOKE_OVERVIEW").is_none() {
         return format!(
             r"C:\Demo\{}",
             path.file_name().unwrap_or_default().to_string_lossy()
@@ -478,7 +478,7 @@ impl Desktop {
         if key.key == "escape"
             && mods == Modifiers::default()
             && let Page::Overview(id) = self.sidebar.visible_page()
-            && self.close_diff(id, window, cx)
+            && self.overview_back(id, window, cx)
         {
             cx.stop_propagation();
             window.prevent_default();

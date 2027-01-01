@@ -16,8 +16,8 @@ impl Global for Clipboard {}
 pub fn initialize_size(window: &mut Window, cx: &mut App) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GCLP_HICON, GetClassLongPtrW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOZORDER,
-        SetWindowPos,
+        GCLP_HICON, GetClassLongPtrW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+        SWP_NOSENDCHANGING, SWP_NOZORDER, SetWindowPos,
     };
     let RawWindowHandle::Win32(handle) = window.window_handle().unwrap().as_raw() else {
         unreachable!()
@@ -30,22 +30,50 @@ pub fn initialize_size(window: &mut Window, cx: &mut App) {
         Ok("small") => (600., 400.),
         Ok("large") => (1280., 940.),
         Ok("narrow") => (900., 700.),
+        Ok(size) if size.contains('x') => {
+            let (width, height) = size.split_once('x').unwrap();
+            (width.parse().unwrap(), height.parse().unwrap())
+        }
         _ => (1280., 800.),
     };
-    // SAFETY: this window owns the HWND and we are on its GUI thread.
-    let ok = unsafe {
-        SetWindowPos(
-            handle.hwnd.get() as _,
-            std::ptr::null_mut(),
-            0,
-            0,
-            (width * scale) as i32,
-            (height * scale) as i32,
-            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER,
-        )
+    let reference = std::env::var_os("GSP_SMOKE_OVERVIEW").is_some();
+    let height = if reference {
+        height + crate::tokens::space::HEADER
+    } else {
+        height
     };
-    assert_ne!(ok, 0, "hidden window setup failed");
+    let resize = |width, height| {
+        // SAFETY: this window owns the HWND and we are on its GUI thread.
+        let ok = unsafe {
+            SetWindowPos(
+                handle.hwnd.get() as _,
+                std::ptr::null_mut(),
+                0,
+                0,
+                width,
+                height,
+                SWP_NOACTIVATE
+                    | SWP_NOMOVE
+                    | SWP_NOZORDER
+                    | SWP_NOOWNERZORDER
+                    | if reference { SWP_NOSENDCHANGING } else { 0 },
+            )
+        };
+        assert_ne!(ok, 0, "hidden window setup failed");
+    };
+    let width = (width * scale).round() as i32;
+    let height = (height * scale).round() as i32;
+    resize(width, height);
     window.bounds_changed(cx);
+    if reference {
+        // Account for the invisible resize frame, which varies with DPI.
+        let size = window.viewport_size();
+        resize(
+            2 * width - (f32::from(size.width) * scale).round() as i32,
+            2 * height - (f32::from(size.height) * scale).round() as i32,
+        );
+        window.bounds_changed(cx);
+    }
 }
 
 // The supervisor assigns this process to its private job before writing stdin.
@@ -300,7 +328,16 @@ fn capture(value: &str, handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()
     let path = PathBuf::from(std::env::var_os("GSP_SMOKE").unwrap()).join(format!("{value}.png"));
     let image = handle.update(cx, |_, w, cx| {
         w.render_frame(cx);
-        w.render_to_image()
+        let image = w.render_to_image()?;
+        // The reference dimensions are the content area below the native caption.
+        if std::env::var_os("GSP_SMOKE_OVERVIEW").is_some() {
+            let top = (crate::tokens::space::HEADER * w.scale_factor()).round() as u32;
+            return Ok::<_, anyhow::Error>(
+                image::imageops::crop_imm(&image, 0, top, image.width(), image.height() - top)
+                    .to_image(),
+            );
+        }
+        Ok(image)
     })??;
     let tmp = path.with_extension("tmp.png");
     image.save(&tmp)?;
@@ -568,6 +605,15 @@ pub async fn drive(
                     ensure!(sidebar.workspaces.len() == 2 && sidebar.workspace(id).name == value);
                 }
             }
+            "offscreen" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                let bounds = w.find(SharedString::from(value.to_owned())).bounds();
+                ensure!(
+                    bounds.bottom() <= px(0.),
+                    "expected {value} above viewport: {bounds:?}"
+                );
+                Ok(())
+            })??,
             "shown" | "absent" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 let found = w.try_find(SharedString::from(value.to_owned())).is_some();

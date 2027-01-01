@@ -55,6 +55,7 @@ impl Desktop {
                             .id("overview-title")
                             .test_support()
                             .text_size(px(type_size::TITLE))
+                            .line_height(px(space::SECTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(workspace.name.clone()),
                     )
@@ -143,7 +144,7 @@ impl Desktop {
                     .child(
                         div()
                             .mt(px(space::XL))
-                            .mb(px(space::SM))
+                            .mb(px(space::XS))
                             .flex()
                             .items_center()
                             .gap(px(space::SM))
@@ -208,17 +209,15 @@ impl Desktop {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        let conclusion = row.state() == SessionState::NeedsYou;
         let lines = match row.state() {
-            SessionState::NeedsYou => 3.,
-            SessionState::Working => 2.,
-            _ => 1.,
+            SessionState::NeedsYou => 3,
+            SessionState::Working => 2,
+            _ => 1,
         };
         let line_height = space::COMPACT_PAGE;
         let detail = || {
             div()
                 .ml(px(space::LG + space::ICON_GAP))
-                .mt(px(space::TIGHT))
                 .max_w(px(72. * type_size::BODY * 0.68))
                 .line_height(px(line_height))
         };
@@ -228,6 +227,7 @@ impl Desktop {
             .test_support()
             .rounded(px(radius::ROW))
             .py(px(space::SM))
+            .when(!in_details, |el| el.px(px(space::SM)))
             .hover(move |el| el.bg(rgba(colors.hover)))
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.open(id, w, cx);
@@ -238,7 +238,12 @@ impl Desktop {
                     .items_center()
                     .gap(px(space::ICON_GAP))
                     .child(session_icon(row, colors))
-                    .child(session_name(row, colors).flex_1().min_w_0())
+                    .child(
+                        session_name(row, colors)
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex_1()
+                            .min_w_0(),
+                    )
                     .when(in_details, |el| el.children(marker(row.state(), colors)))
                     .when(!in_details, |el| {
                         el.when_some(self.session_branch(row), |el, (name, lane)| {
@@ -268,11 +273,7 @@ impl Desktop {
                         div()
                             .flex_none()
                             .text_size(px(type_size::DETAIL))
-                            .text_color(rgb(if conclusion {
-                                colors.ink
-                            } else {
-                                colors.secondary
-                            }))
+                            .text_color(rgb(colors.secondary))
                             .child(age(row, now)),
                     ),
             )
@@ -285,20 +286,16 @@ impl Desktop {
                 )
             })
             .when_some(row.activity.progress.clone(), |el, progress| {
-                // Clip from the top after wrapping so the conclusion survives narrow windows.
                 el.child(
                     detail()
-                        .text_color(rgb(if lines > 1. {
+                        .text_color(rgb(if lines > 1 {
                             colors.ink
                         } else {
                             colors.secondary
                         }))
-                        .max_h(px(line_height * lines))
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .justify_end()
-                        .child(div().flex_none().w_full().child(progress)),
+                        .text_ellipsis()
+                        .line_clamp(lines)
+                        .child(progress),
                 )
             })
             .when_some(row.activity.action.clone(), |el, action| {
@@ -306,7 +303,7 @@ impl Desktop {
                     detail()
                         .truncate()
                         .font_family(self.settings.font.clone())
-                        .text_size(px(type_size::DETAIL))
+                        .text_size(px(type_size::LABEL))
                         .text_color(rgb(colors.muted))
                         .child(action),
                 )

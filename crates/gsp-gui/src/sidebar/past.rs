@@ -90,6 +90,14 @@ impl Desktop {
         }
     }
 
+    fn short_history(&self, past: &Past, cx: &App) -> bool {
+        // A handful of conversations can be scanned directly. Keep a live
+        // filter mounted if history shrinks during a search.
+        self.has_tabs(past.workspace)
+            && past.rows.len() <= 8
+            && past.input.read(cx).value().is_empty()
+    }
+
     // Only a viewport of history is mounted, so Tab alone can't reach distant rows.
     fn history_key(
         &mut self,
@@ -136,6 +144,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let today = Zoned::now();
+        let short = self.short_history(past, cx);
         let rows = list(
             past.list.clone(),
             cx.processor(move |this, index: usize, window, cx| {
@@ -166,7 +175,7 @@ impl Desktop {
                     div()
                         .w_full()
                         .max_w(px(this.page_width(id)))
-                        .when(first, |el| {
+                        .when(first && !short, |el| {
                             el.child(
                                 div()
                                     .mt(px(space::MD))
@@ -191,7 +200,8 @@ impl Desktop {
                                 }))
                                 .flex()
                                 .items_center()
-                                .gap(px(space::MD))
+                                .gap(px(space::ICON_GAP))
+                                .when(short, |el| el.px(px(space::SM)))
                                 .h(px(ROW_HEIGHT))
                                 .rounded(px(radius::ROW))
                                 .hover(move |el| el.bg(rgba(c.hover)))
@@ -238,8 +248,10 @@ impl Desktop {
 
     pub(super) fn past_filter(&self, past: &Past, cx: &Context<Self>) -> Div {
         let c = self.colors();
+        let short = self.short_history(past, cx);
         div()
-            .mt(px(space::PAGE_X))
+            .group("past-heading")
+            .mt(px(if short { space::INDENT } else { space::PAGE_X }))
             .child(
                 div()
                     .flex()
@@ -256,6 +268,12 @@ impl Desktop {
                         div()
                             .id("past-filter")
                             .test_support()
+                            .track_focus(&past.input.focus_handle(cx))
+                            .when(short, |el| {
+                                el.opacity(0.)
+                                    .group_hover("past-heading", |s| s.opacity(1.))
+                                    .focus(|s| s.opacity(1.))
+                            })
                             .capture_key_down(
                                 cx.listener(|this, e, w, cx| this.history_key(0, e, w, cx)),
                             )
