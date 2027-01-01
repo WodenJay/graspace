@@ -149,6 +149,7 @@ impl Tracker {
                 id,
                 title,
                 restricted,
+                directory,
                 pid,
                 ..
             } => {
@@ -164,7 +165,9 @@ impl Tracker {
                     launch: agent.launch,
                     duplicate: None,
                 };
-                records.identify(terminal, incoming, |other| live.contains_key(other));
+                records.identify(terminal, incoming, directory, |other| {
+                    live.contains_key(other)
+                });
             }
             Report::Clear { .. } => unreachable!(),
         }
@@ -199,7 +202,7 @@ impl Tracker {
                     reporter,
                     ..Default::default()
                 };
-                records.new_conversation(terminal, agent);
+                records.new_conversation(terminal, agent, None);
             }
         }
     }
@@ -279,7 +282,8 @@ mod tests {
             title: Some(format!("About {id}")),
             restricted: false,
             argv: Vec::new(),
-            cwd: Default::default(),
+            cwd: "/w".into(),
+            directory: "/w".into(),
             pid: PID,
             time: 0,
         }]

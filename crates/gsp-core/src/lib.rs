@@ -15,7 +15,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Session {
     pub id: u64,
     pub workspace_id: u64,
-    /// Actual start directory, retained even if the workspace changes.
+    /// Directory to start or resume in, independent of workspace membership.
     pub workspace: PathBuf,
     pub terminal: String,
     pub agent: Option<Agent>,

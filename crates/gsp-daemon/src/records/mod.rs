@@ -330,7 +330,7 @@ impl Records {
     pub fn start_reporting(&mut self, terminal: &str) -> Option<&mut Agent> {
         let row = self.at(terminal)?;
         if row.agent.is_some() && row.running_agent().is_none() {
-            self.new_conversation(terminal, Agent::default());
+            self.new_conversation(terminal, Agent::default(), None);
         }
         let row = self.rows.iter_mut().find(|row| row.terminal == terminal)?;
         Some(row.agent.get_or_insert_with(|| Agent {
@@ -349,7 +349,12 @@ impl Records {
     }
 
     /// The previous conversation keeps its row, without a terminal.
-    pub fn new_conversation(&mut self, terminal: &str, mut agent: Agent) {
+    pub fn new_conversation(
+        &mut self,
+        terminal: &str,
+        mut agent: Agent,
+        directory: Option<PathBuf>,
+    ) {
         let id = self.next_id();
         let Some(old) = self.at(terminal) else {
             return;
@@ -362,7 +367,7 @@ impl Records {
         {
             agent.launch = Launch::InShell;
         }
-        let workspace = old.workspace.clone();
+        let workspace = directory.unwrap_or_else(|| old.workspace.clone());
         self.rows.push(Session {
             id,
             workspace_id: old.workspace_id,
@@ -380,6 +385,7 @@ impl Records {
         &mut self,
         terminal: &str,
         mut incoming: Agent,
+        directory: PathBuf,
         is_live: impl Fn(&str) -> bool,
     ) {
         let find = |check: &dyn Fn(&Session) -> bool| self.rows.iter().position(check);
@@ -413,8 +419,9 @@ impl Records {
             if provisional {
                 incoming.title = current.title.take().or(incoming.title);
                 *current = incoming;
+                self.rows[source].workspace = directory;
             } else {
-                self.new_conversation(terminal, incoming);
+                self.new_conversation(terminal, incoming, Some(directory));
             }
             return;
         };

@@ -34,25 +34,36 @@ fn directory(workspace: &Path) -> Option<PathBuf> {
 // Never open a path supplied by terminal output. Confirm the exact local id
 // before allowing a resume (the CLI also accepts ambiguous id prefixes).
 pub(super) fn open(workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
-    find(workspace, None, id)
+    find(workspace, None, id).map(|(reader, _)| reader)
 }
 
-fn find(workspace: &Path, reported: Option<&Path>, id: &str) -> Option<BufReader<fs::File>> {
+fn find(
+    workspace: &Path,
+    reported: Option<&Path>,
+    id: &str,
+) -> Option<(BufReader<fs::File>, PathBuf)> {
     // Resolve only the trusted workspace, not paths from OSC or history headers.
     // pi's process.cwd() uses ordinary drive paths, not Windows verbatim paths.
     let resolved = dunce::canonicalize(workspace).ok();
     let paths = [resolved.as_deref().unwrap_or(workspace), workspace];
-    if reported.is_some_and(|cwd| !paths.contains(&cwd)) {
-        return None;
-    }
-    let dir = directory(paths[0])?;
-    open_in(&dir, &paths, id).or_else(|| {
-        let original = directory(workspace)?;
-        if original == dir {
+    if let Some(cwd) = reported.filter(|cwd| !paths.contains(cwd)) {
+        // Only derive a history key until the registry confirms the report.
+        if !record::local(cwd) {
             return None;
         }
-        open_in(&original, &paths, id)
-    })
+        let reader = open_in(&directory(cwd)?, &[cwd], id)?;
+        return Some((reader, cwd.to_owned()));
+    }
+    let dir = directory(paths[0])?;
+    open_in(&dir, &paths, id)
+        .or_else(|| {
+            let original = directory(workspace)?;
+            if original == dir {
+                return None;
+            }
+            open_in(&original, &paths, id)
+        })
+        .map(|reader| (reader, workspace.to_owned()))
 }
 
 fn open_in(dir: &Path, paths: &[&Path], id: &str) -> Option<BufReader<fs::File>> {
@@ -86,8 +97,9 @@ fn matching(path: &Path, paths: &[&Path], id: &str) -> Option<BufReader<fs::File
     (header.id == id && paths.contains(&header.cwd.as_path())).then_some(reader)
 }
 
-pub fn lookup(workspace: &Path, cwd: &Path, id: &str) -> Option<Option<String>> {
-    Some(lookup_title(find(workspace, Some(cwd), id)?))
+pub fn lookup(workspace: &Path, cwd: &Path, id: &str) -> Option<(Option<String>, PathBuf)> {
+    let (reader, directory) = find(workspace, Some(cwd), id)?;
+    Some((lookup_title(reader), directory))
 }
 
 fn lookup_title(reader: impl BufRead) -> Option<String> {

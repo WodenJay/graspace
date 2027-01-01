@@ -17,6 +17,7 @@ pub enum Report {
         restricted: bool,
         argv: Vec<String>,
         cwd: PathBuf,
+        directory: PathBuf,
         pid: u32,
         time: u64,
     },

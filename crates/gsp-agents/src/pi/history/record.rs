@@ -114,6 +114,19 @@ pub(super) fn scan(
     Ok(name.or(first))
 }
 
+pub(super) fn local(path: &Path) -> bool {
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = path.components().next()
+        && !matches!(
+            prefix.kind(),
+            std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+        )
+    {
+        return false;
+    }
+    path.is_absolute()
+}
+
 impl Conversation {
     pub fn resumable_at(&self, path: &Path) -> bool {
         !self.subagent
@@ -131,13 +144,7 @@ impl Conversation {
             return Ok(None);
         };
         // A damaged header must not make the background scan contact a UNC share.
-        #[cfg(windows)]
-        if let Some(std::path::Component::Prefix(prefix)) = header.cwd.components().next()
-            && !matches!(
-                prefix.kind(),
-                std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
-            )
-        {
+        if !local(&header.cwd) {
             return Ok(None);
         }
 

@@ -13,18 +13,24 @@ impl Adapter for Pi {
             return resume::parse(body, workspace);
         }
         let title = osc.strip_prefix("0;π - ")?;
-        if title.chars().any(char::is_control) {
+        if title.trim().is_empty() || title.chars().any(char::is_control) {
             return None;
         }
-        let dir = workspace.file_name()?.to_str()?;
-        let name = if title == dir {
+        // A title may follow cd or /resume. Its folder is display text only.
+        let known = workspace.file_name().and_then(|dir| dir.to_str());
+        let parts = known
+            .and_then(|dir| Some((title.strip_suffix(dir)?.strip_suffix(" - ")?, dir)))
+            .or_else(|| title.rsplit_once(" - "));
+        let name = if known == Some(title) {
             None
-        } else {
-            let name = title.strip_suffix(dir)?.strip_suffix(" - ")?.trim();
-            if name.is_empty() {
+        } else if let Some((name, dir)) = parts {
+            let name = name.trim();
+            if name.is_empty() || dir.is_empty() {
                 return None;
             }
             Some(name.chars().take(160).collect())
+        } else {
+            None
         };
         Some(super::Report::Title(name))
     }
