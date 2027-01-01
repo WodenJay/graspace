@@ -91,6 +91,13 @@ fn chrome_text_meets_wcag_aa_even_on_selection() {
             let (a, b) = (luminance(colors.ended), luminance(bg));
             assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5, "{theme:?}");
         }
+        for fg in colors.lanes {
+            let (a, b) = (luminance(fg), luminance(colors.pane));
+            assert!(
+                (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 3.,
+                "{theme:?}: {fg:x}"
+            );
+        }
         let [empty, activity @ ..] = colors.usage_scale();
         for fg in activity {
             for bg in [empty, colors.pane] {
@@ -458,7 +465,7 @@ impl Desktop {
                     el.child(self.render_picker(picker, window, cx))
                 }),
             Page::Overview(id) => self.column(cx).when_some(self.past.as_ref(), |el, past| {
-                el.child(self.overview(id, past, cx))
+                el.child(self.overview(id, past, window, cx))
             }),
             Page::Empty | Page::Settings => self.column(cx).child(self.empty_page(cx)),
         };

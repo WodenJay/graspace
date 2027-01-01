@@ -8,6 +8,7 @@ pub use output::{previous_shells, saved_output};
 mod cleanup;
 mod conversations;
 mod foreground;
+mod git;
 mod history;
 mod records;
 mod sessions;
@@ -165,6 +166,12 @@ impl Client {
     ) -> io::Result<Session> {
         match self.request(Request::OpenConversation(workspace, kind, id.to_owned()))? {
             Reply::Created(session) => Ok(session),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    pub fn graph(&self, workspace: u64, limit: usize) -> io::Result<Option<gsp_core::Graph>> {
+        match self.request(Request::Graph(workspace, limit))? {
+            Reply::Graph(graph) => Ok(graph),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
@@ -361,6 +368,7 @@ pub fn serve(
         fs::write(home.join("adopted-core"), [])?;
         return Err(io::Error::other("fixture failed after core handoff"));
     }
+    let mut graphs = git::Cache::default();
     let mut activation = None;
     let mut notifications = VecDeque::new();
     let mut cooldown = sound::Cooldown::default();
@@ -387,6 +395,14 @@ pub fn serve(
             Request::OpenConversation(workspace, kind, id) => Ok(Reply::Created(
                 sessions.open_conversation(&history, workspace, kind, id)?,
             )),
+            Request::Graph(id, limit) => {
+                let workspace = sessions
+                    .workspaces()
+                    .into_iter()
+                    .find(|w| w.id == id)
+                    .ok_or(io::ErrorKind::NotFound)?;
+                Ok(Reply::Graph(graphs.get(workspace.directory, limit)))
+            }
             Request::Conversations(id) => {
                 Ok(Reply::Conversations(sessions.conversations(&history, id)?))
             }

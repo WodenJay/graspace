@@ -58,6 +58,7 @@ pub(super) struct Colors {
     pub(super) ended: u32,
     pub(super) done: u32,
     pub(super) chart: u32,
+    pub(super) lanes: [u32; 6],
     pub(super) ready: u32,
     pub(super) danger: u32,
     pub(super) menu_highlight: u32,
@@ -94,6 +95,12 @@ impl Colors {
             _ => (p.ansi[4], p.ansi[2], p.selected),
         };
         Self {
+            lanes: match theme {
+                Theme::Dark => [0x74a8ff, 0x50ce89, 0xe7b84a, 0xc397f0, 0xf48fb8, 0x62c7cf],
+                Theme::Light => [0x1f66d6, 0x087a45, 0x986600, 0x8330a8, 0xb8326e, 0x0b7480],
+                Theme::Gruvbox => [12, 10, 11, 13, 9, 14].map(|i| p.ansi[i]),
+                _ => [4, 2, 3, 5, 1, 6].map(|i| p.ansi[i]),
+            },
             ink: p.ink,
             secondary,
             muted,

@@ -14,6 +14,7 @@ use gsp_herdr_client::Connection;
 
 mod common;
 mod endings;
+mod graph;
 mod history;
 mod preservation;
 mod sounds;
@@ -139,6 +140,7 @@ fn main() -> io::Result<()> {
         ("conversations", Box::new(conversations)),
         ("sounds", Box::new(sounds::check)),
         ("history", Box::new(history::check)),
+        ("graph", Box::new(graph::check)),
         ("preservation", Box::new(preservation::check)),
         ("current", Box::new(preservation::current)),
         ("remove_agent", Box::new(remove_agent)),

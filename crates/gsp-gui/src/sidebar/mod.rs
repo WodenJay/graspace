@@ -4,6 +4,7 @@ mod commands;
 mod drag;
 mod dropdown;
 mod first_open;
+mod graph;
 mod launch;
 mod launch_choices;
 mod menu_actions;
@@ -46,6 +47,7 @@ pub struct Desktop {
     sidebar: Navigation,
     first_open: Option<first_open::Picker>,
     past: Option<past::Past>,
+    graphs: graph::Graphs,
     settings: gsp_core::Settings,
     system_light: bool,
     theme_fade: Option<(u32, std::time::Instant)>,
@@ -153,6 +155,7 @@ impl Desktop {
             sidebar,
             first_open: None,
             past: None,
+            graphs: Default::default(),
             pane: None,
             focus: cx.focus_handle(),
             search_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -292,6 +295,10 @@ impl Desktop {
             .as_ref()
             .map(|past| Page::Overview(past.workspace));
         if shown != Some(page) {
+            self.graphs.poll = match page {
+                Page::Overview(id) => Some(self.watch_graph(id, window, cx)),
+                _ => None,
+            };
             self.past = match page {
                 Page::Overview(id) => Some(self.start_past(id, window, cx)),
                 _ => None,

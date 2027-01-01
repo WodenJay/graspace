@@ -205,6 +205,53 @@ pub enum Request {
     Conversations(u64),
     OpenConversation(u64, AgentKind, String),
     Usage,
+    Graph(u64, usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Graph {
+    Ready(Repository),
+    Outside,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repository {
+    pub base: Option<Branch>,
+    pub trees: Vec<Worktree>,
+    pub commits: Vec<Commit>,
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Branch {
+    pub name: String,
+    pub head: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changes {
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+    pub changed_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worktree {
+    pub changes: Option<Changes>,
+    pub path: PathBuf,
+    pub name: String,
+    pub head: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commit {
+    pub id: String,
+    pub parents: Vec<String>,
+    pub subject: String,
+    pub date: u64,
+    pub tags: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -227,6 +274,7 @@ pub enum Reply {
     HistoryFolders(Option<Vec<HistoryFolder>>),
     Conversations(Option<Vec<PastConversation>>),
     Usage(Usage),
+    Graph(Option<Graph>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

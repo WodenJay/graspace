@@ -29,6 +29,7 @@ pub fn initialize_size(window: &mut Window, cx: &mut App) {
     let (width, height) = match std::env::var("GSP_SMOKE_SIZE").as_deref() {
         Ok("small") => (600., 400.),
         Ok("large") => (1280., 940.),
+        Ok("narrow") => (900., 700.),
         _ => (1280., 800.),
     };
     // SAFETY: this window owns the HWND and we are on its GUI thread.
@@ -338,6 +339,7 @@ pub async fn drive(
         }
         window.render_frame(cx);
     })?;
+    let mut header = None;
     let mut remembered = None;
     let mut held_button = MouseButton::Left;
     for step in steps {
@@ -440,6 +442,25 @@ pub async fn drive(
                     cx,
                 );
             })?,
+            "remember-header" | "same-header" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                let bounds = [
+                    "overview-title",
+                    "overview-start",
+                    "overview-sessions",
+                    "overview-worktrees",
+                ]
+                .map(|id| w.find(id).bounds());
+                if op == "remember-header" {
+                    header = Some(bounds);
+                } else {
+                    ensure!(
+                        header == Some(bounds),
+                        "Overview moved: {header:?} to {bounds:?}"
+                    );
+                }
+                Ok(())
+            })??,
             "above" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 let (a, b) = value.split_once(' ').context("expected two elements")?;

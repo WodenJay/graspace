@@ -35,14 +35,11 @@ fn age(row: &SessionRow, now: u64) -> String {
 }
 
 impl Desktop {
-    pub(super) fn overview_header(&self, id: u64, compact: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn title(&self, id: u64, compact: bool, empty: bool, cx: &mut Context<Self>) -> Div {
         let colors = self.colors();
         let workspace = self.sidebar.workspace(id);
         let path = workspace_label(&workspace.directory);
-        let groups = self.sidebar.overview(id);
-        let history = self.past.as_ref().filter(|past| !past.rows.is_empty());
-        let empty = groups.is_empty() && history.is_none();
-        let header = div()
+        div()
             .flex()
             .flex_wrap()
             .items_start()
@@ -55,6 +52,8 @@ impl Desktop {
                     .child(
                         div()
                             .truncate()
+                            .id("overview-title")
+                            .test_support()
                             .text_size(px(type_size::TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(workspace.name.clone()),
@@ -80,8 +79,20 @@ impl Desktop {
                             cx,
                         )
                     })),
-            );
-        let mut content = div().w_full().max_w(px(780.)).flex_none().child(header);
+            )
+            .pt(px(if compact { space::LG } else { space::INDENT }))
+    }
+
+    pub(super) fn overview_header(&self, id: u64, compact: bool, cx: &mut Context<Self>) -> Div {
+        let colors = self.colors();
+        let path = workspace_label(&self.sidebar.workspace(id).directory);
+        let groups = self.sidebar.overview(id);
+        let history = self.past.as_ref().filter(|past| !past.rows.is_empty());
+        let empty = groups.is_empty() && history.is_none();
+        let mut content = div().w_full().max_w(px(self.page_width(id))).flex_none();
+        if !self.has_tabs(id) {
+            content = content.child(self.title(id, compact, empty, cx));
+        }
         if empty {
             content = content.child(
                 div()
@@ -108,11 +119,9 @@ impl Desktop {
                             .text_color(rgb(colors.secondary))
                             .child(format!("Sessions you start here work in {path}")),
                     )
-                    .child(
-                        div()
-                            .mt(px(space::LG))
-                            .child(self.start_button(id, compact, cx)),
-                    ),
+                    .child(div().mt(px(space::LG)).when(!self.has_tabs(id), |el| {
+                        el.child(self.start_button(id, compact, cx))
+                    })),
             );
         } else if !groups.is_empty() {
             if groups[0].0 == SessionState::Idle {
@@ -153,9 +162,7 @@ impl Desktop {
                     .children(rows.into_iter().map(|row| self.overview_row(row, now, cx)));
             }
         }
-        content
-            .pt(px(if compact { space::LG } else { space::INDENT }))
-            .when_some(history, |el, past| el.child(self.past_filter(past, cx)))
+        content.when_some(history, |el, past| el.child(self.past_filter(past, cx)))
     }
 
     fn start_button(&self, id: u64, compact: bool, cx: &mut Context<Self>) -> ButtonGroup {

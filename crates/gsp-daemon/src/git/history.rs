@@ -1,0 +1,128 @@
+use super::command::Git;
+use gsp_core::{Branch, Commit, Repository, Worktree};
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+};
+
+impl Git {
+    pub fn repository(&self, dir: &Path, limit: usize) -> io::Result<Repository> {
+        let list = self.run(dir, &["worktree", "list", "--porcelain", "-z"])?;
+        let mut trees = Vec::new();
+        let mut main = None;
+        for (index, record) in list.split("\0\0").enumerate() {
+            let field = |prefix: &str| record.split('\0').find_map(|s| s.strip_prefix(prefix));
+            let (Some(path), Some(head)) = (field("worktree "), field("HEAD ")) else {
+                continue;
+            };
+            let branch = field("branch refs/heads/");
+            if index == 0 {
+                main = branch;
+            }
+            let path = PathBuf::from(path);
+            if !path.is_dir() {
+                continue;
+            }
+            trees.push(Worktree {
+                changes: self.changes(&path, head.bytes().all(|b| b == b'0'))?,
+                path,
+                name: branch.unwrap_or(&head[..7]).to_owned(),
+                head: if head.bytes().all(|b| b == b'0') {
+                    String::new()
+                } else {
+                    head.to_owned()
+                },
+            });
+        }
+        let refs = self.run(
+            dir,
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)",
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            ],
+        )?;
+        let mut branches = HashMap::new();
+        let mut tags: HashMap<&str, Vec<String>> = HashMap::new();
+        let mut remote = None;
+        for line in refs.lines() {
+            let mut fields = line.split('\0');
+            let (Some(name), Some(id), Some(peeled), Some(target)) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            if let Some(name) = name.strip_prefix("refs/heads/") {
+                branches.insert(name, id);
+            } else if let Some(tag) = name.strip_prefix("refs/tags/") {
+                tags.entry(if peeled.is_empty() { id } else { peeled })
+                    .or_default()
+                    .push(tag.to_owned());
+            } else if name.ends_with("/HEAD")
+                && (remote.is_none() || name == "refs/remotes/origin/HEAD")
+            {
+                remote = target
+                    .strip_prefix("refs/remotes/")
+                    .and_then(|s| s.split_once('/'))
+                    .map(|(_, branch)| branch);
+            }
+        }
+        let base = [remote, Some("main"), Some("master"), main]
+            .into_iter()
+            .flatten()
+            .find_map(|name| {
+                branches.get(name).map(|head| Branch {
+                    name: name.into(),
+                    head: (*head).into(),
+                })
+            });
+        let count = format!("--max-count={}", limit.saturating_add(1));
+        let mut args = vec![
+            "log",
+            "--date-order",
+            "--no-decorate",
+            "--format=%H%x00%P%x00%ct%x00%s",
+            &count,
+        ];
+        let mut commits = Vec::new();
+        let mut more = false;
+        let heads = base
+            .iter()
+            .map(|b| &b.head)
+            .chain(trees.iter().map(|t| &t.head))
+            .filter(|h| !h.is_empty());
+        if heads.clone().next().is_some() {
+            args.extend(heads.map(String::as_str));
+            args.push("--");
+            let history = self.run(dir, &args)?;
+            for line in history.lines() {
+                if commits.len() == limit {
+                    more = true;
+                    break;
+                }
+                let mut fields = line.split('\0');
+                let (Some(id), Some(parents), Some(date), Some(subject)) =
+                    (fields.next(), fields.next(), fields.next(), fields.next())
+                else {
+                    continue;
+                };
+                commits.push(Commit {
+                    id: id.into(),
+                    parents: parents.split_whitespace().map(String::from).collect(),
+                    date: date.parse().unwrap_or_default(),
+                    subject: subject.into(),
+                    tags: tags.remove(id).unwrap_or_default(),
+                });
+            }
+        }
+        Ok(Repository {
+            base,
+            trees,
+            commits,
+            more,
+        })
+    }
+}

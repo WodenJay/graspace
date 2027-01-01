@@ -129,7 +129,7 @@ impl Desktop {
         cx.notify();
     }
 
-    pub(super) fn overview(
+    pub(super) fn sessions_tab(
         &self,
         id: u64,
         past: &Past,
@@ -165,7 +165,7 @@ impl Desktop {
                 let item =
                     div()
                         .w_full()
-                        .max_w(px(780.))
+                        .max_w(px(this.page_width(id)))
                         .when(first, |el| {
                             el.child(
                                 div()
