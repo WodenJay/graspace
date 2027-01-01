@@ -44,9 +44,10 @@ foreach ($folder in 'frames','feature','issue') {
             "- Keep the selected file in view."
         } else { $line }
     }
+    $updated += 1..140 | ForEach-Object { "New item $_" }
     Set-Content "$fixture/$folder/Notes.md" $updated
     Invoke-FixtureGit -C "$fixture/$folder" add .
-    Set-Content "$fixture/$folder/Notes.md" "Revised notes"
+    Set-Content "$fixture/$folder/Notes.md" (@("Revised notes in $folder") + $updated)
     New-Item -ItemType Directory "$fixture/$folder/src" -Force | Out-Null
     if ($folder -ne 'issue') { Set-Content "$fixture/$folder/src/actions.rs" "fn actions() {}" }
     if ($folder -ne 'feature') { Set-Content "$fixture/$folder/src/commands.rs" "fn commands() {}" }
@@ -93,6 +94,19 @@ Invoke-Window -Size large -Steps @(
         'settle 50'
         'focused diff-back'
         "capture $mode-diff"
+        'key end'
+        'settle'
+        "capture $mode-diff-end"
+        'click diff-open'
+        'settle 42'
+        'editor-scrolled Revised notes in'
+        'shown path-Notes.md'
+        "capture $mode-from-diff"
+        'click mode-agent'
+        'settle'
+        'shown diff-code'
+        'offscreen diff-back'
+        "capture $mode-diff-return"
         'key escape'
         'settle'
         'focused graph-file-0'

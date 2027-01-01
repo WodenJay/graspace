@@ -38,6 +38,13 @@ pub fn overview(request: &Request, home: &std::path::Path) -> Option<Reply> {
             if path == &PathBuf::from(ISSUE) && file == "crates/gsp-daemon/src/settings.rs" =>
         {
             Reply::Diff(Some(Diff {
+                current: Some(FileTree {
+                    path: path.clone(),
+                    directory: path.clone(),
+                    name: ISSUE.into(),
+                    base: false,
+                    own: false,
+                }),
                 lines: include_str!("settings.diff")
                     .lines()
                     .map(String::from)

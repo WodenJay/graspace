@@ -78,7 +78,11 @@ pub(super) fn luminance(color: u32) -> f64 {
 
 impl Colors {
     pub fn syntax(self) -> [u32; 6] {
-        self.lanes.map(|accent| self.readable(accent, &[self.pane]))
+        use gpui_kit::rgb;
+        // The kit draws changed rows with the success/danger color at 12%.
+        let tint = |color| u32::from(rgb(self.pane).blend(rgb(color).opacity(0.12))) >> 8;
+        let backgrounds = [self.pane, tint(self.ready), tint(self.danger)];
+        self.lanes.map(|accent| self.readable(accent, &backgrounds))
     }
 
     pub fn file_status(self) -> [u32; 2] {

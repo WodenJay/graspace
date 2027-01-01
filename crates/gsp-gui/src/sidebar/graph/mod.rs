@@ -264,9 +264,9 @@ impl Desktop {
                     } else if this
                         .update_in(cx, |this, _, cx| {
                             if let Some(page) = this.graphs.pages.get_mut(&id)
-                                && page.diff_target() == Some(request)
+                                && page.diff_target().as_ref() == Some(&request)
                                 && let Some(diff) = &mut page.diff
-                                && diff.update(result.ok().flatten())
+                                && diff.update(&request.2, result.ok().flatten(), cx)
                             {
                                 cx.notify();
                             }
@@ -320,11 +320,6 @@ impl Desktop {
                 .items_center()
                 .pl(px(margin))
                 .pr(px(margin + space::LG))
-                .child(crate::scrollbar::page(
-                    "diff-scrollbar",
-                    diff.scroll.clone(),
-                    cx,
-                ))
                 .child(self.diff_page(id, page, diff, file, cx));
         }
         if page.active && narrow && page.drill_down {

@@ -68,7 +68,7 @@ pub struct Cache {
     graph: Worker<(PathBuf, usize), Arc<Graph>>,
     displayed: Option<(PathBuf, Arc<Graph>)>,
     files: Worker<DetailKey, io::Result<Details>>,
-    patch: Worker<(DetailKey, FileChange), io::Result<Diff>>,
+    patch: Worker<(DetailKey, Option<PathBuf>, FileChange), io::Result<Diff>>,
 }
 
 impl Cache {
@@ -101,20 +101,36 @@ impl Cache {
             .as_ref()
             .filter(|e| e.key.0 == directory && e.key.1 == key)
             .ok_or(io::ErrorKind::InvalidInput)?;
-        let file = entry
+        let details = entry
             .value
             .as_ref()
-            .ok()
-            .and_then(|d| d.files.iter().find(|f| f.group == group && f.path == path))
+            .map_err(|_| io::ErrorKind::InvalidInput)?;
+        let owner = match &key {
+            Selection::Tree(path) => Some(path.clone()),
+            Selection::Commit(_) => details.owner.clone(),
+        };
+        let file = details
+            .files
+            .iter()
+            .find(|f| f.group == group && f.path == path)
             .ok_or(io::ErrorKind::InvalidInput)?;
         self.patch
             .poll(
-                (entry.key.clone(), file.clone()),
-                |git, ((dir, key, graph), file)| {
+                (entry.key.clone(), owner, file.clone()),
+                |git, ((dir, key, graph), owner, file)| {
                     let Graph::Ready(repo) = graph.as_ref() else {
                         unreachable!()
                     };
-                    git.patch(dir, repo, key, file)
+                    let mut patch = git.patch(dir, repo, key, file)?;
+                    patch.current = Git::editor_trees(dir, &repo.trees, repo.base.as_ref())
+                        .ok()
+                        .and_then(|trees| {
+                            trees
+                                .into_iter()
+                                .find(|t| owner.as_ref().map_or(t.own, |path| path == &t.path))
+                                .filter(|t| t.path.join(&file.path).is_file())
+                        });
+                    Ok(patch)
                 },
             )
             .map(|v| {
