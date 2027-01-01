@@ -42,6 +42,7 @@ pub fn supervise() -> io::Result<()> {
         .env("OPENCODE_DB", root.path().join("opencode.db"))
         .env_remove("OPENCODE_CLI_CONFIG_CONTENT")
         .env("PI_CODING_AGENT_DIR", root.path().join("pi"))
+        .env("CODEX_HOME", root.path().join("codex-home"))
         .env("CLAUDE_CONFIG_DIR", root.path().join("claude"))
         .env_remove("PI_CODING_AGENT_SESSION_DIR")
         .stdin(Stdio::null())

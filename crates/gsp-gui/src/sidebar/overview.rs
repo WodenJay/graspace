@@ -187,10 +187,10 @@ impl Desktop {
                     .rounded(px(radius::CONTROL))
                     .icon(component::Icon::default().path("icons/plus.svg"))
                     .label(match self.new_button() {
-                        super::Kind::Agent => "New session",
+                        super::Kind::Agent(_) | super::Kind::Unset => "New session",
                         super::Kind::Terminal => "New terminal",
                     })
-                    .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
+                    .on_click(cx.listener(|this, _, w, cx| this.new_session(w, cx))),
             )
             .child(
                 Button::new("overview-kinds")

@@ -14,6 +14,7 @@ pub enum Event {
         title: Option<String>,
         working: bool,
     },
+    Ambiguous,
     Clear {
         pid: u32,
     },
@@ -143,6 +144,18 @@ impl Tracker {
                 records.identify(terminal, incoming, identity.directory, |other| {
                     live.contains_key(other)
                 });
+            }
+            Event::Ambiguous => {
+                if agent.conversation.is_some() || agent.duplicate.is_some() {
+                    records.new_conversation(
+                        terminal,
+                        Agent {
+                            kind,
+                            ..Default::default()
+                        },
+                        None,
+                    );
+                }
             }
             Event::Clear { .. } => unreachable!(),
         }

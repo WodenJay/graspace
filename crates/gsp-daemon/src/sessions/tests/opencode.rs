@@ -115,6 +115,26 @@ fn direct_switches_only_on_keyed_activity_and_finishes_each_turn_once() {
 }
 
 #[test]
+fn idle_shell_launch_is_recognized_by_process_not_title_alone() {
+    let mut desk = Desk::new();
+    let shell = desk.start(false);
+    let t = &shell.terminal;
+    desk.set(t, |live| {
+        live.at_root = Some(false);
+        live.command = Some("other".into());
+    });
+    desk.print(t, "\x1b]2;OC | Not an agent\x07");
+    desk.tick();
+    assert!(desk.row(shell.id).session.agent.is_none());
+    desk.set(t, |live| live.command = Some("opencode".into()));
+    desk.print(t, "redraw");
+    desk.tick();
+    let row = desk.row(shell.id);
+    assert_eq!(row.session.running_agent().unwrap().kind, KIND);
+    assert_eq!(conversation(&row), None);
+}
+
+#[test]
 fn shell_reports_show_title_and_status_but_never_assume_a_selected_tab() {
     let mut desk = Desk::new();
     let shell = desk.start(false);

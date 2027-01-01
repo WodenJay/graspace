@@ -152,6 +152,7 @@ impl Observers {
                 if periodic && let (Some(row), Some(state)) = (row, live.get(&terminal)) {
                     self.terminals.get_mut(&terminal).unwrap().query.update(
                         terminals,
+                        &self.conversations,
                         row,
                         state,
                         &mut events,
@@ -249,10 +250,13 @@ impl Observers {
             Report::Title(name) => Some(Event::Title(name)),
             // Direct launches have keyed titles. A window title may already
             // describe a different, still idle conversation.
-            Report::ShellTitle(name) => row
-                .running_agent()
-                .is_none_or(|a| a.launch != gsp_core::Launch::Direct)
-                .then_some(Event::Title(name)),
+            Report::ShellTitle(_)
+                if row
+                    .running_agent()
+                    .is_some_and(|a| a.launch == gsp_core::Launch::Direct) =>
+            {
+                None
+            }
             Report::Activity { id, title, working } => {
                 let state = live.get(&row.terminal)?;
                 let command = gsp_agents::adapter(kind).ok()?.required_commands()[0];
@@ -267,6 +271,23 @@ impl Observers {
                     return Some(Event::Title(None));
                 }
                 Some(Event::Activity { id, title, working })
+            }
+            Report::TerminalTitle(name) | Report::ShellTitle(name) => {
+                if row.running_agent().is_none() {
+                    let state = live.get(&row.terminal)?;
+                    let program = state
+                        .command
+                        .as_deref()
+                        .and_then(|s| std::path::Path::new(s).file_name()?.to_str())
+                        .unwrap_or_default();
+                    if !gsp_agents::adapter(kind)
+                        .ok()?
+                        .recognizes(program, state.app.as_deref())
+                    {
+                        return None;
+                    }
+                }
+                Some(Event::Title(Some(name)))
             }
             Report::Clear { pid, .. } => in_foreground(pid).then_some(Event::Clear { pid }),
             Report::Resume { pid, resume, .. } => {
@@ -303,8 +324,7 @@ impl Observer {
                             }
                         }
                     }
-                    self.parser
-                        .feed(&data, &row.workspace, |report| reports.push(report))
+                    self.parser.feed(&data, row, |report| reports.push(report))
                 }
                 Ok(None) => break,
                 Err(_) => {
@@ -344,7 +364,10 @@ impl Inbox {
         for (since, event) in pending.into_iter().chain(events) {
             if matches!(
                 event.1,
-                Report::Title(_) | Report::ShellTitle(_) | Report::Activity { .. }
+                Report::Title(_)
+                    | Report::TerminalTitle(_)
+                    | Report::ShellTitle(_)
+                    | Report::Activity { .. }
             ) {
                 reports.push(event);
             } else if let Some(offset) = offset(&event.1) {
@@ -369,7 +392,10 @@ fn accepted_offset(registry: &Accepted, terminal: &str, report: &Report) -> Opti
             (pid, time, Some((&resume.argv[..], resume.cwd.as_path())))
         }
         Report::Clear { pid, time } => (pid, time, None),
-        Report::Title(_) | Report::ShellTitle(_) | Report::Activity { .. } => return None,
+        Report::Title(_)
+        | Report::TerminalTitle(_)
+        | Report::ShellTitle(_)
+        | Report::Activity { .. } => return None,
     };
     registry.offset(terminal, *pid, *time, command)
 }

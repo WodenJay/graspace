@@ -187,7 +187,7 @@ fn lifecycle() -> io::Result<()> {
     assert!(client.sessions()?.is_empty());
     let mut settings = client.settings()?;
     assert_eq!(settings.color_mode, gsp_core::ColorMode::System);
-    assert_eq!(settings.new_button, gsp_core::NewButton::Agent);
+    assert_eq!(settings.new_button, gsp_core::NewButton::Unset);
     assert!(settings.notifications);
     settings.notifications = false;
     settings.new_button = gsp_core::NewButton::Terminal;

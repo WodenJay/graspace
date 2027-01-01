@@ -35,6 +35,11 @@ impl Adapter for OpenCode {
     fn required_commands(&self) -> &'static [&'static str] {
         &["opencode"]
     }
+    fn recognizes(&self, command: &str, app: Option<&str>) -> bool {
+        command.eq_ignore_ascii_case("opencode")
+            || command.eq_ignore_ascii_case("opencode.exe")
+            || app == Some("opencode")
+    }
     fn finishes_on_idle(&self) -> bool {
         true
     }
@@ -42,10 +47,9 @@ impl Adapter for OpenCode {
         use base64::{Engine, engine::general_purpose::STANDARD};
         let (code, body) = osc.split_once(';')?;
         if matches!(code, "0" | "2") {
-            return match body {
-                "OpenCode" => Some(Report::ShellTitle(None)),
-                _ => Some(Report::ShellTitle(Some(body.strip_prefix("OC | ")?.into()))),
-            };
+            let title = body.strip_prefix("OC | ")?.trim();
+            return (!title.is_empty() && !title.chars().any(char::is_control))
+                .then(|| Report::ShellTitle(title.chars().take(160).collect()));
         }
         if code != "7501" {
             return None;

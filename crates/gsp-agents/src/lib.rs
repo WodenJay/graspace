@@ -1,8 +1,10 @@
 mod claude;
+mod codex;
 mod history;
 mod launcher;
 mod opencode;
 mod pi;
+mod resume;
 pub use history::*;
 use std::{
     io,
@@ -22,13 +24,15 @@ pub struct Resume {
 #[derive(Clone)]
 pub enum Report {
     Title(Option<String>),
-    ShellTitle(Option<String>),
+    ShellTitle(String),
     /// A keyed status identifies a conversation only on a single-conversation launch.
     Activity {
         id: Option<String>,
         title: Option<String>,
         working: bool,
     },
+    /// Generic OSC 0 or 2, meaningful only for a recognized process.
+    TerminalTitle(String),
     Clear {
         pid: u32,
         time: u64,
@@ -48,7 +52,7 @@ impl Parser {
     pub fn feed(
         &mut self,
         data: &[u8],
-        workspace: &Path,
+        row: &gsp_core::Session,
         mut report: impl FnMut((gsp_core::AgentKind, Report)),
     ) {
         for &b in data {
@@ -58,11 +62,16 @@ impl Parser {
                 }
                 if let Some(osc) = self.bytes.strip_prefix(b"\x1b]")
                     && let Ok(text) = str::from_utf8(osc)
-                    && let Some(event) = ALL
-                        .iter()
-                        .find_map(|a| a.parse(text, workspace).map(|report| (a.kind(), report)))
                 {
-                    report(event);
+                    // Clear reports share a wire format. Titles can also overlap
+                    // until the foreground process tells us which agent sent one.
+                    for adapter in ALL {
+                        if row.running_agent().is_none_or(|a| a.kind == adapter.kind())
+                            && let Some(event) = adapter.parse(text, &row.workspace)
+                        {
+                            report((adapter.kind(), event));
+                        }
+                    }
                 }
                 self.bytes.clear();
             } else if b == 27 && !self.bytes.starts_with(b"\x1b]") {
@@ -95,6 +104,10 @@ pub trait Adapter {
     }
     fn stop_keys(&self) -> &'static [&'static [u8]];
     fn paste_image(&self) -> Option<&'static [u8]>;
+    /// Recognizes an interactive process even before it reports a conversation.
+    fn recognizes(&self, _command: &str, _app: Option<&str>) -> bool {
+        false
+    }
     /// An out-of-band listing, refreshed after terminal output.
     fn query(&self) -> Option<&'static [&'static str]> {
         None
@@ -124,7 +137,7 @@ pub trait Adapter {
     }
 }
 
-pub const ALL: &[&dyn Adapter] = &[DEFAULT, &claude::Claude, &opencode::OpenCode];
+pub const ALL: &[&dyn Adapter] = &[DEFAULT, &claude::Claude, &codex::Codex, &opencode::OpenCode];
 
 pub fn adapter(kind: gsp_core::AgentKind) -> io::Result<&'static dyn Adapter> {
     ALL.iter()
