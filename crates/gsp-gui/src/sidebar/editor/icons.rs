@@ -8,7 +8,7 @@ static INDEX: LazyLock<HashMap<&str, Icons>> = LazyLock::new(|| {
 });
 
 impl Desktop {
-    pub(super) fn entry_icon(
+    pub(in crate::sidebar) fn entry_icon(
         &self,
         name: &str,
         folder: bool,

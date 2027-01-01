@@ -22,7 +22,7 @@ Invoke-Window @(
     'click quick-search', 'type Graspace', 'key enter', 'settle', 'pane-focused',
     'key ctrl-shift-e', 'settle', 'key ctrl-p', 'wait ^P',
     'click files-1', 'settle 48', 'shown tree-1', 'click tree-1', 'settle', 'key down', 'key down', 'key enter', 'settle 48',
-    'key ctrl-shift-p', 'type menus.rs', 'settle 48', 'key enter', 'settle 48', 'shown branch-refactor/deepen-modules', 'shown editor-text',
+    'key ctrl-shift-p', 'type menus.rs', 'settle 48', 'shown file_type_rust.svg', 'key enter', 'settle 48', 'shown branch-refactor/deepen-modules', 'shown editor-text',
     'click editor-text', 'key ctrl-p', 'type set', 'type tings', 'settle 48', 'shown file-hit-9', 'capture dark-search',
     'key escape', 'settle', 'click settings', 'click appearance', 'click theme-light', 'settle', 'key escape',
     'key ctrl-shift-p', 'type settings', 'settle 48', 'capture light-search',
