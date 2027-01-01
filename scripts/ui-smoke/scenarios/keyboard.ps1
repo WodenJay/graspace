@@ -1,14 +1,16 @@
+$null = New-Item -ItemType File "$fixture/claude.exe"
+$null = New-Item -ItemType File "$fixture/codex.exe"
 Invoke-Window -Size small -Steps @(
     'wait PS >', 'click settings', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab',
-    'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'settle', 'capture narrow-focus', 'focused quit-all'
+    'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'settle', 'capture narrow-focus', 'focused quit-all'
 )
 Invoke-Window @(
     'wait PS >', 'key ctrl-shift-f6', 'key tab', 'key tab', 'key tab', 'key tab', 'focused add-workspace',
     'key tab', 'focused workspace-arrow-0', 'key space', 'settle', 'capture keyboardFolded',
-    'key enter', 'settle', 'key tab', 'focused workspace-0', 'capture keyboardOverview', 'key tab', 'focused kinds-0', 'key tab', 'focused start-0',
-    'key tab', 'key tab', 'key tab', 'focused kinds-1', 'key enter', 'settle', 'key down', 'capture workspaces',
+    'key enter', 'settle', 'key tab', 'focused workspace-0', 'capture keyboardOverview', 'key tab', 'settle', 'focused kinds-0', 'key tab', 'focused second-0', 'key tab', 'focused start-0',
+    'key tab', 'key tab', 'key tab', 'settle', 'focused kinds-1', 'key enter', 'settle', 'key down', 'capture workspaces',
     'key escape', 'settle', 'capture dismissed', 'focused kinds-1',
-    'key tab', 'focused start-1', 'key tab', 'key tab', 'capture pin', 'focused pin-1',
+    'key tab', 'focused second-1', 'key tab', 'focused start-1', 'key tab', 'key tab', 'capture pin', 'focused pin-1',
     'key enter', 'settle', 'capture pinnedFocus', 'focused pin-1',
     'key space', 'settle', 'capture unpinnedFocus', 'focused pin-1',
     'key tab', 'focused more-1', 'key enter', 'settle', 'key down', 'capture rowMenu',
@@ -21,6 +23,7 @@ Invoke-Window @(
     'key tab', 'key enter', 'settle', 'capture settings',
     'key tab', 'key tab', 'key tab', 'key tab', 'key tab', 'focused default-session',
     'key enter', 'settle', 'key end', 'key enter', 'settle', 'capture preference', 'focused default-session',
+    'key tab', 'focused second-session', 'key enter', 'settle', 'key home', 'key enter', 'settle', 'focused second-session',
     'key tab', 'focused shell', 'key enter', 'settle', 'key down', 'capture shell', 'key shift-tab', 'settle', 'focused shell',
     'key enter', 'settle', 'key end', 'key enter', 'settle', 'focused shell',
     'key tab', 'capture playgroundFolder', 'key tab', 'capture copy-on-select',
@@ -43,5 +46,10 @@ Invoke-Window @(
     'key enter', 'settle', 'capture renamed', 'key tab', 'focused pin-1',
     'key shift-tab', 'key up', 'key shift-f10', 'settle', 'capture workspaceMenu',
     'key r', 'settle', 'capture workspaceRename', 'type Updated', 'key enter', 'settle',
-    'capture renamedHeading', 'key down', 'key tab', 'focused pin-1'
+    'capture renamedHeading', 'key down', 'key tab', 'focused pin-1',
+    'click start-1', 'wait PS >', 'terminal',
+    'click workspace-1', 'settle', 'key ctrl-shift-f6', 'key shift-tab', 'shown overview-session-2',
+    'key shift-tab', 'focused overview-more', 'key shift-tab', 'focused overview-kinds',
+    'key shift-tab', 'focused overview-second', 'key shift-tab', 'focused overview-start',
+    'key tab', 'key tab', 'key enter', 'settle', 'key home', 'key down', 'key enter', 'wait PS >', 'wait-agent Codex'
 )

@@ -21,7 +21,7 @@ Invoke-Window @(
     'type node.exe "$env:GSP_DATA_DIR/codex/bin/codex.js"', 'key enter',
     'wait-agent Codex', 'settle', 'capture unknown',
     'type exit', 'key enter', 'wait Session ended', 'wait 3127', 'settle', 'capture picker',
-    'click kinds-1', 'key home', 'key enter', 'wait PS >', 'wait-agent pi', 'settle', 'capture open',
+    'click start-1', 'wait PS >', 'wait-agent pi', 'settle', 'capture open',
     'type 4100+27; exit', 'key enter', 'wait-count 2 PS >', 'wait 4127', 'settle', 'terminal',
     'type 5100+27', 'key enter', 'wait 5127', 'capture unused',
     'click workspace-1', 'settle 40', "click past-1-$id", 'wait PS >', 'wait-agent Claude Code',

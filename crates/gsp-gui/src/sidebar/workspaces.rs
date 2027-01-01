@@ -39,7 +39,7 @@ pub(super) fn items(sidebar: &Sidebar) -> Vec<Item> {
     items
 }
 
-fn button(id: String, name: &'static str) -> component::button::Button {
+fn button(id: String, name: &str) -> component::button::Button {
     use component::button::{Button, ButtonVariants};
     Button::new(SharedString::from(id))
         .ghost()
@@ -287,34 +287,79 @@ impl Desktop {
                         .children(marker(SessionState::NeedsYou, colors)),
                 )
             })
-            .child(
-                div()
-                    .group("workspace-start")
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .child(
-                        actions(("workspace-actions", id), "workspace-start", window, cx).child(
-                            button(format!("kinds-{id}"), "chevron-down")
-                                .tooltip("Choose session type")
-                                .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                                    let below = e.position() + point(px(0.), px(18.));
-                                    this.open_menu(Target::Kinds(id), below, w, cx)
-                                })),
-                        ),
-                    )
-                    .child(
-                        button(format!("start-{id}"), "plus")
-                            .tooltip("New session")
-                            .on_click(cx.listener(move |this, _, w, cx| this.start_in(id, w, cx))),
-                    ),
-            )
+            .child(self.workspace_buttons(id, window, cx))
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseUpEvent, w, cx| {
                     this.open_menu(Target::Workspace(id), e.position, w, cx)
                 }),
             )
+    }
+
+    fn workspace_buttons(
+        &self,
+        id: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let site = super::launch::Site::Sidebar(id);
+        let buttons = self.launch_buttons();
+        let more = self.has_more_types();
+        let key = ("workspace-actions", id);
+        let state = w.use_keyed_state(key, cx, |_, cx| cx.focus_handle());
+        let focus = state.read(cx).clone();
+        let focused = focus.contains_focused(w, cx) && w.last_input_was_keyboard();
+        let expanded = focused
+            || self.launch.expanded == Some(id)
+            || self.sidebar.menu().and_then(|m| m.launch_site()) == Some(site);
+        let reveal = base::transition(
+            (ElementId::from(key), "reveal"),
+            if expanded { 1. } else { 0. },
+            base::Transition::new(std::time::Duration::from_millis(200))
+                .ease(|t| 1. - (1. - t).powi(3)),
+            w,
+            cx,
+        );
+        let launch = |slot: usize, name: &str| {
+            let choice = buttons[slot];
+            button(format!("{name}-{id}"), &choice.icon())
+                .tooltip(choice.label)
+                .accessibility_label(choice.label)
+                .on_click(cx.listener(move |this, _, _, cx| this.start_in(id, slot, choice, cx)))
+        };
+        div()
+            .id(key)
+            .track_focus(&focus)
+            .flex()
+            .flex_none()
+            .items_center()
+            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                if *inside {
+                    this.launch.expanded = Some(id);
+                } else if this.launch.expanded == Some(id) {
+                    this.launch.expanded = None;
+                }
+                cx.notify();
+            }))
+            .when(buttons.len() > 1, |group| {
+                let width = if more { 52. } else { 26. };
+                group.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .overflow_hidden()
+                        .w(px(width * reveal))
+                        .when(more, |el| {
+                            el.child(self.more_types(
+                                button(format!("kinds-{id}"), "ellipsis"),
+                                site,
+                                cx,
+                            ))
+                        })
+                        .child(launch(1, "second")),
+                )
+            })
+            .child(launch(0, "start"))
     }
 
     pub(super) fn add_workspace(&mut self, cx: &mut Context<Self>) {

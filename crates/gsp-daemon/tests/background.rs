@@ -229,12 +229,15 @@ fn lifecycle() -> io::Result<()> {
     assert!(client.sessions()?.is_empty());
     let mut settings = client.settings()?;
     assert_eq!(settings.color_mode, gsp_core::ColorMode::System);
-    assert_eq!(settings.new_button, gsp_core::NewButton::Unset);
+    assert_eq!(settings.new_buttons, [gsp_core::NewButton::Unset; 2]);
     assert!(settings.notifications);
     assert!(settings.copy_on_select);
     settings.copy_on_select = false;
     settings.notifications = false;
-    settings.new_button = gsp_core::NewButton::Terminal;
+    settings.new_buttons = [
+        gsp_core::NewButton::Terminal,
+        gsp_core::NewButton::Agent(gsp_agents::DEFAULT.kind()),
+    ];
     settings.light_theme = gsp_core::Theme::CodeLight;
     settings.dark_theme = gsp_core::Theme::OneDark;
     settings.font_size = 18;

@@ -1,6 +1,6 @@
 Invoke-Window @(
     'wait PS >', 'type 1200+34', 'key enter', 'wait 1234',
-    'click kinds-0', 'key end', 'key enter', 'wait PS >', 'terminal', 'type exit', 'key enter', 'wait Session ended',
+    'hover start-0', 'settle', 'click second-0', 'wait PS >', 'terminal', 'type exit', 'key enter', 'wait Session ended',
     'click pin-2', 'settle', 'click start-0', 'wait PS >',
     'click workspace-arrow-0', 'settle', 'capture folded',
     'key ctrl-tab', 'wait 1234', 'key ctrl-shift-tab', 'wait Session ended',

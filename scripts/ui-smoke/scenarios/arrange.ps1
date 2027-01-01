@@ -2,9 +2,9 @@ Invoke-Window @(
     'wait PS >'
     'click pin-1'
     'settle'
-    'click kinds-1'
-    'key end'
-    'key enter'
+    'hover start-1'
+    'settle'
+    'click second-1'
     'wait PS >'
     'settle'
     foreach ($mode in 'dark','light') {
@@ -20,6 +20,7 @@ Invoke-Window @(
         'hover workspace-arrow-1'
         "capture $mode-arrow"
         'hover start-1'
+        'settle'
         "capture $mode-start"
         'click workspace-arrow-1'
         'settle'
