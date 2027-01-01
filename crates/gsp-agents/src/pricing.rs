@@ -9,6 +9,45 @@ pub(crate) struct Tokens {
 }
 
 impl Tokens {
+    // Standard API prices, USD per million tokens, checked 2027-01-01.
+    // https://developers.openai.com/api/docs/pricing
+    fn openai(&self, model: &str) -> Option<Rates> {
+        let (input, read, output, tiered, writes) = match model {
+            "gpt-6.3-astra" | "gpt-6.2-astra" => (8., 0.40, 40., true, true),
+            "gpt-6.2-sol" | "gpt-6.1-sol" => (2., 0.10, 10., true, true),
+            "gpt-6.1-terra" => (1., 0.05, 5., true, true),
+            "gpt-6-luna" => (0.10, 0.01, 0.50, true, true),
+            "gpt-6-astra" => (10., 1., 50., true, true),
+            "gpt-6-sol" => (2., 0.20, 10., true, true),
+            "gpt-5.6-sol" => (5., 0.50, 30., true, true),
+            "gpt-5.6-terra" => (2., 0.20, 12., true, true),
+            "gpt-5.6-luna" => (0.20, 0.02, 1.20, true, true),
+            "gpt-5.5" | "gpt-5.5-2026-04-23" => (5., 0.50, 30., true, false),
+            "gpt-5.4" | "gpt-5.4-2026-03-05" => (2.5, 0.25, 15., true, false),
+            "gpt-5.5-pro" | "gpt-5.4-pro" if self.read == 0 => (30., 0., 180., true, false),
+            "gpt-5.4-mini" | "gpt-5.4-mini-2026-03-17" => (0.75, 0.075, 4.5, false, false),
+            "gpt-5.3-codex" | "gpt-5.2-codex" | "gpt-5.2" | "gpt-5.2-2025-12-11" => {
+                (1.75, 0.175, 14., false, false)
+            }
+            "gpt-5.1-codex-mini" => (0.25, 0.025, 2., false, false),
+            "gpt-5.1-codex-max" | "gpt-5.1-codex" | "gpt-5-codex" | "gpt-5"
+            | "gpt-5-2025-08-07" | "gpt-5.1" | "gpt-5.1-2025-11-13" => {
+                (1.25, 0.125, 10., false, false)
+            }
+            "codex-mini-latest" => (1.5, 0.375, 6., false, false),
+            _ => return None,
+        };
+        let long = tiered && self.prompt() > 272_000;
+        let input = if long { input * 2. } else { input };
+        Some(Rates {
+            input,
+            read: if long { read * 2. } else { read },
+            output: if long { output * 1.5 } else { output },
+            write: if writes { input * 1.25 } else { input },
+            long_write: if writes { input * 2.5 } else { input },
+        })
+    }
+
     fn prompt(&self) -> u64 {
         self.input
             .saturating_add(self.read)
@@ -21,7 +60,8 @@ impl Tokens {
     }
 
     pub fn cost(&self, model: Option<&str>) -> Option<f64> {
-        let rates = anthropic(model?, self.prompt())?;
+        let model = model?;
+        let rates = anthropic(model, self.prompt()).or_else(|| self.openai(model))?;
         Some(
             (self.input as f64 * rates.input
                 + self.output as f64 * rates.output
