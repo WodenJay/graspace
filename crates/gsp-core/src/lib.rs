@@ -92,7 +92,27 @@ impl Session {
     }
 }
 
+/// Display state. Status retains the reason for attention.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum SessionState {
+    NeedsYou,
+    Working,
+    Idle,
+    Ended,
+}
+
 impl SessionRow {
+    pub fn state(&self) -> SessionState {
+        if !self.live {
+            return SessionState::Ended;
+        }
+        match self.status {
+            Status::Blocked | Status::Done => SessionState::NeedsYou,
+            Status::Working => SessionState::Working,
+            Status::None => SessionState::Idle,
+        }
+    }
+
     pub fn jump_to(&self) -> Option<u64> {
         self.session.agent.as_ref()?.duplicate.filter(|_| self.live)
     }

@@ -142,6 +142,26 @@ fn direct_switches_only_on_keyed_activity_and_finishes_each_turn_once() {
 }
 
 #[test]
+fn a_failure_followed_by_idle_finishes_once() {
+    let mut desk = Desk::new();
+    let row = desk
+        .sessions
+        .create(desk.workspace.id, Some(KIND), None)
+        .unwrap();
+    let t = &row.terminal;
+    for _ in 0..2 {
+        report(&mut desk, t, "working", "");
+        let alerts = report(&mut desk, t, "error", "");
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].status, Status::Done);
+        drop(desk.sessions.view(row.id).unwrap());
+        assert!(report(&mut desk, t, "error", "").is_empty());
+        assert!(report(&mut desk, t, "idle", "").is_empty());
+        assert_eq!(desk.row(row.id).status, Status::None);
+    }
+}
+
+#[test]
 fn idle_shell_launch_is_recognized_by_process_not_title_alone() {
     let mut desk = Desk::new();
     let shell = desk.start(false);

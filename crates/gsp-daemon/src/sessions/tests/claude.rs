@@ -169,7 +169,7 @@ fn claude_in_shell_follows_only_its_process_through_switches_and_exit() {
         t.command = None;
     });
     desk.tick();
-    assert!(!desk.row(session.id).live);
+    assert_eq!(desk.row(session.id).state(), gsp_core::SessionState::Ended);
     let row = desk.row(session.id).session;
     assert_eq!(row.agent.unwrap().conversation.as_deref(), Some(a));
     assert_eq!(desk.sessions.backend.launched.get(), 1);

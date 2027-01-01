@@ -1094,8 +1094,14 @@ fn conversations() -> io::Result<()> {
     let mut settings = client.settings()?;
     settings.notifications = false;
     client.set_settings(&settings)?;
+    std::fs::write(home.join("turn"), "3")?;
     std::fs::write(&status, "failed")?;
-    wait_for(&client, |rows| rows[1].status == Status::Blocked)?;
+    wait_for(&client, |rows| {
+        rows[0].session.id == shell.id && rows[0].status == Status::Done
+    })?;
+    let view = client.viewing(shell.id)?;
+    assert_eq!(client.sidebar()?.rows[0].status, Status::None);
+    drop(view);
     settings.notifications = true;
     client.set_settings(&settings)?;
     assert!(client.take_notification()?.is_none());
@@ -1405,11 +1411,10 @@ fn stub() -> io::Result<()> {
                         .join("exit")
                         .exists();
                     let child = old.with_file_name("child").exists();
-                    let turn = if old.with_file_name("turn").exists() {
-                        2
-                    } else {
-                        1
-                    };
+                    let turn = std::fs::read_to_string(old.with_file_name("turn"))
+                        .ok()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(1);
                     let status = std::fs::read_to_string(old.with_file_name("status"))
                         .ok()
                         .map(|state| {

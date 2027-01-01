@@ -1,49 +1,7 @@
 use super::{Command, Desktop, menus::Target, view::*};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{component::input::Input, prelude::FluentBuilder, *};
-use gsp_core::{Group, Organize, Sidebar, Status};
-
-pub(super) fn marker(status: Status, colors: Colors) -> Option<AnyElement> {
-    use component::{Sizable, spinner::Spinner};
-    let (label, mark) = match status {
-        Status::None => return None,
-        Status::Working => (
-            "Working",
-            Spinner::new()
-                .with_size(px(13.))
-                .color(rgb(colors.secondary).into())
-                .into_any_element(),
-        ),
-        Status::Blocked => (
-            "Needs you",
-            div()
-                .size(px(7.))
-                .rounded_full()
-                .bg(rgb(colors.blocked))
-                .into_any_element(),
-        ),
-        Status::Done => (
-            "Finished",
-            div()
-                .size(px(7.))
-                .rounded_full()
-                .bg(rgb(colors.done))
-                .into_any_element(),
-        ),
-    };
-    Some(
-        div()
-            .id("status")
-            .size(px(14.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(mark)
-            .tooltip(move |w, cx| component::tooltip::Tooltip::new(label).build(w, cx))
-            .into_any_element(),
-    )
-}
+use gsp_core::{Group, Organize, Sidebar};
 
 pub(super) enum Item {
     Workspaces,
@@ -352,14 +310,7 @@ impl Desktop {
             .pr(px(space::MD))
             .gap(px(space::ICON_GAP))
             .rounded(px(radius::ROW))
-            .child(icon(
-                super::view::symbol(row),
-                if selected {
-                    colors.secondary
-                } else {
-                    colors.muted
-                },
-            ));
+            .child(session_icon(row, colors));
         if let Some((editing, input)) = self.sidebar.rename()
             && *editing == id
         {
@@ -377,16 +328,8 @@ impl Desktop {
             .when_some(focus, |el, handle| el.track_focus(handle))
             .group("session")
             .cursor_pointer()
-            .text_color(rgb(colors.secondary))
-            .when(selected, |el| el.text_color(rgb(colors.ink)))
-            .hover(move |el| el.bg(rgb(bg)).text_color(rgb(colors.ink)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(row.title().into_owned()),
-            )
+            .hover(move |el| el.bg(rgb(bg)))
+            .child(session_name(row, colors).flex_1().min_w_0())
             .when(pinned, |el| {
                 el.child(
                     div()
@@ -402,7 +345,7 @@ impl Desktop {
                         ),
                 )
             })
-            .children(marker(row.status, colors))
+            .children(marker(row.state(), colors))
             .child(
                 actions(("row-actions", id), "session", window, cx)
                     .absolute()

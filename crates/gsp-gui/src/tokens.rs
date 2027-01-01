@@ -55,7 +55,7 @@ pub(super) struct Colors {
     pub(super) hover: u32,
     pub(super) selected: u32,
     pub(super) edge: u32,
-    pub(super) blocked: u32,
+    pub(super) ended: u32,
     pub(super) done: u32,
     pub(super) chart: u32,
     pub(super) ready: u32,
@@ -74,24 +74,24 @@ impl Colors {
     pub fn for_theme(theme: Theme) -> Self {
         let p = theme.palette();
         // Ink mixed toward the canvas, capped at AA against the hovered selection.
-        let (secondary, muted) = match theme {
-            Theme::Dark => (0xb3b5bb, 0xa0a3ab),
-            Theme::Light => (0x50535b, 0x585b64),
-            Theme::CodeDark => (0xb0b0b0, 0xadadad),
-            Theme::CodeLight => (0x5a5a5a, 0x606060),
-            Theme::OneDark => (0xaab1be, 0xaab1be),
-            Theme::Dracula => (0xd7d7d4, 0xc4c5c3),
-            Theme::TokyoNight => (0xa5aed4, 0x98a0c3),
-            Theme::Catppuccin => (0xb1b9d4, 0xa0a6c1),
-            Theme::Gruvbox => (0xccbe9c, 0xbaae90),
-            Theme::Nord => (0xc4cad5, 0xc4cad5),
-            Theme::GithubDark => (0xc3cad0, 0xa1a7ad),
-            Theme::GithubLight => (0x43464a, 0x606366),
+        let (secondary, muted, ended) = match theme {
+            Theme::Dark => (0xb3b5bb, 0xa0a3ab, 0x818389),
+            Theme::Light => (0x50535b, 0x585b64, 0x6d7078),
+            Theme::CodeDark => (0xb0b0b0, 0xadadad, 0x878787),
+            Theme::CodeLight => (0x5a5a5a, 0x606060, 0x717171),
+            Theme::OneDark => (0xaab1be, 0xaab1be, 0x8c93a0),
+            Theme::Dracula => (0xd7d7d4, 0xc4c5c3, 0x92928f),
+            Theme::TokyoNight => (0xa5aed4, 0x98a0c3, 0x7982a8),
+            Theme::Catppuccin => (0xb1b9d4, 0xa0a6c1, 0x7e86a1),
+            Theme::Gruvbox => (0xccbe9c, 0xbaae90, 0x9c8e6c),
+            Theme::Nord => (0xc4cad5, 0xc4cad5, 0x979da8),
+            Theme::GithubDark => (0xc3cad0, 0xa1a7ad, 0x767d83),
+            Theme::GithubLight => (0x43464a, 0x606366, 0x6f7276),
         };
-        let (blocked, done, ready, edge) = match theme {
-            Theme::Dark => (0xf2b155, 0x74a8ff, 0x50ce89, 0x202123),
-            Theme::Light => (0xb26a00, 0x1f66d6, 0x087a45, 0xececef),
-            _ => (p.ansi[3], p.ansi[4], p.ansi[2], p.selected),
+        let (done, ready, edge) = match theme {
+            Theme::Dark => (0x74a8ff, 0x50ce89, 0x202123),
+            Theme::Light => (0x1f66d6, 0x087a45, 0xececef),
+            _ => (p.ansi[4], p.ansi[2], p.selected),
         };
         Self {
             ink: p.ink,
@@ -102,7 +102,7 @@ impl Colors {
             surface: p.surface,
             selected: p.selected,
             edge,
-            blocked,
+            ended,
             done,
             chart: match theme {
                 Theme::CodeDark | Theme::Gruvbox => p.ansi[12],

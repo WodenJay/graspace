@@ -131,8 +131,8 @@ pub trait Adapter {
         use gsp_core::Status;
         match state {
             "working" => Status::Working,
-            "blocked" | "error" | "failed" => Status::Blocked,
-            "done" => Status::Done,
+            "blocked" => Status::Blocked,
+            "done" | "error" | "failed" => Status::Done,
             _ => Status::None,
         }
     }

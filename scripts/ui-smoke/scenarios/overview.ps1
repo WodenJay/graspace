@@ -43,6 +43,41 @@ Invoke-Window @(
     'capture active'
     'click overview-session-2'
     'wait Notes'
+    'click kinds-2'
+    'key end'
+    'key enter'
+    'wait PS >'
+    'terminal'
+    'type exit'
+    'key enter'
+    'wait Session ended'
+    'reduce-motion'
+    foreach ($mode in 'dark','light') {
+        'click settings'
+        'click appearance'
+        "click theme-$mode"
+        'settle'
+        'key escape'
+        'settle'
+        "capture $mode-ended"
+    }
+    'click workspace-2'
+    foreach ($mode in 'light','dark') {
+        'click settings'
+        'click appearance'
+        "click theme-$mode"
+        'settle'
+        'key escape'
+        'settle'
+        'click browse'
+        'settle'
+        "capture $mode-sessions"
+        'click workspace-2'
+        'settle'
+        "capture $mode-overview"
+    }
+    'click overview-session-2'
+    'wait Notes'
 )
 Invoke-Window -Size small -Steps @(
     'wait Notes', 'click workspace-2', 'settle', 'key ctrl-shift-f6', 'key shift-tab',

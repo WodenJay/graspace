@@ -1,4 +1,4 @@
-use crate::SessionRow;
+use crate::{SessionRow, SessionState};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,17 +81,20 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
-    pub fn overview(&self, workspace: u64) -> Vec<(crate::Status, Vec<&SessionRow>)> {
-        use crate::Status;
-        [Status::Blocked, Status::Done, Status::Working, Status::None]
+    pub fn overview(&self, workspace: u64) -> Vec<(SessionState, Vec<&SessionRow>)> {
+        use SessionState::*;
+        [NeedsYou, Working, Idle]
             .into_iter()
-            .filter_map(|status| {
-                let rows: Vec<_> = self
+            .filter_map(|state| {
+                let mut rows: Vec<_> = self
                     .rows
                     .iter()
-                    .filter(|r| r.live && r.session.workspace_id == workspace && r.status == status)
+                    .filter(|r| r.session.workspace_id == workspace && r.state() == state)
                     .collect();
-                (!rows.is_empty()).then_some((status, rows))
+                if state == NeedsYou {
+                    rows.sort_by_key(|r| std::cmp::Reverse(r.updated));
+                }
+                (!rows.is_empty()).then_some((state, rows))
             })
             .collect()
     }

@@ -536,17 +536,12 @@ impl Desktop {
                         .px(px(space::MD))
                         .rounded(px(radius::ROW))
                         .hover(move |el| el.bg(rgba(colors.hover)))
-                        .child(icon(symbol(row), colors.secondary))
+                        .child(session_icon(row, colors))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(row.title().into_owned()),
-                                )
+                                .child(session_name(row, colors))
                                 .child(
                                     div()
                                         .truncate()
@@ -555,7 +550,7 @@ impl Desktop {
                                         .child(subtitle(row)),
                                 ),
                         )
-                        .children(super::workspaces::marker(row.status, colors))
+                        .children(marker(row.state(), colors))
                         .child(
                             Button::new(SharedString::from(format!("archive-{id}")))
                                 .label(if archived { "Unarchive" } else { "Archive" })

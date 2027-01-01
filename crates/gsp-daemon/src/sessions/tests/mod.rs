@@ -507,6 +507,75 @@ fn a_session_is_followed_again_after_its_viewer_breaks() {
 }
 
 #[test]
+fn overview_combines_waiting_and_finished_by_latest_activity() {
+    use gsp_core::SessionState::*;
+    let mut desk = Desk::new();
+    let waiting = desk.start(true).id;
+    let finished = desk.start(true).id;
+    desk.status("t1", "blocked", 0);
+    desk.status("t2", "done", 1);
+    desk.tick();
+    let mut sidebar = desk.sessions.sidebar().unwrap();
+    sidebar.rows.sort_by_key(|r| r.session.id);
+    sidebar.rows[0].updated = 1;
+    sidebar.rows[1].updated = 2;
+    let groups = sidebar.overview(desk.workspace.id);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].0, NeedsYou);
+    let rows: Vec<_> = groups[0]
+        .1
+        .iter()
+        .map(|r| (r.session.id, r.status))
+        .collect();
+    assert_eq!(rows, [(finished, Status::Done), (waiting, Status::Blocked)]);
+}
+
+#[test]
+fn session_state_follows_the_terminal_and_view() {
+    use gsp_core::SessionState::*;
+    let mut desk = Desk::new();
+    let id = desk.start(true).id;
+    assert_eq!(desk.row(id).state(), Idle);
+    desk.status("t1", "working", 0);
+    desk.tick();
+    assert_eq!(desk.row(id).state(), Working);
+    desk.status("t1", "blocked", 0);
+    assert_eq!(desk.tick()[0].status, Status::Blocked);
+    drop(desk.sessions.view(id).unwrap());
+    assert!(desk.tick().is_empty());
+    assert_eq!(desk.row(id).state(), NeedsYou);
+    desk.status("t1", "done", 1);
+    assert_eq!(desk.tick()[0].status, Status::Done);
+    assert_eq!(desk.row(id).state(), NeedsYou);
+    drop(desk.sessions.view(id).unwrap());
+    assert!(desk.tick().is_empty());
+    assert_eq!(desk.row(id).state(), Idle);
+    desk.status("t1", "done", 2);
+    desk.tick();
+    assert_eq!(desk.row(id).state(), NeedsYou);
+    desk.sessions.backend.live.borrow_mut().clear();
+    desk.tick();
+    assert_eq!(desk.row(id).state(), Ended);
+}
+
+#[test]
+fn a_failed_turn_is_finished_not_waiting() {
+    let mut desk = Desk::new();
+    let id = desk.start(true).id;
+    for (turn, report) in [(1, "error"), (2, "failed")] {
+        desk.status("t1", "working", turn - 1);
+        desk.tick();
+        desk.status("t1", report, turn);
+        assert_eq!(desk.tick()[0].status, Status::Done);
+        assert_eq!(desk.row(id).status, Status::Done);
+        assert_eq!(desk.sessions.running().unwrap(), 0);
+        drop(desk.sessions.view(id).unwrap());
+        assert!(desk.tick().is_empty());
+        assert_eq!(desk.row(id).status, Status::None);
+    }
+}
+
+#[test]
 fn a_finished_turn_stays_read_in_the_next_daemon() {
     let mut desk = Desk::new();
     let id = desk.start(true).id;
@@ -582,7 +651,13 @@ fn sent_messages_order_sessions_and_replies_describe_them() {
         .iter()
         .map(|(s, rows)| (*s, rows[0].session.id))
         .collect();
-    assert_eq!(groups, [(Status::Working, agent), (Status::None, other)]);
+    assert_eq!(
+        groups,
+        [
+            (gsp_core::SessionState::Working, agent),
+            (gsp_core::SessionState::Idle, other)
+        ]
+    );
 
     let thought = json!({"type":"thinking","thinking":"private"});
     let text = "First\nSecond\n**Third**\n```rust\nsecret\n```\n[Fourth](url)\nShip `it`?";

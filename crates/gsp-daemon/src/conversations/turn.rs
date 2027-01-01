@@ -84,9 +84,12 @@ impl Turn {
             .is_some_and(|a| a.finishes_on_idle())
         {
             self.working |= status == Status::Working;
-            if state.and_then(|s| s.status.as_deref()) == Some("idle") {
-                if std::mem::take(&mut self.working) {
-                    let turn = records.next_turn(row.id);
+            if status == Status::Done || state.and_then(|s| s.status.as_deref()) == Some("idle") {
+                // An explicit failure and the following idle finish the same
+                // unnumbered turn. Only new work starts another one.
+                let last = records.last_turn(row.id);
+                if std::mem::take(&mut self.working) || (status == Status::Done && last.is_none()) {
+                    let turn = last.unwrap_or_default().wrapping_add(1);
                     records.finish_turn(row.id, turn, !self.is_viewed());
                     self.status = if self.is_viewed() {
                         Status::None
