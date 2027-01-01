@@ -7,7 +7,7 @@ use index::Index;
 use jiff::{Timestamp, Zoned};
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
@@ -17,7 +17,7 @@ use std::{
 // scan, and don't keep walking the disk when no window is using history.
 pub(super) struct History {
     usage: Arc<usage::Snapshot>,
-    refresh: mpsc::SyncSender<()>,
+    refresh: mpsc::SyncSender<Vec<PathBuf>>,
     snapshot: Arc<Mutex<Option<Snapshot>>>,
 }
 
@@ -31,10 +31,11 @@ impl History {
         let worker = usage.clone();
         thread::spawn(move || {
             let mut index = None;
-            while requests.recv().is_ok() {
+            while let Ok(directories) = requests.recv() {
+                let roots = gsp_agents::HistoryRoots::new(directories);
                 let index = index.get_or_insert_with(|| Index::load(cache.clone()));
-                let changed = index.refresh(|n| worker.progress(n));
-                let result = summarize(index);
+                let changed = index.refresh(&roots, |n| worker.progress(n));
+                let result = summarize(index, &roots);
                 *published.lock().unwrap() = Some(result);
                 worker.update(index, changed);
                 thread::sleep(Duration::from_secs(2));
@@ -47,14 +48,18 @@ impl History {
         }
     }
 
-    pub fn usage(&self, workspaces: Vec<gsp_core::Workspace>) -> gsp_core::Usage {
+    pub fn usage(
+        &self,
+        directories: Vec<PathBuf>,
+        workspaces: Vec<gsp_core::Workspace>,
+    ) -> gsp_core::Usage {
         let data = self.usage.read(workspaces);
-        let _ = self.refresh.try_send(());
+        let _ = self.refresh.try_send(directories);
         data
     }
 
-    pub fn folders(&self) -> Option<Vec<HistoryFolder>> {
-        let _ = self.refresh.try_send(());
+    pub fn folders(&self, directories: Vec<PathBuf>) -> Option<Vec<HistoryFolder>> {
+        let _ = self.refresh.try_send(directories);
         self.snapshot
             .lock()
             .unwrap()
@@ -68,12 +73,12 @@ struct Snapshot {
     past: past::Past,
 }
 
-fn summarize(index: &Index) -> Snapshot {
+fn summarize(index: &Index, roots: &gsp_agents::HistoryRoots) -> Snapshot {
     let mut past = past::Past::default();
     let today = Zoned::now();
     let mut folders = HashMap::new();
     let mut directories = HashMap::new();
-    for record in index.resumable() {
+    for record in index.resumable(roots) {
         let key = directories
             .entry(&record.directory)
             .or_insert_with(|| crate::records::directory_key(&record.directory).ok());

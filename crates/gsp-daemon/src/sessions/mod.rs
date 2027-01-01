@@ -171,7 +171,19 @@ impl<B: Terminals> Sessions<B> {
         id: u64,
     ) -> io::Result<Option<Vec<gsp_core::PastConversation>>> {
         let directory = self.records.workspace(id)?.directory;
-        Ok(history.conversations(&directory, self.records.removed_conversations()))
+        Ok(history.conversations(
+            self.history_directories(),
+            &directory,
+            self.records.removed_conversations(),
+        ))
+    }
+
+    pub fn history_directories(&self) -> Vec<PathBuf> {
+        self.workspaces()
+            .into_iter()
+            .map(|w| w.directory)
+            .chain(self.records.rows().iter().map(|row| row.workspace.clone()))
+            .collect()
     }
 
     pub fn workspaces(&self) -> Vec<gsp_core::Workspace> {

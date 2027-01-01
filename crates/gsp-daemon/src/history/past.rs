@@ -43,10 +43,11 @@ impl History {
 
     pub fn conversations(
         &self,
+        directories: Vec<PathBuf>,
         directory: &Path,
         removed: &BTreeSet<String>,
     ) -> Option<Vec<PastConversation>> {
-        let _ = self.refresh.try_send(());
+        let _ = self.refresh.try_send(directories);
         let Ok(key) = crate::records::directory_key(directory) else {
             return Some(Vec::new());
         };

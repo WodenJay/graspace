@@ -399,8 +399,12 @@ fn serve(home: &Path, ready: impl FnOnce()) -> io::Result<()> {
             Request::Conversations(id) => {
                 Ok(Reply::Conversations(sessions.conversations(&history, id)?))
             }
-            Request::Usage => Ok(Reply::Usage(history.usage(sessions.workspaces()))),
-            Request::HistoryFolders => Ok(Reply::HistoryFolders(history.folders())),
+            Request::Usage => Ok(Reply::Usage(
+                history.usage(sessions.history_directories(), sessions.workspaces()),
+            )),
+            Request::HistoryFolders => Ok(Reply::HistoryFolders(
+                history.folders(sessions.history_directories()),
+            )),
             Request::Sessions => Ok(Reply::Sessions(sessions.list())),
             Request::Organize(change) => {
                 sessions.organize(change)?;

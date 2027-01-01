@@ -1,6 +1,6 @@
 use serde_json::Value;
 use std::{
-    env, fs,
+    fs,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -9,27 +9,10 @@ use std::{
 mod record;
 pub use record::{Conversation, Event};
 
-fn sessions_dir() -> Option<PathBuf> {
-    if let Some(dir) = env::var_os("PI_CODING_AGENT_SESSION_DIR") {
-        return Some(dir.into());
-    }
-    let base = env::var_os("PI_CODING_AGENT_DIR")
-        .map(PathBuf::from)
-        .or_else(|| Some(env::home_dir()?.join(".pi/agent")))?;
-    Some(base.join("sessions"))
-}
-
-fn directory(workspace: &Path) -> Option<PathBuf> {
-    if let Some(dir) = env::var_os("PI_CODING_AGENT_SESSION_DIR") {
-        return Some(dir.into());
-    }
-    let key = workspace
-        .to_str()?
-        .strip_prefix(['/', '\\'])
-        .unwrap_or(workspace.to_str()?)
-        .replace(['/', '\\', ':'], "-");
-    Some(sessions_dir()?.join(format!("--{key}--")))
-}
+mod storage;
+pub use storage::HistoryRoots;
+pub(super) use storage::standard_args;
+use storage::{Storage, directory};
 
 // Never open a path supplied by terminal output. Confirm the exact local id
 // before allowing a resume (the CLI also accepts ambiguous id prefixes).
@@ -47,7 +30,7 @@ fn find(
     let resolved = dunce::canonicalize(workspace).ok();
     let paths = [resolved.as_deref().unwrap_or(workspace), workspace];
     if let Some(cwd) = reported.filter(|cwd| !paths.contains(cwd)) {
-        // Only derive a history key until the registry confirms the report.
+        // Even a verified cross-folder report cannot select a network share.
         if !record::local(cwd) {
             return None;
         }
@@ -106,9 +89,19 @@ fn lookup_title(reader: impl BufRead) -> Option<String> {
     record::scan(reader, |_, _| {}).ok().flatten()
 }
 
-pub fn visit_history(mut add: impl FnMut(PathBuf, SystemTime, u64, bool)) {
-    let Some(root) = sessions_dir() else { return };
-    let mut pending = vec![(root, 0)];
+impl HistoryRoots {
+    pub fn visit(&self, mut add: impl FnMut(PathBuf, SystemTime, u64, bool)) {
+        for storage in self.roots() {
+            match storage {
+                Storage::Flat(dir) => visit(dir, true, &mut add),
+                Storage::Buckets(dir) => visit(dir, false, &mut add),
+            }
+        }
+    }
+}
+
+fn visit(root: &Path, flat: bool, add: &mut impl FnMut(PathBuf, SystemTime, u64, bool)) {
+    let mut pending = vec![(root.to_owned(), 0)];
     while let Some((dir, depth)) = pending.pop() {
         // A custom session directory can omit the per-workspace level.
         let subagent = depth > 1 || (depth == 1 && dir.ends_with("subagents"));
@@ -118,7 +111,7 @@ pub fn visit_history(mut add: impl FnMut(PathBuf, SystemTime, u64, bool)) {
         for entry in entries.flatten() {
             let Ok(meta) = entry.metadata() else { continue };
             let path = entry.path();
-            if meta.is_dir() {
+            if meta.is_dir() && (!flat || depth > 0 || path.ends_with("subagents")) {
                 pending.push((path, depth + 1));
             } else if meta.is_file()
                 && history_file(&path)

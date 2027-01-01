@@ -110,7 +110,12 @@ impl Observers {
         let (Batch { mut due, closed }, live) = self.batch.ready(|| backend.live())?;
         if !due.is_empty() {
             for (terminal, reports) in &mut due {
-                reports.retain(|report| from_foreground(report, terminal, &live));
+                reports.retain_mut(|report| {
+                    from_foreground(report, terminal, &live)
+                        && records
+                            .at(terminal)
+                            .is_some_and(|row| report.validate(&row.workspace))
+                });
             }
             records.observe(|records| {
                 for (terminal, reports) in due {

@@ -30,23 +30,52 @@ pub(super) fn totals(client: &Client) -> io::Result<Vec<gsp_core::UsageRow>> {
     }
 }
 
-fn usage(flat: bool) -> io::Result<()> {
+enum Storage {
+    Default,
+    Environment,
+    Global,
+    Project,
+}
+
+fn usage(storage: Storage) -> io::Result<()> {
     use serde_json::json;
     let home = Home::new()?;
     let mut command = super::daemon_command(home.path(), &env::current_exe()?)?;
     let cwd = home.path().join("work");
-    let root = if flat {
-        let root = home.path().join("custom");
-        command.env("PI_CODING_AGENT_SESSION_DIR", &root);
-        root
-    } else {
-        super::history(home.path(), &cwd, "one")
+    let global = home.path().join("adapter");
+    fs::create_dir_all(&global)?;
+    fs::create_dir_all(cwd.join(".pi"))?;
+    let configure = |dir: &std::path::Path, value: &str| {
+        fs::write(
+            dir.join("settings.json"),
+            json!({"sessionDir":value}).to_string(),
+        )
+    };
+    let root = match storage {
+        Storage::Default => super::history(home.path(), &cwd, "one")
             .parent()
             .unwrap()
-            .to_owned()
+            .to_owned(),
+        Storage::Environment => {
+            configure(&global, "ignored")?;
+            configure(&cwd.join(".pi"), "ignored")?;
+            command.env("PI_CODING_AGENT_SESSION_DIR", "custom");
+            cwd.join("custom")
+        }
+        Storage::Global => {
+            command.env_remove("PI_CODING_AGENT_DIR");
+            let agent = home.path().join(".pi/agent");
+            fs::create_dir_all(&agent)?;
+            configure(&agent, "~/custom")?;
+            home.path().join("custom")
+        }
+        Storage::Project => {
+            configure(&global, "~/ignored")?;
+            configure(&cwd.join(".pi"), "../custom")?;
+            home.path().join("custom")
+        }
     };
     fs::create_dir_all(root.join("subagents"))?;
-    fs::create_dir(&cwd)?;
     let header = |id, dir: &std::path::Path| json!({"type":"session","id":id,"cwd":dir,"timestamp":"2026-01-02T11:00:00Z"});
     let user = |id| json!({"type":"message","id":id,"timestamp":"2026-01-02T11:01:00Z","message":{"role":"user","content":"Private"}});
     let answer = |id, model, cost| json!({"type":"message","id":id,"parentId":"q","timestamp":"2026-01-02T11:02:00Z","message":{"role":"assistant","model":model,"usage":{"input":10,"output":5,"reasoning":3,"cacheRead":20,"cacheWrite":2,"cost":{"total":cost}}}});
@@ -79,6 +108,9 @@ fn usage(flat: bool) -> io::Result<()> {
     )?;
     let _daemon = super::Daemon(command.spawn()?);
     let client = connect(home.path())?;
+    if matches!(storage, Storage::Global) {
+        assert_eq!(folders(&client, 1)?[0].directory, cwd);
+    }
     let workspace = client.add_workspace(&cwd)?;
     let rows = totals(&client)?;
     assert_eq!(rows.iter().map(|r| r.tokens).sum::<u64>(), 148);
@@ -88,6 +120,7 @@ fn usage(flat: bool) -> io::Result<()> {
     let folders = client.history_folders()?.unwrap();
     assert_eq!(folders.len(), 1);
     assert_eq!(folders[0].directory, cwd);
+    assert_eq!(client.conversations(workspace.id)?.unwrap().len(), 2);
     let child_only = client.add_workspace(home.path())?;
     assert!(client.conversations(child_only.id)?.unwrap().is_empty());
     assert_eq!(
@@ -141,8 +174,10 @@ fn named_file() -> io::Result<()> {
 
 pub fn check() -> io::Result<()> {
     named_file()?;
-    usage(true)?;
-    usage(false)?;
+    usage(Storage::Project)?;
+    usage(Storage::Environment)?;
+    usage(Storage::Global)?;
+    usage(Storage::Default)?;
     let home = Home::new()?;
     let cwd = home.path().join("code");
     let root = super::history(home.path(), &cwd, "one")
