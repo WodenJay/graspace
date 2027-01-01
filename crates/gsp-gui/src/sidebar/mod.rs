@@ -1,6 +1,7 @@
 mod browse;
 mod chrome;
 mod commands;
+mod drag;
 mod dropdown;
 mod first_open;
 mod menus;
@@ -63,6 +64,7 @@ pub struct Desktop {
     leaving_quick: Option<browse::Quick>,
     hidden: bool,
     split: resize::Split,
+    drag: Option<drag::Drag>,
     scroll: UniformListScrollHandle,
 }
 
@@ -154,6 +156,7 @@ impl Desktop {
             leaving_quick: None,
             hidden: false,
             split: resize::Split::load(sidebar_path),
+            drag: None,
             scroll: Default::default(),
         };
         desktop.show_updates(client.updates().ok(), cx);
@@ -331,13 +334,12 @@ impl Desktop {
         }
     }
 
-    /// False if the session is not in the active list.
-    fn open(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let found = self.sidebar.open(id);
-        if found {
+    fn open(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar.open(id) {
             self.show(window, cx);
+        } else {
+            self.send(Command::Restore(id), cx);
         }
-        found
     }
 
     /// Selecting a session is read-only, even after a fresh core or unarchive.
@@ -494,6 +496,11 @@ impl Desktop {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if key.key == "escape" && self.cancel_drag(cx) {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         match self.sidebar.overlay() {
             Some(Overlay::Menu | Overlay::Rename) => return self.menu_key(key, window, cx),
             Some(Overlay::Quick) => return self.quick_key(key, window, cx),
@@ -563,14 +570,18 @@ mod tests {
         });
         Sidebar {
             updates_delayed: false,
-            playground_folded: false,
             temporary_playground: true,
             selected: None,
             rows: rows.collect(),
             archived: Vec::new(),
-            archived_workspaces: Vec::new(),
             undo_remove: None,
-            workspaces: Vec::new(),
+            workspaces: vec![gsp_core::Workspace {
+                id: 1,
+                directory: "/w".into(),
+                name: "w".into(),
+                folded: false,
+                archived: false,
+            }],
             selected_workspace: None,
         }
     }
@@ -646,11 +657,6 @@ mod tests {
 
         let mut sidebar = list(&[]);
         sidebar.archived = list(&[(1, "A")]).rows;
-        sidebar.workspaces.push(gsp_core::Workspace {
-            id: 1,
-            directory: "/w".into(),
-            name: "w".into(),
-        });
         let (desktop, mut cx) = offline(sidebar, cx);
         cx.update_window_entity(&desktop, |desktop, window, cx| {
             desktop.open_quick(window, cx);

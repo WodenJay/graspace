@@ -8,26 +8,12 @@ pub struct Label {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Group {
-    Pinned,
-    Workspace(u64),
-}
-
-impl SessionRow {
-    pub fn group(&self) -> Group {
-        if self.label.pinned {
-            Group::Pinned
-        } else {
-            Group::Workspace(self.session.workspace_id)
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: u64,
     pub directory: std::path::PathBuf,
     pub name: String,
+    pub folded: bool,
+    pub archived: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,13 +55,11 @@ pub enum Removal {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sidebar {
     pub updates_delayed: bool,
-    pub playground_folded: bool,
     pub temporary_playground: bool,
     pub selected: Option<u64>,
     pub rows: Vec<SessionRow>,
     pub archived: Vec<SessionRow>,
     pub workspaces: Vec<Workspace>,
-    pub archived_workspaces: Vec<Workspace>,
     pub undo_remove: Option<u64>,
     pub selected_workspace: Option<u64>,
 }
@@ -99,10 +83,13 @@ impl Sidebar {
             .collect()
     }
 
+    pub fn active_workspaces(&self) -> impl Iterator<Item = &Workspace> {
+        self.workspaces.iter().filter(|w| !w.archived)
+    }
+
     pub fn workspace(&self, id: u64) -> &Workspace {
         self.workspaces
             .iter()
-            .chain(&self.archived_workspaces)
             .find(|w| w.id == id)
             .expect("session belongs to a workspace")
     }
@@ -148,6 +135,14 @@ impl Sidebar {
         hits
     }
 
+    pub fn workspace_order(&self) -> std::collections::HashMap<u64, usize> {
+        self.workspaces
+            .iter()
+            .enumerate()
+            .map(|(i, w)| (w.id, i))
+            .collect()
+    }
+
     pub fn page(
         &self,
         archived: bool,
@@ -168,7 +163,8 @@ impl Sidebar {
             Sort::Created => hits.sort_by_key(|r| std::cmp::Reverse(r.session.id)),
             Sort::Name => hits.sort_by_cached_key(|r| r.title().to_lowercase()),
         }
-        hits.sort_by_key(|r| r.session.workspace_id);
+        let order = self.workspace_order();
+        hits.sort_by_key(|r| order[&r.session.workspace_id]);
         hits
     }
 }
@@ -181,7 +177,8 @@ pub enum Organize {
     SelectWorkspace(u64),
     Unarchive(u64),
     Select(u64),
-    TogglePlayground,
+    ToggleWorkspace(u64),
+    MoveWorkspace(u64, Option<u64>),
     SetPlaygroundDirectory(std::path::PathBuf),
     Reveal(u64),
 }

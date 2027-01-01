@@ -33,8 +33,12 @@ A directory in the **Sidebar** that its **Sessions** start in. A directory has a
 _Avoid_: Project, folder, root
 
 **Overview**:
-The page for one **Workspace**. It shows the state of its open **Sessions** first, then its past agent conversations.
+The page for one **Workspace**. It shows the state of its open **Sessions** first, then its past agent conversations. For a git repository, it also shows its **Worktrees**.
 _Avoid_: Home, dashboard
+
+**Worktree**:
+A git working tree of the repository a **Workspace** is in, including the main one. An **Agent Session** counts as working in the one where it last changed a file or ran a command.
+_Avoid_: Checkout, branch
 
 **Playground**:
 The built-in **Workspace** for throwaway **Sessions**, which uses a temporary directory by default.

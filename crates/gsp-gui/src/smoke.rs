@@ -234,6 +234,7 @@ fn check_caption(handle: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
         ("caption", HTCAPTION),
         ("quick-search", HTCLIENT),
         ("toggle-sidebar", HTCLIENT),
+        ("title-workspace", HTCLIENT),
         ("brand", HTCLIENT),
         ("sidebar-edge", HTCLIENT),
         ("top-edge", HTTOP),
@@ -439,12 +440,25 @@ pub async fn drive(
                     cx,
                 );
             })?,
+            "above" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                let (a, b) = value.split_once(' ').context("expected two elements")?;
+                let top = |id: &str| w.find(SharedString::from(id.to_owned())).bounds().top();
+                ensure!(top(a) < top(b), "expected {a} above {b}");
+                Ok(())
+            })??,
             "move-held" => {
-                let x = px(value.parse()?);
                 handle.update(cx, |_, w, cx| {
+                    let position = match value.parse() {
+                        Ok(x) => point(px(x), w.mouse_position().y),
+                        Err(_) => w
+                            .find(SharedString::from(value.to_owned()))
+                            .bounds()
+                            .center(),
+                    };
                     w.dispatch_event(
                         MouseMoveEvent {
-                            position: point(x, w.mouse_position().y),
+                            position,
                             pressed_button: Some(MouseButton::Left),
                             ..Default::default()
                         }
