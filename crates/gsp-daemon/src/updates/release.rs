@@ -34,28 +34,15 @@ pub(super) async fn check(
     progress: watch::Sender<UpdateStatus>,
 ) -> Result<Option<Download>, UpdateStatus> {
     let failed = |reason: &str| UpdateStatus::Failed(reason.into());
-    let (api, host, redirects) = match source {
+    let (api, host) = match source {
         Source::GitHub => (
             "https://api.github.com".to_owned(),
             "https://github.com".to_owned(),
-            Policy::limited(5),
         ),
-        Source::Fixture(addr) => (
-            format!("http://{addr}"),
-            format!("http://{addr}"),
-            Policy::none(),
-        ),
+        Source::Fixture(addr) => (format!("http://{addr}"), format!("http://{addr}")),
         Source::Disabled => return Err(failed("Update checks are unavailable.")),
     };
-    let client = Client::builder()
-        .https_only(matches!(source, Source::GitHub))
-        .redirect(redirects)
-        .referer(false)
-        .no_proxy()
-        .user_agent("Graspace")
-        .read_timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|_| failed("Couldn’t reach GitHub."))?;
+    let client = client(source).map_err(|_| failed("Couldn’t reach GitHub."))?;
     let Some(release) = latest(&client, &api).await.map_err(failed)? else {
         return Ok(None);
     };
@@ -77,6 +64,19 @@ pub(super) async fn check(
             version: tag.into(),
             reason: reason.into(),
         })
+}
+
+fn client(source: Source) -> reqwest::Result<Client> {
+    let builder = Client::builder();
+    let builder = match source {
+        Source::GitHub => builder.https_only(true).redirect(Policy::limited(5)),
+        _ => builder.no_proxy().redirect(Policy::none()),
+    };
+    builder
+        .referer(false)
+        .user_agent("Graspace")
+        .read_timeout(Duration::from_secs(15))
+        .build()
 }
 
 async fn latest(client: &Client, api: &str) -> Result<Option<Release>, &'static str> {
@@ -182,4 +182,40 @@ async fn download(
         },
         file,
     })
+}
+
+#[test]
+fn github_updates_use_https_proxy() {
+    use std::{env, net::TcpListener};
+
+    if env::var_os("GSP_TEST_PROXY_CHILD").is_some() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                // A direct connection must also stay on loopback.
+                let client = client(Source::GitHub).unwrap();
+                let request = latest(&client, "https://127.0.0.1:1");
+                let _ = tokio::time::timeout(Duration::from_secs(1), request).await;
+            });
+        return;
+    }
+
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let status = crate::upgrade::hidden(&env::current_exe().unwrap())
+        .arg("github_updates_use_https_proxy")
+        .env("GSP_TEST_PROXY_CHILD", "1")
+        .env_remove("https_proxy")
+        .env(
+            "HTTPS_PROXY",
+            format!("http://{}", proxy.local_addr().unwrap()),
+        )
+        .env_remove("no_proxy")
+        .env("NO_PROXY", "example.invalid")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    proxy.set_nonblocking(true).unwrap();
+    proxy.accept().expect("update check bypassed HTTPS_PROXY");
 }
