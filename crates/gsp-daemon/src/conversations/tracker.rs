@@ -108,8 +108,8 @@ impl Tracker {
         }
         if let Event::Clear { pid } = event {
             if agent.is_some_and(|a| a.reporter == Some(pid)) {
-                // pi clears on both /new and /quit. A slow quit can outlast
-                // any deadline, but only /new sends an unnamed title next.
+                // Pi clears on both /new and /quit. A slow quit can outlast
+                // any deadline, so wait for a title from the active editor.
                 self.clear = Some(
                     if gsp_agents::adapter(kind).is_ok_and(|a| a.titles_after_clear()) {
                         PendingClear::UnnamedTitle

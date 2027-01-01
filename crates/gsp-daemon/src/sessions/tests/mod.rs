@@ -973,14 +973,42 @@ fn quitting_a_used_pi_keeps_only_the_resumable_session() {
 }
 
 #[test]
+fn pi_restoring_its_title_on_exit_keeps_the_saved_output() {
+    let mut desk = Desk::new();
+    desk.save(&desk.workspace.directory, "abc", "Earlier");
+    let row = desk.start(true);
+    desk.report("t1", &desk.resume("abc"));
+    desk.report("t1", &Wire::clear());
+    desk.print("t1", "\x1b[?20");
+    desk.print("t1", "04l\x1b]0;π - work\x07");
+    desk.tick();
+    desk.sessions.stop_terminal(&row, true).unwrap();
+    desk.tick();
+
+    let rows = desk.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].session.id, row.id);
+    assert!(!rows[0].live);
+    assert_eq!(conversation(&rows[0]), Some("abc"));
+    assert_eq!(
+        crate::saved_output(desk.home.path(), row.id).unwrap(),
+        b"final"
+    );
+}
+
+#[test]
 fn an_unused_pi_continues_with_a_shell_in_place() {
     let mut desk = Desk::new();
     let row = desk.start(true);
+    let _view = desk.sessions.view(row.id).unwrap();
+    desk.print("t1", "\x1b[?2004l\x1b]0;π - work\x07");
+    desk.tick();
     desk.sessions
         .organize(Organize::Rename(row.id, "Mine".into()))
         .unwrap();
     desk.sessions.stop_terminal(&row, true).unwrap();
     desk.tick();
+    assert_eq!(desk.rows().len(), 1);
     let after = desk.row(row.id);
     assert!(after.live && after.session.agent.is_none());
     assert_eq!(after.title(), "Mine");
@@ -999,6 +1027,7 @@ fn clearing_then_exiting_keeps_only_the_first_conversation() {
     let mut desk = Desk::new();
     desk.save(&desk.workspace.directory, "abc", "Earlier");
     let old = desk.start(true);
+    desk.print("t1", "\x1b[?2004l\x1b[?2004h");
     desk.report("t1", &desk.resume("abc"));
     desk.report("t1", &Wire::clear());
     desk.print("t1", "\x1b]0;π - work\x07");
