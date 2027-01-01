@@ -33,20 +33,44 @@ function Get-UpgradeCase([string]$name) {
     $failed = $scenario -eq 'failed'
     return @{
         Mode = $app ? 'app' : ($scenario -eq 'dormant' ? 'dormant' : 'manual')
-        Fixture = $scenario -eq 'same' ? 'same' : 'changed'
+        Fixture = $scenario -in 'same', 'legacy' ? $scenario : 'changed'
         Failed = $failed
+        Pin = $failed ? '0.1.22' : $expected
         Active = $failed ? $oldTag : ($app ? $appTag : $tag)
         Dist = $failed ? 'upgrade/failed' : ($app ? $appDist : 'dist')
         Target = $failed ? $failedTag : ($app ? $appTag : $tag)
     }
 }
 
+function Invoke-Probe {
+    if ($IsWindows) {
+        $p = Start-Process ./upgrade/background.exe -NoNewWindow -Wait -PassThru
+        if ($p.ExitCode) { throw "Installer probe failed: $($p.ExitCode)" }
+    } else {
+        chmod +x ./upgrade/background
+        & ./upgrade/background
+    }
+}
+
+function Test-Fresh($daemon) {
+    $env:GSP_TEST_INSTALLER = $daemon
+    $env:GSP_TEST_UPGRADE = 'fresh'
+    Invoke-Probe
+}
+
 function Test-Upgrade($case, $oldBin, $newBin, $installer) {
     $suffix = $IsWindows ? '.exe' : ''
-    $pin = $case.Fixture -eq 'same' ? $expected : '0.1.22'
+    $pin = $case.Fixture -eq 'changed' ? '0.1.22' : $expected
     if ($case.Fixture -eq 'changed' -and $pin -eq $expected) { throw 'Expected two different core versions' }
     Write-Host "Upgrading $oldTag via $installer (herdr-core $pin -> $expected)"
-    Test-Core "$oldBin/herdr/herdr-core$suffix" $pin
+    $release = $IsMacOS ? (Get-Item $oldBin).Parent.Parent.Parent.FullName : $oldBin
+    $base = Split-Path $release
+    $runtime = $case.Fixture -eq 'legacy' ? "$oldBin/herdr" : "$base/herdr-$pin"
+    Test-Core "$runtime/herdr-core$suffix" $pin
+    if ($case.Fixture -eq 'same') {
+        $stamp = [datetime]::new(2020, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+        (Get-Item "$runtime/LICENSE").LastWriteTimeUtc = $stamp
+    }
     $env:GSP_TEST_OLD_DAEMON = "$oldBin/gsp-daemon$suffix"
     $env:GSP_TEST_NEW_DAEMON = "$newBin/gsp-daemon$suffix"
     $env:GSP_TEST_INSTALLER = (Resolve-Path $installer).Path
@@ -54,25 +78,31 @@ function Test-Upgrade($case, $oldBin, $newBin, $installer) {
     $env:GSP_TEST_FIXTURE = $case.Fixture
     $env:GSP_TEST_FAIL_AFTER_HANDOFF = $case.Failed ? '1' : '0'
     if ($case.Mode -eq 'dormant') {
-        $release = $IsMacOS ? (Get-Item $oldBin).Parent.Parent.Parent.FullName : $oldBin
         $decoy = New-Item -ItemType Directory "$release.1"
         'personal' | Set-Content "$decoy/notes.txt"
         # Only following the link would make this look like its own installation.
         @('Graspace 0.0.0-0.2', 'notes.txt') | Set-Content "$decoy/.graspace-installed"
         $type = $IsWindows ? 'Junction' : 'SymbolicLink'
         $alias = New-Item -ItemType $type -Path "$release.2" -Target $decoy.FullName
+        $outside = New-Item -ItemType Directory "$base/unrelated"
+        'keep' | Set-Content "$outside/notes.txt"
+        @('herdr-core 0.1.20', 'notes.txt') | Set-Content "$outside/.graspace-installed"
+        $runtimeAlias = New-Item -ItemType $type -Path "$base/herdr-0.1.20" -Target $outside.FullName
     }
-    if ($IsWindows) {
-        $p = Start-Process ./upgrade/background.exe -NoNewWindow -Wait -PassThru
-        if ($p.ExitCode) { throw "Live upgrade failed: $($p.ExitCode)" }
-    } else {
-        chmod +x ./upgrade/background
-        & ./upgrade/background
+    Invoke-Probe
+    if ($case.Fixture -eq 'same' -and (Get-Item "$runtime/LICENSE").LastWriteTimeUtc -ne $stamp) {
+        throw 'Matching runtime was rewritten'
     }
+    if (!$case.Failed -and (Test-Path "$newBin/herdr")) { throw 'Duplicate bundled runtime' }
     if ($case.Mode -eq 'dormant') {
         if (!(Test-Path $alias.FullName) -or (Get-Content "$decoy/notes.txt") -ne 'personal') {
             throw 'Cleanup changed an unrelated release directory or link'
         }
+        if (!(Test-Path $runtimeAlias.FullName) -or (Get-Content "$outside/notes.txt") -ne 'keep') {
+            throw 'Cleanup followed a runtime link'
+        }
+        Remove-Item -LiteralPath $runtimeAlias.FullName
+        Remove-Item -LiteralPath $outside.FullName -Recurse -Force
         Remove-Item -LiteralPath $alias.FullName
         Remove-Item -LiteralPath $decoy.FullName -Recurse -Force
     }
@@ -114,8 +144,9 @@ function Test-WindowsInstall($app, $options, [string[]]$shortcuts, $name) {
                     $options = ''
                 }
                 Invoke-Setup $setup $options
+                if ($pass -eq 1 -and $app -eq $defaultDir) { Test-Fresh "$bin/gsp-daemon.exe" }
             }
-            & "$PSScriptRoot/check.ps1" $bin
+            & "$PSScriptRoot/check.ps1" $bin -Installed
             $uninstall = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Graspace_is1'
             if (($uninstall.DisplayIcon -replace ',0$', '').Trim('"') -ne "$bin\gsp-gui.exe") { throw 'Wrong uninstall icon' }
             foreach ($folder in $links.Keys) {
@@ -127,7 +158,7 @@ function Test-WindowsInstall($app, $options, [string[]]$shortcuts, $name) {
                 }
             }
         }
-        Test-Core "$bin/herdr/herdr-core.exe" ($case.Failed ? '0.1.22' : $expected)
+        Test-Core "$app/herdr-$($case.Pin)/herdr-core.exe" $case.Pin
     } finally {
         # A broken upgrade may have fallen back to the default directory.
         foreach ($location in $locations) {
@@ -150,6 +181,7 @@ try {
         Test-WindowsInstall $custom "$dir /TASKS=startmenuicon,desktopicon" @('Programs', 'Desktop')
         Test-WindowsInstall $custom "$dir /MERGETASKS=!startmenuicon,!desktopicon" @()
         Test-WindowsInstall $custom "$dir /TASKS=desktopicon" 'Desktop' dormant
+        Test-WindowsInstall $custom "$dir /TASKS=desktopicon" 'Desktop' legacy
         Test-WindowsInstall $custom "$dir /TASKS=desktopicon" 'Desktop' same
         Test-WindowsInstall $custom "$dir /MERGETASKS=!startmenuicon,!desktopicon" @() changed
         Test-WindowsInstall $custom "$dir /TASKS=startmenuicon,desktopicon" @('Programs', 'Desktop') failed
@@ -160,7 +192,7 @@ try {
         $platform = $IsMacOS ? 'macos-arm64' : 'linux-x64'
         $name = "Graspace-$tag-$platform"
         tar -xzf "dist/$name.tar.gz" -C $root
-        foreach ($scenario in 'fresh', 'dormant', 'same', 'changed', 'failed', 'app-same', 'app-changed', 'app-failed') {
+        foreach ($scenario in 'fresh', 'dormant', 'legacy', 'same', 'changed', 'failed', 'app-same', 'app-changed', 'app-failed') {
             $case = Get-UpgradeCase $scenario
             $active = $case.Active
             $env:HOME = (New-Item -ItemType Directory "$root/$scenario").FullName
@@ -170,6 +202,7 @@ try {
             $subdir = $IsMacOS ? '/Graspace.app/Contents/MacOS' : ''
             if ($scenario -eq 'fresh') {
                 & "$root/$name/install.sh"
+                Test-Fresh "$releases/$active$subdir/gsp-daemon"
             } else {
                 $old = "Graspace-$oldTag-$platform"
                 tar -xzf "upgrade/$($case.Fixture)/$old.tar.gz" -C $env:HOME
@@ -188,7 +221,7 @@ try {
             $expectedTarget = $IsMacOS ? "$releases/$active/Graspace.app" : "$releases/$active/gsp-gui"
             if ($target -ne $expectedTarget -or !(Test-Path $target)) { throw "Broken install link: $link -> $target" }
             $bin = "$releases/$active$subdir"
-            & "$PSScriptRoot/check.ps1" "$releases/$active"
+            & "$PSScriptRoot/check.ps1" "$releases/$active" -Installed
             if ($IsLinux) {
                 $entry = "$env:XDG_DATA_HOME/applications/dev.graspace.desktop"
                 $icon = "$env:XDG_DATA_HOME/icons/hicolor/512x512/apps/dev.graspace.png"
@@ -197,7 +230,7 @@ try {
                     (Get-Item $icon).ResolvedTarget -ne "$bin/graspace.png") { throw 'Broken desktop launcher' }
             }
             if ($IsLinux -and (ldd "$bin/gsp-gui" | Select-String 'not found')) { throw 'Missing GUI library' }
-            Test-Core "$bin/herdr/herdr-core" ($case.Failed ? '0.1.22' : $expected)
+            Test-Core "$releases/herdr-$($case.Pin)/herdr-core" $case.Pin
         }
     }
 } finally {

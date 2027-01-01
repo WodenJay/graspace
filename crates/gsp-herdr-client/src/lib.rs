@@ -12,7 +12,7 @@ use std::{
 };
 pub use viewer::{Output, Viewer};
 
-const VERSION: &str = include_str!("../version.txt").trim_ascii();
+pub const VERSION: &str = include_str!("../version.txt").trim_ascii();
 
 // Override an existing variable where possible so terminal.run can restore it.
 pub fn config_variable() -> &'static str {

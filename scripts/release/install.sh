@@ -29,10 +29,40 @@ if [ -L "$root" ] || [ -L "$root/.graspace-installed" ] || [ -L "$root/graspace-
     exit 1
 fi
 mkdir -p "$(dirname "$root")" "$(dirname "$link")"
+pin='@PIN@'
+runtime="$(dirname "$root")/herdr-$pin"
+if [ -n "$pin" ]; then
+    if [ -L "$runtime" ]; then
+        printf 'Cannot install through a link in %s\n' "$runtime" >&2
+        exit 1
+    elif [ ! -d "$runtime" ]; then
+        stage=$(mktemp -d "$runtime.XXXXXX")
+        trap 'rm -rf "$stage"' EXIT
+        cp -R "$src/herdr/." "$stage/"
+        mv "$stage" "$runtime"
+    else
+        # Check the package's own inventory, never paths from the destination.
+        receipt="$runtime/.graspace-installed"
+        if [ ! -f "$receipt" ]; then receipt="$runtime/graspace-files.txt"; fi
+        [ ! -L "$receipt" ] && cmp -s "$src/herdr/graspace-files.txt" "$receipt" || exit 1
+        tail -n +2 "$src/herdr/graspace-files.txt" | while IFS= read -r file; do
+            [ ! -L "$runtime/$file" ] || exit 1
+            if [ -d "$src/herdr/$file" ]; then
+                [ -d "$runtime/$file" ] || exit 1
+            else
+                [ -f "$runtime/$file" ] && cmp -s "$src/herdr/$file" "$runtime/$file" || exit 1
+            fi
+        done
+        [ -x "$runtime/herdr-core" ] || exit 1
+    fi
+fi
 if [ ! -d "$root" ]; then
     stage=$(mktemp -d "$root.XXXXXX")
     trap 'rm -rf "$stage"' EXIT
-    cp -R "$src/." "$stage/"
+    for item in "$src"/*; do
+        if [ -n "$pin" ] && [ "$item" = "$src/herdr" ]; then continue; fi
+        cp -R "$item" "$stage/"
+    done
     mv "$stage" "$root"
 fi
 cd "$HOME"
@@ -66,6 +96,9 @@ if [ ! -d "$src/Graspace.app" ]; then
     mv -f "$entry" "$desktop"
 fi
 if [ -f "$root/graspace-files.txt" ]; then
-    mv "$root/graspace-files.txt" "$root/.graspace-installed" || :
+    mv "$root/graspace-files.txt" "$root/.graspace-installed"
+fi
+if [ -n "$pin" ] && [ ! -e "$runtime/.graspace-installed" ]; then
+    mv "$runtime/graspace-files.txt" "$runtime/.graspace-installed"
 fi
 printf 'Installed %s\n' "$link"

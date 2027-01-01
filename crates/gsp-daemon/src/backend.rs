@@ -66,6 +66,27 @@ pub fn set_detached_size(home: &Path, (cols, rows): (u16, u16)) -> io::Result<()
     super::save(&file, text.into_bytes())
 }
 
+// Recovery must launch the previous package's pin, even when the new
+// daemon was built for a different one. Legacy packages have no pin file.
+fn runtime(daemon: &Path, recovering: bool) -> io::Result<PathBuf> {
+    let dir = match fs::read_to_string(daemon.with_file_name("herdr-version.txt")) {
+        Ok(pin) => {
+            let pin = pin.trim();
+            if !recovering && pin != gsp_herdr_client::VERSION {
+                return Err(io::Error::other("unexpected herdr-core pin"));
+            }
+            let version = semver::Version::parse(pin).map_err(io::Error::other)?;
+            super::cleanup::release(daemon)
+                .and_then(Path::parent)
+                .ok_or(io::ErrorKind::InvalidData)?
+                .join(format!("herdr-{version}"))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => daemon.with_file_name("herdr"),
+        Err(e) => return Err(e),
+    };
+    Ok(dir.join(format!("herdr-core{}", env::consts::EXE_SUFFIX)))
+}
+
 impl Backend {
     pub fn start(
         home: &Path,
@@ -141,10 +162,7 @@ impl Backend {
     ) -> io::Result<Self> {
         let binary = match env::var_os("GSP_HERDR") {
             Some(file) => PathBuf::from(file),
-            None => previous
-                .unwrap_or(&env::current_exe()?)
-                .with_file_name("herdr")
-                .join(format!("herdr-core{}", env::consts::EXE_SUFFIX)),
+            None => runtime(previous.unwrap_or(&env::current_exe()?), previous.is_some())?,
         };
         let config = owner.with_file_name(CONFIG);
         let dir = config.join("herdr-core");
