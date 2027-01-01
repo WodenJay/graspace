@@ -389,9 +389,8 @@ fn playground_resume() -> io::Result<()> {
     let session = client.create_agent(PLAYGROUND)?;
     let original = &session.workspace;
     assert_eq!(original, &alias.join("graspace-playground"));
-    let resolved = target.join("graspace-playground");
-    #[cfg(unix)]
-    let resolved = resolved.canonicalize()?;
+    // Resolve the entire path, including short ancestors like RUNNER~1 on CI.
+    let resolved = dunce::canonicalize(target.join("graspace-playground"))?;
     saved_in(home, &resolved, "abc", "Try it")?;
     let cwd = STANDARD.encode(resolved.to_str().unwrap());
     let wire = report(&format!("argv=cGk=,LS1zZXNzaW9u,YWJj:cwd={cwd}"));
@@ -404,6 +403,7 @@ fn playground_resume() -> io::Result<()> {
     )?;
     emit(home, &session.terminal, &wire)?;
     wait_for(&client, |rows| rows[0].title() == "Try it")?;
+    assert_eq!(client.sidebar()?.rows[0].session.workspace, *original);
     client.organize(SetPlaygroundDirectory(home.to_owned()))?;
     client.organize(TogglePlayground)?;
     client.quit_all()?;

@@ -45,6 +45,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppl
 embed-resource = "3"
 
 [dev-dependencies]
+dunce = "1"
 gsp-terminal = { path = "../gsp-terminal" }
 base64 = "0.22"
 

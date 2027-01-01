@@ -3384,6 +3384,7 @@ name = "gsp-daemon"
 version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
+ "dunce",
  "embed-resource",
  "flate2",
  "futures-lite",
