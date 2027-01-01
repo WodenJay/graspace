@@ -13,6 +13,7 @@ ui-smoke = []
 upgrade-fixture = []
 
 [dependencies]
+dunce = "1"
 jiff = "0.2"
 gsp-agents = { path = "../gsp-agents" }
 gsp-core = { path = "../gsp-core" }
@@ -52,7 +53,6 @@ embed-resource = "3"
 [dev-dependencies]
 zstd = "0.13"
 rusqlite = { version = "0.37", features = ["bundled"] }
-dunce = "1"
 gsp-terminal = { path = "../gsp-terminal" }
 base64 = "0.22"
 

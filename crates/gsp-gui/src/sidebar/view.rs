@@ -92,6 +92,18 @@ fn chrome_text_meets_wcag_aa_even_on_selection() {
                 "syntax {theme:?} {fg:x}"
             );
         }
+        for fg in colors.file_status() {
+            for base in [colors.side, colors.selected] {
+                let hovered = u32::from(rgb(base).blend(rgba(colors.hover))) >> 8;
+                for bg in [base, hovered] {
+                    let (a, b) = (luminance(fg), luminance(bg));
+                    assert!(
+                        (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                        "{theme:?}: {fg:x} on {bg:x}"
+                    );
+                }
+            }
+        }
         for fg in colors.lanes {
             let (a, b) = (luminance(fg), luminance(colors.pane));
             assert!(

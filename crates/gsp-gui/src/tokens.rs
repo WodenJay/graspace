@@ -78,20 +78,39 @@ pub(super) fn luminance(color: u32) -> f64 {
 
 impl Colors {
     pub fn syntax(self) -> [u32; 6] {
-        use gpui_kit::rgb;
-        let bg = luminance(self.pane);
-        self.lanes.map(|accent| {
-            // Graph strokes need only 3:1. Keep the hue, but move text toward ink until AA.
-            for step in 0..10 {
-                let tint =
-                    u32::from(rgb(accent).blend(rgb(self.ink).opacity(step as f32 / 10.))) >> 8;
-                let fg = luminance(tint);
-                if (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05) >= 4.5 {
-                    return tint;
-                }
-            }
-            self.ink
+        self.lanes.map(|accent| self.readable(accent, &[self.pane]))
+    }
+
+    pub fn file_status(self) -> [u32; 2] {
+        use gpui_kit::{rgb, rgba};
+        let hover = |bg| u32::from(rgb(bg).blend(rgba(self.hover))) >> 8;
+        [self.lanes[1], self.lanes[2]].map(|accent| {
+            self.readable(
+                accent,
+                &[
+                    self.side,
+                    self.selected,
+                    hover(self.side),
+                    hover(self.selected),
+                ],
+            )
         })
+    }
+
+    fn readable(self, accent: u32, backgrounds: &[u32]) -> u32 {
+        use gpui_kit::rgb;
+        // Graph strokes need only 3:1. Keep the hue, but move text toward ink until AA.
+        for step in 0..10 {
+            let tint = u32::from(rgb(accent).blend(rgb(self.ink).opacity(step as f32 / 10.))) >> 8;
+            let fg = luminance(tint);
+            if backgrounds.iter().all(|&color| {
+                let bg = luminance(color);
+                (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05) >= 4.5
+            }) {
+                return tint;
+            }
+        }
+        self.ink
     }
 
     pub fn usage_scale(self) -> [u32; 5] {

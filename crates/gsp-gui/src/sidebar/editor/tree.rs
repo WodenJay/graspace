@@ -93,10 +93,20 @@ impl Desktop {
             name,
             folder,
             ignored,
+            chooser,
+            status,
         } = &browser.rows[i];
+        if *chooser {
+            return self.tree_choice(key.0, i, w, cx).into_any_element();
+        }
         let root = key.1.as_os_str().is_empty();
         let expanded = browser.expanded.contains(key);
-        let color = if *ignored { colors.ended } else { colors.ink };
+        let color = match status {
+            Some(gsp_core::FileStatus::New) => colors.file_status()[0],
+            Some(gsp_core::FileStatus::Changed) => colors.file_status()[1],
+            None if *ignored => colors.ended,
+            None => colors.ink,
+        };
         let id = if root {
             format!("files-{}", key.0)
         } else {
@@ -130,9 +140,12 @@ impl Desktop {
             .rounded(px(radius::ROW))
             .when(root, |el| el.font_weight(FontWeight::MEDIUM))
             .when(!root, |el| el.text_size(px(type_size::DETAIL)))
-            .when(browser.current().is_some_and(|tab| tab.key == *key), |el| {
-                el.bg(rgb(colors.selected))
-            })
+            .when(
+                browser
+                    .current()
+                    .is_some_and(|tab| browser.matches(tab, key)),
+                |el| el.bg(rgb(colors.selected)),
+            )
             .when(focused && w.last_input_was_keyboard(), |el| {
                 el.border_1().border_color(rgb(colors.chart))
             })
@@ -166,6 +179,7 @@ impl Desktop {
                 this.editor.selected = i;
                 this.activate_entry(e.click_count() >= 2, w, cx);
             }))
+            .into_any_element()
     }
 
     fn activate_entry(&mut self, keep: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -173,16 +187,26 @@ impl Desktop {
         let Some(row) = browser.rows.get(browser.selected) else {
             return;
         };
+        if row.chooser {
+            let id = row.key.0;
+            self.choose_tree(id, w, cx);
+            return;
+        }
         if row.folder {
             if !browser.expanded.remove(&row.key) {
                 browser.expanded.insert(row.key.clone());
             }
-        } else if let Some(i) = browser.tabs.iter().position(|t| t.key == row.key) {
+        } else if let Some(i) = browser
+            .tabs
+            .iter()
+            .position(|t| browser.matches(t, &row.key))
+        {
             self.select_tab(i, keep, w, cx);
             return;
         } else {
             let tab = Tab {
                 key: row.key.clone(),
+                tree: browser.tree(row.key.0).cloned(),
                 preview: !keep,
                 content: None,
                 edits: Default::default(),
@@ -217,16 +241,21 @@ impl Desktop {
             "end" => last,
             "down" => (i + 1).min(last),
             "up" => i.saturating_sub(1),
+            "left" if row.chooser => i - 1,
             "left" if !expanded => browser.rows[..i]
                 .iter()
                 .rposition(|r| {
-                    r.key.0 == row.key.0 && Some(r.key.1.as_path()) == row.key.1.parent()
+                    !r.chooser
+                        && r.key.0 == row.key.0
+                        && Some(r.key.1.as_path()) == row.key.1.parent()
                 })
                 .unwrap_or(i),
             "right" if expanded => browser
                 .rows
                 .get(i + 1)
-                .filter(|r| r.key.0 == row.key.0 && r.key.1.parent() == Some(&row.key.1))
+                .filter(|r| {
+                    r.key.0 == row.key.0 && (r.chooser || r.key.1.parent() == Some(&row.key.1))
+                })
                 .map_or(i, |_| i + 1),
             "right" if !row.folder => return,
             "enter" | "space" | "left" | "right" => {

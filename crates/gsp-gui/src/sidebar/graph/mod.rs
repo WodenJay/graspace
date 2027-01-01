@@ -1,6 +1,7 @@
 mod details;
 mod diff;
 mod layout;
+pub(super) use layout::assign_colors;
 mod paint;
 mod rows;
 
@@ -17,7 +18,7 @@ const WIDTH: f32 = 1180.;
 #[derive(Default)]
 pub(super) struct Graphs {
     pages: HashMap<u64, Page>,
-    colors: HashMap<PathBuf, usize>,
+    pub(super) colors: HashMap<PathBuf, usize>,
     pub poll: Option<Task<()>>,
 }
 

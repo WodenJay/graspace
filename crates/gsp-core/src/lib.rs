@@ -318,7 +318,17 @@ pub enum Reply {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileTree {
+    pub path: PathBuf,
+    pub directory: PathBuf,
+    pub name: String,
+    pub base: bool,
+    pub own: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileEntry {
+    pub status: Option<FileStatus>,
     pub name: String,
     pub folder: bool,
     pub ignored: bool,
@@ -351,6 +361,12 @@ pub type Revision = [u8; 32];
 pub enum Save {
     Saved(Document),
     Changed(Revision),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileStatus {
+    New,
+    Changed,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]

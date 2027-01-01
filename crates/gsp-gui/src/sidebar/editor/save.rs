@@ -1,4 +1,4 @@
-use super::{Desktop, Preview};
+use super::{Desktop, Preview, location};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
@@ -38,7 +38,7 @@ impl Desktop {
         }
         tab.edits.saving = true;
         let text = state.read(cx).value();
-        let key = tab.key.clone();
+        let key = location(&tab.key, tab.tree.as_ref());
         let client = self.client.clone();
         let expected = overwrite.unwrap_or(original.revision);
         cx.spawn_in(w, async move |this, cx| {
@@ -46,6 +46,9 @@ impl Desktop {
                 .background_executor()
                 .spawn(async move {
                     let result = client.files().and_then(|mut files| {
+                        if key.1.is_absolute() {
+                            files.trees(key.0)?;
+                        }
                         files.save(key.0, &key.1, &original, &text, expected)
                     });
                     (key, text, result)
@@ -56,7 +59,7 @@ impl Desktop {
                     .editor
                     .tabs
                     .iter()
-                    .position(|t| t.key == key && t.edits.saving)
+                    .position(|t| t.edits.saving && location(&t.key, t.tree.as_ref()) == key)
                 else {
                     return;
                 };
@@ -101,7 +104,8 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = self.editor.tabs[i].key.clone();
+        let tab = &self.editor.tabs[i];
+        let key = location(&tab.key, tab.tree.as_ref());
         let name = key.1.file_name().unwrap_or_default().to_string_lossy();
         let (title, message, discard, confirm) = if overwrite.is_some() {
             (
@@ -134,7 +138,12 @@ impl Desktop {
                 button(id, label).on_click(move |_, w, cx| {
                     w.close_dialog(cx);
                     let _ = view.update(cx, |this, cx| {
-                        let Some(i) = this.editor.tabs.iter().position(|t| t.key == key) else {
+                        let Some(i) = this
+                            .editor
+                            .tabs
+                            .iter()
+                            .position(|t| location(&t.key, t.tree.as_ref()) == key)
+                        else {
                             return;
                         };
                         if save {
