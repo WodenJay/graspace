@@ -219,7 +219,6 @@ impl Observers {
                         &terminal,
                         seen,
                         &live,
-                        now,
                         |row| {
                             let kind = row.agent.as_ref().map(|a| a.kind);
                             if messages.as_ref().map(|m| m.0) != kind {
@@ -294,10 +293,7 @@ impl Observers {
                 let registry = accepted.get_or_insert_with(|| terminals.accepted());
                 accepted_offset(registry, terminal, report)
             });
-            if !reports.is_empty()
-                || (periodic && (row.agent.is_some() || observer.query.due()))
-                || observer.tracker.due(now)
-            {
+            if !reports.is_empty() || (periodic && (row.agent.is_some() || observer.query.due())) {
                 self.due.push((terminal.clone(), reports));
             }
         }
@@ -431,20 +427,27 @@ impl Inbox {
         let pending = std::mem::take(&mut self.pending);
         let events = events.into_iter().map(|event| (now, event));
         for (since, event) in pending.into_iter().chain(events) {
-            if matches!(
-                event.1,
-                Report::Title(_)
-                    | Report::TerminalTitle(_)
-                    | Report::ShellTitle(_)
-                    | Report::Activity { .. }
-            ) {
-                reports.push(event);
-            } else if let Some(offset) = offset(&event.1) {
-                if offset > self.offset {
-                    self.offset = offset;
-                    reports.push(event);
+            match event.1 {
+                Report::Clear { .. } | Report::Resume { .. } => {
+                    if let Some(offset) = offset(&event.1) {
+                        if offset > self.offset {
+                            self.offset = offset;
+                            reports.push(event);
+                        }
+                        continue;
+                    }
                 }
-            } else if now.duration_since(since) < Duration::from_secs(1) {
+                // Keep pi's unnamed title behind its clear while the registry catches up.
+                Report::Title(None)
+                    if self.pending.iter().any(|(_, (kind, report))| {
+                        *kind == event.0 && matches!(report, Report::Clear { .. })
+                    }) => {}
+                _ => {
+                    reports.push(event);
+                    continue;
+                }
+            }
+            if now.duration_since(since) < Duration::from_secs(1) {
                 if self.pending.len() == 16 {
                     self.pending.remove(0);
                 }

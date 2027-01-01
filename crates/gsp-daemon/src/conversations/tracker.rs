@@ -2,8 +2,6 @@ use super::turn::Turn;
 use crate::{backend::Live, foreground::Foreground, records::Records};
 use gsp_agents::Identity;
 use gsp_core::{Agent, Notification, Session};
-use gsp_herdr_client::LiveTerminal;
-use std::time::{Duration, Instant};
 
 /// A report that came from the terminal's agent.
 pub enum Event {
@@ -34,16 +32,11 @@ pub struct Seen {
 /// Decides what one terminal's reports and state mean for its session.
 #[derive(Default)]
 pub struct Tracker {
-    clear: Option<Instant>,
+    cleared: bool,
     pub turn: Turn,
 }
 
 impl Tracker {
-    /// Whether to check again even without a new report.
-    pub fn due(&self, now: Instant) -> bool {
-        self.clear.is_some_and(|at| at <= now)
-    }
-
     /// `sent` tells whether the user sent a message in the session since the last check.
     pub fn check(
         &mut self,
@@ -51,7 +44,6 @@ impl Tracker {
         terminal: &str,
         Seen { foreground, events }: Seen,
         live: &Live,
-        now: Instant,
         sent: impl FnOnce(&Session) -> bool,
     ) -> Option<Notification> {
         let state = live.get(terminal);
@@ -60,10 +52,11 @@ impl Tracker {
             && let Some(owner) = foreground.owner()
         {
             for event in events {
-                self.report(records, terminal, event, owner, live, now);
+                self.report(records, terminal, event, owner, live);
             }
+        } else if matches!(foreground, Foreground::Prompt | Foreground::Busy) {
+            self.cleared = false;
         }
-        self.finish_clear(records, terminal, state, foreground, now);
 
         // The terminal can belong to another row by now.
         let row = records.at(terminal)?.clone();
@@ -87,16 +80,16 @@ impl Tracker {
         (kind, event): (gsp_core::AgentKind, Event),
         owner: u32,
         live: &Live,
-        now: Instant,
     ) {
         let agent = records.at(terminal).and_then(|row| row.agent.as_ref());
         if agent.is_some_and(|a| a.kind != kind) {
             return;
         }
         if let Event::Clear { pid } = event {
-            // Both /new and /quit clear the resume command. Let exit win.
+            // Both /new and /quit clear the resume command. A slow quit can
+            // stay in the foreground indefinitely, so wait for a fresh title.
             if agent.is_some_and(|a| a.reporter == Some(pid)) {
-                self.clear = Some(now + Duration::from_millis(900));
+                self.cleared = true;
             }
             return;
         }
@@ -127,8 +120,21 @@ impl Tracker {
                     agent.title = Some(title);
                 }
             }
+            Event::Title(None) if self.cleared => {
+                self.cleared = false;
+                let reporter = agent.reporter;
+                records.new_conversation(
+                    terminal,
+                    Agent {
+                        kind,
+                        reporter,
+                        ..Default::default()
+                    },
+                    None,
+                );
+            }
             Event::Title(name) => {
-                if self.clear.is_none() && name.is_some() && agent.duplicate.is_none() {
+                if !self.cleared && name.is_some() && agent.duplicate.is_none() {
                     agent.title = name;
                 }
             }
@@ -136,7 +142,7 @@ impl Tracker {
                 if agent.reporter.is_some_and(|previous| previous != pid) {
                     return;
                 }
-                self.clear = None;
+                self.cleared = false;
                 let incoming = Agent {
                     kind: agent.kind,
                     conversation: Some(identity.id),
@@ -167,41 +173,13 @@ impl Tracker {
             Event::Clear { .. } => unreachable!(),
         }
     }
-
-    fn finish_clear(
-        &mut self,
-        records: &mut Records,
-        terminal: &str,
-        state: Option<&LiveTerminal>,
-        foreground: Foreground,
-        now: Instant,
-    ) {
-        let Some(agent) = records.at(terminal).and_then(|row| row.agent.as_ref()) else {
-            return;
-        };
-        let reporter = agent.reporter;
-        let kind = agent.kind;
-        if matches!(foreground, Foreground::Prompt | Foreground::Busy) {
-            self.clear = None;
-        }
-        if self.due(now) {
-            self.clear = None;
-            if state.is_some() {
-                let agent = Agent {
-                    kind,
-                    reporter,
-                    ..Default::default()
-                };
-                records.new_conversation(terminal, agent, None);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use gsp_core::{Organize::*, Status};
+    use gsp_herdr_client::LiveTerminal;
 
     const PID: u32 = 30;
 
@@ -209,7 +187,6 @@ mod tests {
         records: Records,
         tracker: Tracker,
         live: Live,
-        now: Instant,
     }
 
     impl Fixture {
@@ -229,7 +206,6 @@ mod tests {
                 records,
                 tracker: Tracker::default(),
                 live: Live::new(),
-                now: Instant::now(),
             };
             fixture.set("a", Some(false), "idle", 0);
             fixture.set("b", Some(false), "idle", 0);
@@ -253,7 +229,6 @@ mod tests {
         }
 
         fn check(&mut self, terminal: &str, events: Vec<Event>) -> Option<Notification> {
-            let (records, now) = (&mut self.records, self.now);
             let prompt = self.live.get(terminal).and_then(|t| t.at_root) == Some(true);
             let foreground = if prompt {
                 Foreground::Prompt
@@ -264,7 +239,7 @@ mod tests {
                 }
             };
             self.tracker.check(
-                records,
+                &mut self.records,
                 terminal,
                 Seen {
                     foreground,
@@ -274,7 +249,6 @@ mod tests {
                         .collect(),
                 },
                 &self.live,
-                now,
                 |_| false,
             )
         }
@@ -359,8 +333,7 @@ mod tests {
         f.records.organize(Rename(1, "Mine".into())).unwrap();
         f.check("a", clear());
         assert_eq!(f.ids(), [1, 2], "wait in case the agent is exiting");
-        f.now += Duration::from_secs(1);
-        f.check("a", vec![]);
+        f.check("a", vec![Event::Title(None)]);
         assert_eq!(f.ids(), [1, 2, 3]);
         assert_eq!(f.records.at("a").unwrap().id, 3);
         assert_eq!(f.records.label(1).name.as_deref(), Some("Mine"));
@@ -374,7 +347,6 @@ mod tests {
         f.check("b", conversation("x"));
         f.check("b", clear());
         f.set("b", Some(true), "idle", 0);
-        f.now += Duration::from_secs(1);
         f.check("b", vec![]);
         assert_eq!(f.ids(), [1, 2]);
         assert_eq!(f.agent(2).conversation.as_deref(), Some("x"));

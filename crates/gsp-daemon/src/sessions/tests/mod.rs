@@ -230,7 +230,7 @@ fn an_agent_hidden_behind_the_shell_can_clear_its_conversation() {
     desk.report("t1", &desk.resume("abc"));
     assert_eq!(conversation(&desk.row(shell.id)), Some("abc"));
     desk.report("t1", &Wire::clear());
-    desk.tick();
+    desk.print("t1", "\x1b]0;π - work\x07");
     desk.tick();
     let rows = desk.rows();
     assert_eq!(rows.len(), 2);
@@ -936,6 +936,29 @@ fn reopening_checks_the_reported_conversation_before_launch() {
 }
 
 #[test]
+fn quitting_a_used_pi_keeps_only_the_resumable_session() {
+    let mut desk = Desk::new();
+    desk.save(&desk.workspace.directory, "abc", "Earlier");
+    let other = desk.start(false);
+    let row = desk.start(true);
+    desk.report(&row.terminal, &desk.resume("abc"));
+    desk.check_exit(&row, true);
+    let resumed = desk.sessions.reopen(row.id, true, None).unwrap().unwrap();
+    desk.report(&resumed.terminal, &desk.resume("abc"));
+    desk.report(&resumed.terminal, &Wire::clear());
+    // pi can still be shutting down long after clearing the resume command.
+    desk.now += Duration::from_secs(5);
+    desk.tick();
+    assert!(desk.row(row.id).live);
+    desk.check_exit(&resumed, true);
+    let rows = desk.rows();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].session.id, other.id);
+    assert_eq!(rows[1].session.id, row.id);
+    assert_eq!(conversation(&rows[1]), Some("abc"));
+}
+
+#[test]
 fn an_unused_pi_continues_with_a_shell_in_place() {
     let mut desk = Desk::new();
     let row = desk.start(true);
@@ -964,7 +987,7 @@ fn clearing_then_exiting_keeps_only_the_first_conversation() {
     let old = desk.start(true);
     desk.report("t1", &desk.resume("abc"));
     desk.report("t1", &Wire::clear());
-    desk.tick();
+    desk.print("t1", "\x1b]0;π - work\x07");
     desk.tick();
     desk.sessions.stop_terminal(&old, true).unwrap();
     desk.tick();
@@ -1022,8 +1045,13 @@ fn a_new_conversation_leaves_the_old_one_ended() {
     desk.report("t1", &abc);
     let rename = Organize::Rename(old, "Mine".into());
     desk.sessions.organize(rename).unwrap();
-    desk.report("t1", &Wire::clear());
+    // The new session's title can arrive before herdr-core confirms the clear.
+    let clear = Wire::clear();
+    desk.print("t1", &clear.text(AGENT));
+    desk.print("t1", "\x1b]0;π - work\x07");
     desk.tick();
+    assert_eq!(desk.rows().len(), 1);
+    desk.accept("t1", &clear);
     desk.tick();
     let rows = desk.rows();
     assert_eq!(rows.len(), 2);
