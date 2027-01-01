@@ -24,6 +24,7 @@ type Printed = Rc<RefCell<VecDeque<io::Result<Vec<u8>>>>>;
 struct Fake {
     screens: PathBuf,
     reject: bool,
+    stuck: bool,
     suspended: Option<u32>,
     listing: RefCell<Value>,
     queries: Cell<u32>,
@@ -102,6 +103,9 @@ impl Terminals for Fake {
     }
 
     fn stop_session(&self, row: &Session, _: bool) -> io::Result<bool> {
+        if self.stuck {
+            return Err(io::Error::other("stop failed"));
+        }
         self.live.borrow_mut().remove(&row.terminal);
         fs::write(
             self.screens.join(format!("{}.snap", row.terminal)),
@@ -201,6 +205,25 @@ fn typed_pi_keeps_resume_when_its_first_report_is_unreadable() {
     let after = desk.row(row.id);
     assert!(!after.live && after.session.agent.is_some());
     assert_eq!(conversation(&after), None);
+}
+
+#[test]
+fn a_shell_that_cannot_stop_does_not_swallow_a_notification() {
+    let mut desk = Desk::new();
+    let shell = desk.start(false).id;
+    desk.enter_pi();
+    desk.report("t1", &desk.resume("missing"));
+    let agent = desk.start(true).id;
+    desk.sessions.backend.stuck = true;
+    desk.set("t1", |t| t.at_root = Some(true));
+    desk.status("t2", "done", 1);
+    let heard: Vec<_> = desk.tick().iter().map(|n| n.session).collect();
+    assert_eq!(heard, [agent]);
+    assert!(desk.tick().is_empty());
+
+    desk.sessions.backend.stuck = false;
+    desk.tick();
+    assert!(!desk.row(shell).live);
 }
 
 #[test]

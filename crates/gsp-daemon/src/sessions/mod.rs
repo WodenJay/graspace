@@ -61,25 +61,27 @@ impl<B: Terminals> Sessions<B> {
         if self.retry.at.is_some_and(|at| now < at) {
             return Vec::new();
         }
-        match self.check(now, shell) {
-            Ok(notifications) => {
-                self.retry = Retry::default();
-                notifications
-            }
-            Err(_) => {
-                self.retry = Retry {
-                    delayed: self.retry.at.is_some(),
-                    at: Some(now + Duration::from_millis(500)),
-                };
-                Vec::new()
-            }
-        }
+        // What already happened is worth hearing about even if a later step fails.
+        let mut notifications = Vec::new();
+        self.retry = match self.check(now, shell, &mut notifications) {
+            Ok(()) => Retry::default(),
+            Err(_) => Retry {
+                delayed: self.retry.at.is_some(),
+                at: Some(now + Duration::from_millis(500)),
+            },
+        };
+        notifications
     }
 
-    fn check(&mut self, now: Instant, shell: Option<&Path>) -> io::Result<Vec<Notification>> {
+    fn check(
+        &mut self,
+        now: Instant,
+        shell: Option<&Path>,
+        notifications: &mut Vec<Notification>,
+    ) -> io::Result<()> {
         self.records.expire_undo(now)?;
         self.keep_ended();
-        let notifications =
+        *notifications =
             self.observers
                 .drain(&self.backend, &mut self.records, &self.output, now)?;
         while let Some((terminal, exit)) = self.observers.exited.last().cloned() {
@@ -121,7 +123,7 @@ impl<B: Terminals> Sessions<B> {
             false
         });
         self.observers.waiting = waiting;
-        Ok(notifications)
+        Ok(())
     }
 
     pub fn running(&self) -> io::Result<usize> {
