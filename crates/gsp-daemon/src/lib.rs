@@ -1,4 +1,8 @@
 mod backend;
+#[cfg(any(unix, test))]
+mod login;
+#[cfg(unix)]
+pub use login::prepare_desktop_environment;
 mod output;
 pub use output::{previous_shells, saved_output};
 mod cleanup;
