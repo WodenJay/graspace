@@ -1,10 +1,12 @@
 //! Each window holds one connection. Closing it also releases all watches.
 use super::{Client, Stream, git::Git, receive, send};
-use gsp_core::{Failure, FileContent, FileEntry, Reply, Request, Response, Workspace};
+use gsp_core::{
+    Failure, FileContent, FileEntry, FileStatus, FileTree, Reply, Request, Response, Workspace,
+};
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Read, Seek, Write},
     path::{Component, Path, PathBuf},
@@ -18,6 +20,7 @@ use std::{
 type Location = (u64, PathBuf);
 #[derive(Serialize, Deserialize)]
 enum Query {
+    Trees(u64),
     List(Location),
     Open(Location),
     Watch(Vec<Location>),
@@ -46,6 +49,11 @@ impl Files {
             postcard::from_bytes(&receive(&mut self.0)?).map_err(io::Error::other)?;
         Ok(result?)
     }
+    /// Register the returned directories for absolute list, open and watch requests.
+    pub fn trees(&mut self, id: u64) -> io::Result<Vec<FileTree>> {
+        self.ask(Query::Trees(id))
+    }
+
     pub fn list(&mut self, id: u64, path: &Path) -> io::Result<Vec<FileEntry>> {
         self.ask(Query::List((id, path.to_owned())))
     }
@@ -62,32 +70,79 @@ impl Files {
 
 pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>) -> io::Result<()> {
     write(&mut stream, Response::Ok(Reply::Files))?;
-    let resolve = |(id, path): Location| -> io::Result<PathBuf> {
-        if path
-            .components()
-            .any(|c| !matches!(c, Component::Normal(name) if name != ".git"))
-        {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let root = roots
-            .iter()
-            .find(|r| r.id == id)
-            .ok_or(io::ErrorKind::NotFound)?;
-        Ok(root.directory.join(path))
-    };
+    let mut trees = HashMap::<u64, Vec<FileTree>>::new();
+    let mut statuses = HashMap::new();
+    let resolve =
+        |(id, path): Location, trees: &HashMap<u64, Vec<FileTree>>| -> io::Result<PathBuf> {
+            let root = roots
+                .iter()
+                .find(|r| r.id == id)
+                .ok_or(io::ErrorKind::NotFound)?;
+            let (base, path) = if path.is_absolute() {
+                trees
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .find_map(|t| {
+                        path.strip_prefix(&t.directory)
+                            .ok()
+                            .map(|p| (&t.directory, p))
+                    })
+                    .ok_or(io::ErrorKind::InvalidInput)?
+            } else {
+                (&root.directory, path.as_path())
+            };
+            if path
+                .components()
+                .any(|c| !matches!(c, Component::Normal(name) if name != ".git"))
+            {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Ok(base.join(path))
+        };
     let dirty = Arc::new(AtomicBool::new(false));
     let mut watches;
     let mut retry = Instant::now();
     loop {
         let query = postcard::from_bytes(&receive(&mut stream)?).map_err(io::Error::other)?;
         match query {
-            Query::List(loc) => write(
-                &mut stream,
-                resolve(loc).and_then(list).map_err(Failure::from),
-            )?,
+            Query::Trees(id) => {
+                statuses.clear();
+                trees.remove(&id);
+                let result = resolve((id, PathBuf::new()), &trees)
+                    .and_then(|dir| Git(Instant::now() + Duration::from_secs(3)).file_trees(&dir))
+                    .inspect(|entries| {
+                        trees.insert(id, entries.clone());
+                    })
+                    .map_err(Failure::from);
+                write(&mut stream, result)?;
+            }
+            Query::List(loc) => {
+                let result = resolve(loc.clone(), &trees).and_then(|dir| {
+                    let Some(choices) = trees.get(&loc.0) else {
+                        let git = Git(Instant::now() + Duration::from_secs(3));
+                        let marks = git
+                            .run(&dir, &["rev-parse", "--show-toplevel"])
+                            .ok()
+                            .map(|top| read_marks(Path::new(top.trim_end())));
+                        return list(dir, marks.as_ref());
+                    };
+                    let root = choices
+                        .iter()
+                        .filter(|t| dir.starts_with(&t.directory))
+                        .max_by_key(|t| t.directory.components().count());
+                    let marks = root.map(|t| {
+                        &*statuses
+                            .entry(t.path.clone())
+                            .or_insert_with(|| read_marks(&t.path))
+                    });
+                    list(dir, marks)
+                });
+                write(&mut stream, result.map_err(Failure::from))?;
+            }
             Query::Open(loc) => write(
                 &mut stream,
-                resolve(loc).and_then(open).map_err(Failure::from),
+                resolve(loc, &trees).and_then(open).map_err(Failure::from),
             )?,
             Query::Watch(paths) => {
                 let flag = dirty.clone();
@@ -99,25 +154,37 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>) -> io::Result<()>
                     })
                     .ok();
                 let mut complete = true;
-                for path in paths.into_iter().filter_map(|loc| resolve(loc).ok()) {
+                for path in paths
+                    .into_iter()
+                    .filter_map(|loc| resolve(loc, &trees).ok())
+                {
                     if let Some(w) = &mut watches {
                         complete &= w.watch(&path, RecursiveMode::NonRecursive).is_ok();
                     }
                 }
-                // A missing folder or exhausted OS watch quota falls back to periodic reads.
+                // Shallow watches miss new checkouts and writes inside collapsed folders.
                 retry = Instant::now()
-                    + Duration::from_secs(if complete && watches.is_some() { 60 } else { 2 });
+                    + Duration::from_secs(
+                        if trees.values().all(Vec::is_empty) && complete && watches.is_some() {
+                            60
+                        } else {
+                            2
+                        },
+                    );
                 write(&mut stream, Ok::<_, Failure>(()))?;
             }
             Query::Changed => {
                 let changed = dirty.swap(false, Ordering::Relaxed) || Instant::now() >= retry;
+                if changed {
+                    statuses.clear();
+                }
                 write(&mut stream, Ok::<_, Failure>(changed))?;
             }
         }
     }
 }
 
-fn list(dir: PathBuf) -> io::Result<Vec<FileEntry>> {
+fn list(dir: PathBuf, marks: Option<&HashMap<PathBuf, FileStatus>>) -> io::Result<Vec<FileEntry>> {
     let mut rows = Vec::new();
     for entry in fs::read_dir(&dir)?.flatten() {
         let Ok(name) = entry.file_name().into_string() else {
@@ -134,15 +201,43 @@ fn list(dir: PathBuf) -> io::Result<Vec<FileEntry>> {
             name,
             folder,
             ignored: false,
+            status: None,
         });
     }
     rows.sort_by_cached_key(|r| (!r.folder, r.name.to_lowercase()));
-    if let Ok(ignored) = ignored(&dir, &rows) {
+    if marks.is_some()
+        && let Ok(ignored) = ignored(&dir, &rows)
+    {
         for row in &mut rows {
             row.ignored = ignored.contains(&row.name);
         }
     }
+    if let Some(marks) = marks {
+        for row in &mut rows {
+            row.status = marks.get(&dir.join(&row.name)).copied();
+        }
+    }
     Ok(rows)
+}
+
+fn read_marks(root: &Path) -> HashMap<PathBuf, FileStatus> {
+    let git = Git(Instant::now() + Duration::from_secs(3));
+    let status = git.status(root).unwrap_or_default();
+    let mut marks = HashMap::new();
+    for (code, name) in Git::status_entries(&status) {
+        let mark = if code == "??" || code.starts_with('A') || code == " A" {
+            FileStatus::New
+        } else {
+            FileStatus::Changed
+        };
+        for ancestor in Path::new(name).ancestors() {
+            let entry = marks.entry(root.join(ancestor)).or_insert(mark);
+            if mark == FileStatus::Changed {
+                *entry = mark;
+            }
+        }
+    }
+    marks
 }
 
 fn ignored(dir: &Path, rows: &[FileEntry]) -> io::Result<HashSet<String>> {

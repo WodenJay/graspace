@@ -318,10 +318,26 @@ pub enum Reply {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileTree {
+    pub path: PathBuf,
+    pub directory: PathBuf,
+    pub name: String,
+    pub base: bool,
+    pub own: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileEntry {
+    pub status: Option<FileStatus>,
     pub name: String,
     pub folder: bool,
     pub ignored: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileStatus {
+    New,
+    Changed,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]

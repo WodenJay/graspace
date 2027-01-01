@@ -1,0 +1,31 @@
+$repo = "$fixture/Graspace"
+$other = "$fixture/other"
+Invoke-FixtureGit -C $repo init -b main
+$null = New-Item -ItemType Directory "$repo/src"
+Set-Content "$repo/src/menus.rs" '// Main menu'
+Invoke-FixtureGit -C $repo add .
+Invoke-FixtureGit -C $repo commit -m initial
+Invoke-FixtureGit -C $repo branch unused
+foreach ($pair in @('refactor/deepen-modules','other'),@('feat/copy-on-select','preview'),@('perf/worktree-checks','third')) {
+    Invoke-FixtureGit -C $repo worktree add -b $pair[0] "$fixture/$($pair[1])"
+}
+Set-Content "$other/src/menus.rs" '// Menus shared by rows and pages'
+Set-Content "$other/src/menu_actions.rs" '// Actions'
+$null = New-Item -ItemType Directory "$other/src/settings"
+Set-Content "$other/src/settings/mod.rs" '// Settings'
+Invoke-Window @(
+    'wait PS >', 'click settings', 'click appearance', 'click theme-dark', 'settle', 'key escape',
+    'click mode-editor', 'settle', 'absent tree-1', 'click files-1', 'settle 48',
+    'click entry-1-src', 'settle 48', 'double-click entry-1-src/menus.rs', 'settle 48',
+    'shown branch-main', 'click tree-1', 'settle', 'key down', 'key down', 'key enter', 'settle 48',
+    'shown entry-1-src/menu_actions.rs', 'shown branch-main',
+    'double-click entry-1-src/menus.rs', 'settle 48',
+    'shown tab-menus.rs — main', 'shown tab-menus.rs — refactor/deepen-modules',
+    'shown branch-refactor/deepen-modules', 'shown path-src/menus.rs',
+    'hover editor-text', 'settle', 'capture dark-files', 'click tree-1', 'settle', 'capture dark-menu', 'key escape', 'settle',
+    'click settings', 'click appearance', 'click theme-light', 'settle', 'key escape',
+    'hover editor-text', 'settle', 'capture light-files', 'click tree-1', 'settle', 'capture light-menu', 'key escape', 'settle',
+    'click files-1', 'settle 48', 'absent tree-1', 'click files-1', 'settle 48',
+    'shown entry-1-src/menu_actions.rs', 'click tab-menus.rs — main', 'settle 48',
+    'shown branch-main', 'shown entry-1-src/menu_actions.rs'
+) -Size '1273x869'

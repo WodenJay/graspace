@@ -8,8 +8,22 @@ use std::{
 };
 
 impl Git {
-    pub fn changes(&self, path: &Path, unborn: bool) -> io::Result<Option<Changes>> {
-        let status = self.run(
+    pub fn status_entries(status: &str) -> impl Iterator<Item = (&str, &str)> {
+        let mut rows = status.split_terminator('\0');
+        std::iter::from_fn(move || {
+            let row = rows.next()?;
+            let name = row.get(3..)?;
+            let code = &row[..2];
+            // Porcelain -z follows a rename/copy destination with its source.
+            if code.contains(['R', 'C']) {
+                rows.next();
+            }
+            Some((code, name))
+        })
+    }
+
+    pub fn status(&self, path: &Path) -> io::Result<String> {
+        self.run(
             path,
             &[
                 "status",
@@ -18,7 +32,11 @@ impl Git {
                 "--untracked-files=all",
                 "--ignore-submodules=all",
             ],
-        )?;
+        )
+    }
+
+    pub fn changes(&self, path: &Path, unborn: bool) -> io::Result<Option<Changes>> {
+        let status = self.status(path)?;
         if status.is_empty() {
             return Ok(None);
         }
@@ -28,13 +46,8 @@ impl Git {
             removed: 0,
             changed_ms: 0,
         };
-        let mut rows = status.split_terminator('\0');
         let mut tracked = false;
-        while let Some(row) = rows.next() {
-            let Some(name) = row.get(3..) else { continue };
-            if row[..2].contains(['R', 'C']) {
-                rows.next();
-            }
+        for (code, name) in Self::status_entries(&status) {
             counts.files += 1;
             let file = path.join(name);
             let metadata = regular_file(path, name);
@@ -48,7 +61,7 @@ impl Git {
             {
                 counts.changed_ms = counts.changed_ms.max(time.as_millis() as u64);
             }
-            if row.starts_with("??") || unborn {
+            if code == "??" || unborn {
                 if metadata.is_ok() {
                     counts.added += lines(&file, self)?.unwrap_or_default();
                 }

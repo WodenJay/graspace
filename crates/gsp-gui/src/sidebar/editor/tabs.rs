@@ -75,9 +75,10 @@ impl Desktop {
     }
 
     fn tab_parent(&self, tab: &Tab) -> PathBuf {
-        self.sidebar
-            .workspace(tab.key.0)
-            .directory
+        tab.tree
+            .as_ref()
+            .map(|t| &t.directory)
+            .unwrap_or_else(|| &self.sidebar.workspace(tab.key.0).directory)
             .join(&tab.key.1)
             .parent()
             .unwrap()
@@ -91,10 +92,17 @@ impl Desktop {
             .editor
             .tabs
             .iter()
-            .filter(|other| other.key != tab.key && other.key.1.file_name() == Some(file))
+            .filter(|other| !std::ptr::eq(*other, tab) && other.key.1.file_name() == Some(file))
             .peekable();
         if peers.peek().is_none() {
             return name.into_owned();
+        }
+        if let Some(tree) = &tab.tree
+            && peers
+                .clone()
+                .all(|other| other.tree.as_ref().is_none_or(|t| t.name != tree.name))
+        {
+            return format!("{name} — {}", tree.name);
         }
         let parent = self.tab_parent(tab);
         let folder = parent.file_name();
@@ -129,7 +137,7 @@ impl Desktop {
                         component::tooltip::Tooltip::new(caption.clone()).build(w, cx)
                     })
                     .group("file-tab")
-                    .max_w(px(300.))
+                    .max_w(px(if tab.tree.is_some() { 390. } else { 300. }))
                     .h_full()
                     .flex_none()
                     .flex()

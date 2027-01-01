@@ -1,5 +1,6 @@
 use super::{Desktop, EditorState, FileContent, Preview, Tab};
 use crate::tokens::{Colors, space, type_size};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     component::{self, input::Editor},
     *,
@@ -136,6 +137,19 @@ impl Desktop {
                             .test_support()
                             .truncate()
                             .child(caption),
+                    )
+                    .gap(px(space::SM))
+                    .when_some(
+                        self.editor.current().and_then(|t| t.tree.as_ref()),
+                        |el, tree| {
+                            el.child(self.branch_icon(tree)).child(
+                                div()
+                                    .id(SharedString::from(format!("branch-{}", tree.name)))
+                                    .test_support()
+                                    .truncate()
+                                    .child(tree.name.clone()),
+                            )
+                        },
                     ),
             )
             .child(page)

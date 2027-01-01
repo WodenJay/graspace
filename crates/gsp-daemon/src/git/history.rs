@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+type Checkouts = (Vec<Worktree>, Option<Branch>, HashMap<String, Vec<String>>);
+
 impl Git {
     pub(super) fn check_tree(&self, dir: &Path, root: &Path) -> io::Result<()> {
         let list = self.run(dir, &["worktree", "list", "--porcelain", "-z"])?;
@@ -35,7 +37,47 @@ impl Git {
         }
     }
 
-    fn repository(&self, dir: &Path, limit: usize, list: &str) -> io::Result<Repository> {
+    pub fn file_trees(&self, dir: &Path) -> io::Result<Vec<gsp_core::FileTree>> {
+        let list = match self.run(dir, &["worktree", "list", "--porcelain", "-z"]) {
+            Ok(list) => list,
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    || e.to_string().contains("not a git repository") =>
+            {
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(e),
+        };
+        let (trees, base, _) = self.checkouts(dir, &list)?;
+        let dir = dunce::canonicalize(dir)?;
+        let Some(own) = trees
+            .iter()
+            .filter(|t| dir.starts_with(&t.path))
+            .max_by_key(|t| t.path.components().count())
+        else {
+            return Ok(Vec::new());
+        };
+        let suffix = dir.strip_prefix(&own.path).unwrap();
+        Ok(trees
+            .into_iter()
+            .map(|tree| {
+                let directory = tree.path.join(suffix);
+                gsp_core::FileTree {
+                    own: directory == dir,
+                    directory: if directory.is_dir() {
+                        directory
+                    } else {
+                        tree.path.clone()
+                    },
+                    base: base.as_ref().is_some_and(|b| b.name == tree.name),
+                    path: tree.path,
+                    name: tree.name,
+                }
+            })
+            .collect())
+    }
+
+    fn checkouts(&self, dir: &Path, list: &str) -> io::Result<Checkouts> {
         let mut trees = Vec::new();
         let mut main = None;
         for (index, record) in list.split("\0\0").enumerate() {
@@ -53,7 +95,7 @@ impl Git {
             }
             trees.push(Worktree {
                 sessions: Vec::new(),
-                changes: self.changes(&path, head.bytes().all(|b| b == b'0'))?,
+                changes: None,
                 path,
                 name: branch.unwrap_or(&head[..7]).to_owned(),
                 head: if head.bytes().all(|b| b == b'0') {
@@ -74,7 +116,7 @@ impl Git {
             ],
         )?;
         let mut branches = HashMap::new();
-        let mut tags: HashMap<&str, Vec<String>> = HashMap::new();
+        let mut tags: HashMap<String, Vec<String>> = HashMap::new();
         let mut remote = None;
         for line in refs.lines() {
             let mut fields = line.split('\0');
@@ -86,7 +128,7 @@ impl Git {
             if let Some(name) = name.strip_prefix("refs/heads/") {
                 branches.insert(name, id);
             } else if let Some(tag) = name.strip_prefix("refs/tags/") {
-                tags.entry(if peeled.is_empty() { id } else { peeled })
+                tags.entry(if peeled.is_empty() { id } else { peeled }.to_owned())
                     .or_default()
                     .push(tag.to_owned());
             } else if name.ends_with("/HEAD")
@@ -113,6 +155,14 @@ impl Git {
                     head: (*head).into(),
                 })
             });
+        Ok((trees, base, tags))
+    }
+
+    fn repository(&self, dir: &Path, limit: usize, list: &str) -> io::Result<Repository> {
+        let (mut trees, base, mut tags) = self.checkouts(dir, list)?;
+        for tree in &mut trees {
+            tree.changes = self.changes(&tree.path, tree.head.is_empty())?;
+        }
         let count = format!("--max-count={}", limit.saturating_add(1));
         let mut args = vec![
             "log",

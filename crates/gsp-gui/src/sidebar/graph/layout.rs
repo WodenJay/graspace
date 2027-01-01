@@ -39,42 +39,46 @@ fn free(tracks: &[Track]) -> usize {
         .unwrap()
 }
 
+pub fn assign_colors<'a>(
+    paths: impl Iterator<Item = &'a PathBuf> + Clone,
+    colors: &mut HashMap<PathBuf, usize>,
+) {
+    let mut used = HashSet::new();
+    let can_split = paths.clone().count() <= 5;
+    for path in paths.clone() {
+        if let Some(&n) = colors.get(path)
+            && !used.insert(n)
+            && can_split
+        {
+            colors.remove(path);
+        }
+    }
+    // Assign colors in repository order, independently of the last edit times.
+    let mut next = 0;
+    for path in paths {
+        colors.entry(path.clone()).or_insert_with(|| {
+            next = next % 5 + 1;
+            let n = (1..=5).find(|n| !used.contains(n)).unwrap_or(next);
+            used.insert(n);
+            n
+        });
+    }
+}
+
 pub fn build(repo: &Repository, colors: &mut HashMap<PathBuf, usize>) -> (Vec<Row>, usize) {
     let mut rows = Vec::new();
     let base = repo.base.as_ref();
     let mut tracks = Vec::new();
     let mut trees = repo.trees.iter().collect::<Vec<_>>();
     trees.sort_by_key(|tree| Reverse(tree.changes.as_ref().map(|c| c.changed_ms)));
-    let mut used = HashSet::new();
+    assign_colors(
+        repo.trees
+            .iter()
+            .filter(|tree| base.is_none_or(|b| b.name != tree.name))
+            .map(|t| &t.path),
+        colors,
+    );
     let mut labels: HashMap<&str, Vec<(String, Option<usize>)>> = HashMap::new();
-    // A pair may share a color after the sixth checkout. Reclaim a freed
-    // color when the list shrinks, without changing it on every reorder.
-    let others = repo
-        .trees
-        .iter()
-        .filter(|tree| base.is_none_or(|b| b.name != tree.name));
-    let can_split = others.clone().count() <= 5;
-    for tree in others {
-        if let Some(&n) = colors.get(&tree.path)
-            && !used.insert(n)
-            && can_split
-        {
-            colors.remove(&tree.path);
-        }
-    }
-    // Assign colors in repository order, independently of the last edit times.
-    let mut next = 0;
-    for tree in &repo.trees {
-        let is_base = base.is_some_and(|b| b.name == tree.name);
-        if !is_base {
-            colors.entry(tree.path.clone()).or_insert_with(|| {
-                next = next % 5 + 1;
-                let n = (1..=5).find(|n| !used.contains(n)).unwrap_or(next);
-                used.insert(n);
-                n
-            });
-        }
-    }
     for tree in trees {
         let is_base = base.is_some_and(|b| b.name == tree.name);
         let color = if is_base { 0 } else { colors[&tree.path] };

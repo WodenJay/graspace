@@ -1,12 +1,20 @@
+mod chooser;
 mod page;
 mod tabs;
 mod tree;
 use super::Desktop;
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{component::input::EditorState, *};
-use gsp_core::FileContent;
+use gsp_core::{FileContent, FileStatus, FileTree};
 use gsp_daemon::Files;
 pub(super) use page::syntax;
-use std::{collections::HashSet, io, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 type Key = (u64, PathBuf);
 
@@ -15,6 +23,8 @@ struct Row {
     name: String,
     folder: bool,
     ignored: bool,
+    chooser: bool,
+    status: Option<FileStatus>,
 }
 
 impl Row {
@@ -24,6 +34,8 @@ impl Row {
             name: name.to_owned(),
             folder: true,
             ignored: false,
+            chooser: false,
+            status: None,
         }
     }
 }
@@ -36,6 +48,7 @@ enum Preview {
 
 struct Tab {
     key: Key,
+    tree: Option<FileTree>,
     preview: bool,
     content: Option<Preview>,
 }
@@ -44,6 +57,10 @@ pub(super) struct Browser {
     pub(super) active: bool,
     roots: Vec<(u64, String)>,
     playground: PathBuf,
+    trees: HashMap<u64, Vec<FileTree>>,
+    // Folder expansion stays relative; choices and open tabs identify checkouts by path.
+    choices: HashMap<u64, PathBuf>,
+    menu: Option<(u64, Entity<PopupMenu>)>,
     expanded: HashSet<Key>,
     rows: Vec<Row>,
     selected: usize,
@@ -63,6 +80,9 @@ impl Browser {
             active: false,
             roots: Vec::new(),
             playground: PathBuf::new(),
+            trees: HashMap::new(),
+            choices: HashMap::new(),
+            menu: None,
             expanded: HashSet::new(),
             rows: Vec::new(),
             selected: 0,
@@ -78,9 +98,9 @@ impl Browser {
     }
 
     fn set_rows(&mut self, rows: Vec<Row>) {
-        let key = self.rows.get(self.selected).map(|r| &r.key);
+        let key = self.rows.get(self.selected).map(|r| (&r.key, r.chooser));
         self.selected = key
-            .and_then(|key| rows.iter().position(|r| &r.key == key))
+            .and_then(|key| rows.iter().position(|r| (&r.key, r.chooser) == key))
             .unwrap_or_else(|| self.selected.min(rows.len().saturating_sub(1)));
         self.rows = rows;
     }
@@ -105,7 +125,25 @@ impl Browser {
     }
 }
 
+fn selected<'a>(trees: &'a [FileTree], choice: Option<&PathBuf>) -> Option<&'a FileTree> {
+    trees
+        .iter()
+        .find(|t| Some(&t.path) == choice)
+        .or_else(|| trees.iter().find(|t| t.own))
+}
+
+fn location((id, path): &Key, tree: Option<&FileTree>) -> Key {
+    (
+        *id,
+        match tree {
+            Some(t) if !t.own => t.directory.join(path),
+            _ => path.clone(),
+        },
+    )
+}
+
 struct Snapshot {
+    trees: HashMap<u64, Vec<FileTree>>,
     rows: Vec<Row>,
     content: Option<io::Result<FileContent>>,
 }
@@ -113,12 +151,41 @@ struct Snapshot {
 struct Request {
     roots: Vec<(u64, String)>,
     expanded: HashSet<Key>,
+    choices: HashMap<u64, PathBuf>,
     open: Vec<Key>,
     current: usize,
 }
 
 impl Request {
-    fn load(&self, files: &mut Files) -> io::Result<Snapshot> {
+    fn load(&mut self, files: &mut Files) -> io::Result<Snapshot> {
+        let mut trees = HashMap::new();
+        for (id, _) in &self.roots {
+            if self.expanded.contains(&(*id, PathBuf::new()))
+                || self.open.iter().any(|t| t.0 == *id)
+            {
+                // A broken repository must not hide the workspace's ordinary files.
+                let entries = match files.trees(*id) {
+                    Ok(entries) => entries,
+                    Err(_) if !self.choices.contains_key(id) => Vec::new(),
+                    Err(error) => return Err(error),
+                };
+                if !entries
+                    .iter()
+                    .any(|t| self.choices.get(id) == Some(&t.path))
+                {
+                    self.choices.remove(id);
+                }
+                trees.insert(*id, entries);
+            }
+        }
+        let resolve = |key: &Key| {
+            location(
+                key,
+                trees
+                    .get(&key.0)
+                    .and_then(|v| selected(v, self.choices.get(&key.0))),
+            )
+        };
         let mut paths: HashSet<Key> = self
             .expanded
             .iter()
@@ -127,7 +194,7 @@ impl Request {
                     .skip(1)
                     .all(|p| self.expanded.contains(&(*id, p.to_owned())))
             })
-            .cloned()
+            .map(resolve)
             .collect();
         for (id, path) in &self.open {
             if let Some(parent) = path.parent() {
@@ -144,24 +211,39 @@ impl Request {
             .map(|(id, name)| Row::root(*id, name))
             .collect();
         while let Some(row) = stack.pop() {
-            if self.expanded.contains(&row.key) {
+            if row.folder && self.expanded.contains(&row.key) {
                 let (id, path) = &row.key;
-                if let Ok(entries) = files.list(*id, path) {
+                if let Ok(entries) = files.list(*id, &resolve(&row.key).1) {
                     stack.extend(entries.into_iter().rev().map(|e| Row {
                         key: (*id, path.join(&e.name)),
                         name: e.name,
                         folder: e.folder,
                         ignored: row.ignored || e.ignored,
+                        chooser: false,
+                        status: e.status,
                     }));
                 }
             }
+            let id = row.key.0;
+            let choose = row.key.1.as_os_str().is_empty()
+                && self.expanded.contains(&row.key)
+                && trees[&id].len() > 1;
             rows.push(row);
+            if choose {
+                let mut chooser = Row::root(id, "");
+                chooser.chooser = true;
+                rows.push(chooser);
+            }
         }
         let content = self
             .open
             .get(self.current)
             .map(|(id, path)| files.open(*id, path));
-        Ok(Snapshot { rows, content })
+        Ok(Snapshot {
+            rows,
+            content,
+            trees,
+        })
     }
 }
 
@@ -196,13 +278,17 @@ impl Desktop {
             self.editor.roots = roots;
             let available = |id| self.editor.roots.iter().any(|r| r.0 == id);
             self.editor.expanded.retain(|(id, _)| available(*id));
-            let current = self.editor.current().map(|t| t.key.clone());
+            self.editor.choices.retain(|id, _| available(*id));
+            let current = self
+                .editor
+                .current()
+                .map(|t| location(&t.key, t.tree.as_ref()));
             self.editor.tabs.retain(|t| available(t.key.0));
             self.editor.current = self
                 .editor
                 .tabs
                 .iter()
-                .position(|t| Some(&t.key) == current.as_ref())
+                .position(|t| Some(location(&t.key, t.tree.as_ref())) == current)
                 .unwrap_or(0);
             self.editor.tab_scroll.scroll_to_item(self.editor.current);
             self.refresh_files(w, cx);
@@ -231,7 +317,12 @@ impl Desktop {
         let mut req = Request {
             roots: browser.roots.clone(),
             expanded: browser.expanded.clone(),
-            open: browser.tabs.iter().map(|t| t.key.clone()).collect(),
+            choices: browser.choices.clone(),
+            open: browser
+                .tabs
+                .iter()
+                .map(|t| location(&t.key, t.tree.as_ref()))
+                .collect(),
             current: browser.current,
         };
         // Replacing this task cancels publication of any older response.
@@ -258,10 +349,29 @@ impl Desktop {
                 connection = next;
                 req = req_back;
                 match result {
-                    Ok(Some(Snapshot { rows, content })) => {
+                    Ok(Some(Snapshot {
+                        rows,
+                        content,
+                        trees,
+                    })) => {
                         if this
                             .update_in(cx, |this, w, cx| {
                                 let browser = &mut this.editor;
+                                for entries in trees.values() {
+                                    super::graph::assign_colors(
+                                        entries.iter().filter(|t| !t.base).map(|t| &t.path),
+                                        &mut this.graphs.colors,
+                                    );
+                                }
+                                browser.choices.clone_from(&req.choices);
+                                for tab in &mut browser.tabs {
+                                    if let Some(tree) = trees[&tab.key.0].iter().find(|t| {
+                                        tab.tree.as_ref().map_or(t.own, |prev| t.path == prev.path)
+                                    }) {
+                                        tab.tree = Some(tree.clone());
+                                    }
+                                }
+                                browser.trees = trees;
                                 browser.set_rows(rows);
                                 if let Some(content) = content {
                                     browser.tabs[browser.current].display(content, w, cx);

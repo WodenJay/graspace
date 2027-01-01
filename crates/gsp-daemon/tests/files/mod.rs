@@ -27,6 +27,9 @@ pub fn check() -> io::Result<()> {
     let id = client.add_workspace(&root)?.id;
     let mut files = client.files()?;
     files.watch(vec![(id, "".into())])?;
+    let own = files.trees(id)?;
+    assert_eq!(own.len(), 1);
+    assert!(own[0].own);
     let rows = files.list(id, Path::new(""))?;
     assert_eq!(
         rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
@@ -69,6 +72,69 @@ pub fn check() -> io::Result<()> {
         files.open(id, Path::new("Z/icon"))?,
         FileContent::Text("revised".into())
     );
+    assert_eq!(rows[4].status, Some(gsp_core::FileStatus::New));
+    assert_eq!(rows[3].status, None);
+    graph::git(&root, &["add", "Z"]);
+    graph::git(&root, &["commit", "-m", "tracked"]);
+    fs::write(root.join("Z/icon"), "changed")?;
+    wait(&mut files)?;
+    let rows = files.list(id, Path::new(""))?;
+    assert_eq!(rows[0].status, Some(gsp_core::FileStatus::Changed));
+    assert_eq!(
+        files.list(id, Path::new("Z"))?[0].status,
+        Some(gsp_core::FileStatus::Changed)
+    );
+    drop(files);
+    let run = |args: &[&str]| graph::git(&root, args);
+    run(&["branch", "unused"]);
+    run(&["worktree", "add", "-b", "feature/test", "../other"]);
+    run(&["worktree", "add", "--detach", "../detached"]);
+    let other = dunce::canonicalize(home.path().join("other"))?;
+    let detached = dunce::canonicalize(home.path().join("detached"))?;
+    fs::remove_dir_all(detached.join("Z"))?;
+    fs::write(other.join("Z/only"), "other tree")?;
+    let nested = client.add_workspace(&root.join("Z"))?.id;
+    let mut files = client.files()?;
+    assert!(files.open(nested, &other.join("Z/only")).is_err());
+    let trees = files.trees(nested)?;
+    assert_eq!(trees.len(), 3);
+    assert_eq!(
+        trees.iter().find(|t| t.own).unwrap().directory,
+        dunce::canonicalize(root.join("Z"))?
+    );
+    let selected = trees.iter().find(|t| t.name == "feature/test").unwrap();
+    assert_eq!(selected.directory, other.join("Z"));
+    let detached_tree = trees.iter().find(|t| t.path == detached).unwrap();
+    assert_eq!(detached_tree.directory, detached);
+    assert_eq!(detached_tree.name, run(&["rev-parse", "HEAD"])[..7]);
+    assert_eq!(
+        files.open(nested, &other.join("Z/only"))?,
+        FileContent::Text("other tree".into())
+    );
+    assert!(files.list(nested, &other.join("Z/..")).is_err());
+    assert!(files.list(nested, &other).is_err());
+    assert_eq!(
+        files.list(nested, &selected.directory)?[1].status,
+        Some(gsp_core::FileStatus::New)
+    );
+    files.watch(vec![(nested, selected.directory.clone())])?;
+    fs::write(other.join("Z/icon"), "agent")?;
+    wait(&mut files)?;
+    assert_eq!(
+        files.list(nested, &selected.directory)?[0].status,
+        Some(gsp_core::FileStatus::Changed)
+    );
+    run(&["worktree", "remove", "--force", "../other"]);
+    assert_eq!(files.trees(nested)?.len(), 2);
+    assert!(files.open(nested, &other.join("Z/only")).is_err());
+    drop(files);
+    let outside = home.path().join("outside");
+    fs::create_dir(&outside)?;
+    fs::write(outside.join("plain"), "plain")?;
+    let plain = client.add_workspace(&outside)?.id;
+    let mut files = client.files()?;
+    assert!(files.trees(plain)?.is_empty());
+    assert_eq!(files.list(plain, Path::new(""))?[0].status, None);
     drop(files);
     client.quit_all()
 }
