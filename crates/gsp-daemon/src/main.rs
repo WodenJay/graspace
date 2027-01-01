@@ -13,5 +13,7 @@ fn main() -> io::Result<()> {
         let previous = env::args_os().nth(2).map(PathBuf::from);
         return gsp_daemon::upgrade::apply(&home, previous.as_deref());
     }
+    #[cfg(unix)]
+    gsp_daemon::prepare_desktop_environment();
     gsp_daemon::run(&home)
 }

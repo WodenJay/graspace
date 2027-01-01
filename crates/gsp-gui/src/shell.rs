@@ -41,8 +41,11 @@ impl Shell {
             let mut child = gsp_daemon::background_command(
                 &env::current_exe()?
                     .with_file_name(format!("gsp-daemon{}", env::consts::EXE_SUFFIX)),
-            )
-            .spawn()?;
+            );
+            // The daemon's stdio is detached even when we started in a terminal.
+            #[cfg(unix)]
+            child.env("GSP_LOGIN_READY", "1");
+            let mut child = child.spawn()?;
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 if let Some(pair) = connect() {
