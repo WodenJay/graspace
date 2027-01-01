@@ -66,7 +66,7 @@ impl Desktop {
                             .child(path.clone()),
                     ),
             )
-            .when(!empty, |el| el.child(self.start_button(id, compact, cx)))
+            .when(!empty, |el| el.child(self.start_button(id, cx)))
             .child(
                 Button::new("overview-more")
                     .ghost()
@@ -108,11 +108,7 @@ impl Desktop {
                             .text_color(rgb(colors.secondary))
                             .child(format!("Sessions you start here work in {path}")),
                     )
-                    .child(
-                        div()
-                            .mt(px(space::LG))
-                            .child(self.start_button(id, compact, cx)),
-                    ),
+                    .child(div().mt(px(space::LG)).child(self.start_button(id, cx))),
             );
         } else if !groups.is_empty() {
             if groups[0].0 == SessionState::Idle {
@@ -158,7 +154,7 @@ impl Desktop {
             .when_some(history, |el, past| el.child(self.past_filter(past, cx)))
     }
 
-    fn start_button(&self, id: u64, compact: bool, cx: &mut Context<Self>) -> ButtonGroup {
+    fn start_button(&self, id: u64, cx: &mut Context<Self>) -> ButtonGroup {
         let buttons = self.launch_buttons();
         let group = ButtonGroup::new("overview-new")
             .flex_none()
@@ -173,8 +169,7 @@ impl Desktop {
                 .rounded(px(radius::CONTROL))
                 .icon(component::Icon::default().path(format!("icons/{}.svg", choice.icon())))
                 .accessibility_label(choice.label)
-                .when(slot == 0 && !compact, |b| b.label(choice.label))
-                .when(slot != 0 || compact, |b| b.tooltip(choice.label))
+                .tooltip(choice.label)
                 .on_click(cx.listener(move |this, _, _, cx| this.start_in(id, slot, choice, cx)))
             }));
         if self.other_types().is_empty() {
