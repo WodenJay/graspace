@@ -14,7 +14,9 @@ fn header(id: &str, cwd: &std::path::Path) -> String {
 
 pub(super) fn check() -> io::Result<()> {
     let home = Home::new()?;
-    let cwd = home.path();
+    // Match the stub's exact launch directory even under /tmp or a short Windows TEMP.
+    let directory = dunce::canonicalize(home.path())?;
+    let cwd = directory.as_path();
     let root = cwd.join("external");
     let dir = root.join("sessions/2026/12/01");
     fs::create_dir_all(&dir)?;
