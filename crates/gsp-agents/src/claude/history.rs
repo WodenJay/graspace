@@ -48,6 +48,63 @@ fn is_prompt(row: &Value) -> Option<bool> {
     Some(!local)
 }
 
+impl crate::preview::Source for Projects {
+    fn open(&self, _: &Path, id: &str) -> Option<BufReader<fs::File>> {
+        let file = format!("{}.jsonl", Uuid::parse_str(id).ok()?);
+        self.directories().find_map(|dir| {
+            let path = dir.join(&file);
+            if !path.symlink_metadata().ok()?.is_file() {
+                return None;
+            }
+            Some(BufReader::new(fs::File::open(path).ok()?))
+        })
+    }
+
+    fn record(line: &[u8], id: &str, preview: &mut crate::preview::Preview) -> Option<u64> {
+        let row = serde_json::from_slice::<Value>(line).ok()?;
+        if row["sessionId"] != id
+            || row["isSidechain"] == true
+            || row["isMeta"] == true
+            || row["isCompactSummary"] == true
+            || !row["agentId"].is_null()
+        {
+            return None;
+        }
+        let content = &row["message"]["content"];
+        match row["type"].as_str()? {
+            "assistant" => preview.assistant(content),
+            "user" => {
+                let mut result = false;
+                for part in content.as_array().into_iter().flatten() {
+                    if part["type"] == "tool_result" {
+                        result = true;
+                        if let Some(key) = part["tool_use_id"].as_str() {
+                            preview.result(key);
+                        }
+                    }
+                }
+                if result
+                    || !is_prompt(&row)?
+                    || matches!(
+                        row["origin"]["kind"].as_str(),
+                        Some("agent" | "task" | "teammate")
+                    )
+                    || !preview.prompt(content)
+                {
+                    return None;
+                }
+                let timestamp = row["timestamp"]
+                    .as_str()
+                    .and_then(|t| t.parse::<Timestamp>().ok())
+                    .map_or(0, |t| t.as_millisecond().max(0) as u64);
+                return Some(timestamp);
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
 impl Scan for Projects {
     fn visit(&self, add: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {
         for project in self.directories() {

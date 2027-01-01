@@ -4,6 +4,7 @@ mod history;
 mod launcher;
 mod opencode;
 mod pi;
+mod preview;
 mod pricing;
 mod resume;
 pub use history::*;

@@ -109,6 +109,10 @@ mod history;
 #[derive(Clone)]
 struct Projects(Option<PathBuf>);
 impl History for Projects {
+    fn messages(&self) -> Box<dyn crate::Messages> {
+        Box::new(crate::preview::Messages::new(self.clone()))
+    }
+
     fn has_user_message(&self, _: &Path, id: Option<&str>) -> Option<bool> {
         let id = Uuid::parse_str(id?).ok()?.to_string();
         let projects = self.0.as_ref()?;

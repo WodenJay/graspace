@@ -207,7 +207,19 @@ impl Desktop {
         let colors = self.colors();
         let id = row.session.id;
         let conclusion = row.state() == SessionState::NeedsYou;
+        let lines = match row.state() {
+            SessionState::NeedsYou => 3.,
+            SessionState::Working => 2.,
+            _ => 1.,
+        };
         let line_height = space::COMPACT_PAGE;
+        let detail = || {
+            div()
+                .ml(px(space::LG + space::ICON_GAP))
+                .mt(px(space::TIGHT))
+                .max_w(px(72. * type_size::BODY * 0.68))
+                .line_height(px(line_height))
+        };
         div()
             .id(SharedString::from(format!("overview-session-{id}")))
             .keyboard(colors)
@@ -237,24 +249,39 @@ impl Desktop {
                             .child(age(row, now)),
                     ),
             )
-            .when_some(row.activity.detail.clone(), |el, detail| {
+            .when_some(row.activity.task.clone(), |el, task| {
+                el.child(
+                    detail()
+                        .truncate()
+                        .text_color(rgb(colors.secondary))
+                        .child(task),
+                )
+            })
+            .when_some(row.activity.progress.clone(), |el, progress| {
                 // Clip from the top after wrapping so the conclusion survives narrow windows.
                 el.child(
-                    div()
-                        .ml(px(space::LG + space::ICON_GAP))
-                        .mt(px(space::TIGHT))
-                        .text_color(rgb(if conclusion {
+                    detail()
+                        .text_color(rgb(if lines > 1. {
                             colors.ink
                         } else {
                             colors.secondary
                         }))
-                        .line_height(px(line_height))
-                        .max_h(px(line_height * if conclusion { 3. } else { 1. }))
+                        .max_h(px(line_height * lines))
                         .overflow_hidden()
                         .flex()
                         .flex_col()
                         .justify_end()
-                        .child(div().flex_none().w_full().child(detail)),
+                        .child(div().flex_none().w_full().child(progress)),
+                )
+            })
+            .when_some(row.activity.action.clone(), |el, action| {
+                el.child(
+                    detail()
+                        .truncate()
+                        .font_family(self.settings.font.clone())
+                        .text_size(px(type_size::DETAIL))
+                        .text_color(rgb(colors.muted))
+                        .child(action),
                 )
             })
             .a11y_disabled(false)

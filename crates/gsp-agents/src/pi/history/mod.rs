@@ -1,15 +1,16 @@
 use serde_json::Value;
 use std::{
     fs,
-    io::{BufRead, BufReader, Seek, SeekFrom},
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 
 mod record;
 use crate::{
     Conversation,
     history::{conversation_name, next_line},
+    preview::{Messages, Preview, Source},
 };
 
 mod storage;
@@ -33,10 +34,7 @@ impl crate::History for Conversations {
         Box::new(self.roots(directories.to_vec()))
     }
     fn messages(&self) -> Box<dyn crate::Messages> {
-        Box::new(Messages {
-            conversations: self.clone(),
-            ..Default::default()
-        })
+        Box::new(Messages::new(self.clone()))
     }
     /// Call only once herdr-core and the foreground process confirm the report.
     /// Terminal bytes alone must never trigger project settings reads.
@@ -179,7 +177,7 @@ impl HistoryRoots {
     }
 }
 
-// Decode content only for assistant messages, never screenshots or tool results.
+// Skip decoding large tool results; only the call id matters.
 #[derive(serde::Deserialize)]
 struct Entry<'a> {
     r#type: &'a str,
@@ -194,111 +192,32 @@ struct Message<'a> {
     tool_call_id: Option<&'a str>,
 }
 
-// The first user message is persisted *before* the first identity report.
-// Later messages append to that same file, even while no GUI is attached.
-struct Messages {
-    conversations: Conversations,
-    since: SystemTime,
-    preview: super::preview::Preview,
-    current: Option<(String, BufReader<fs::File>)>,
-}
-
-impl Default for Messages {
-    fn default() -> Self {
-        Self {
-            since: SystemTime::now(),
-            conversations: Conversations::default(),
-            preview: Default::default(),
-            current: None,
-        }
-    }
-}
-
-impl crate::Messages for Messages {
-    fn detail(&self, status: gsp_core::Status, message: Option<&str>) -> Option<String> {
-        if let Some(detail) = self.preview.detail(status) {
-            return Some(detail.to_owned());
-        }
-        let text = super::preview::plain_tail(message?)?;
-        match status {
-            gsp_core::Status::None | gsp_core::Status::Working => {
-                text.lines().next_back().map(str::to_owned)
-            }
-            _ => Some(text),
-        }
+impl Source for Conversations {
+    fn open(&self, workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
+        self.open(workspace, id)
     }
 
-    fn sent(&mut self, row: &gsp_core::Session) -> bool {
-        let Some(id) = row
-            .agent
-            .as_ref()
-            .filter(|a| a.duplicate.is_none())
-            .and_then(|a| a.conversation.as_ref())
-        else {
-            if self.current.take().is_some() {
-                self.since = SystemTime::now();
-                self.preview = Default::default();
-            }
-            return false;
-        };
-        let initial = self.current.as_ref().is_none_or(|(key, _)| key != id);
-        if initial {
-            self.current = None;
-            self.preview = Default::default();
-            let Some(mut reader) = self.conversations.open(&row.workspace, id) else {
-                return false;
-            };
-            // Bound the initial read when resuming, then follow only appended records.
-            const TAIL: i64 = 8 * 1024 * 1024;
-            if reader
-                .get_ref()
-                .metadata()
-                .is_ok_and(|m| m.len() > TAIL as u64)
-            {
-                if reader.seek(SeekFrom::End(-TAIL)).is_err() {
-                    return false;
-                }
-                let _ = reader.skip_until(b'\n');
-            }
-            self.current = Some((id.clone(), reader));
+    fn record(line: &[u8], _: &str, preview: &mut Preview) -> Option<u64> {
+        let record = serde_json::from_slice::<Entry>(line).ok()?;
+        if record.r#type != "message" {
+            return None;
         }
-        let since = self
-            .since
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        self.since = SystemTime::now();
-        let (_, reader) = self.current.as_mut().unwrap();
-        let mut sent = false;
-        let mut line = Vec::new();
-        while let Ok(n) = next_line(reader, &mut line)
-            && n != 0
-        {
-            if !line.ends_with(b"\n") {
-                // The writer can still be completing this record.
-                let _ = reader.seek_relative(-(n as i64));
-                break;
-            }
-            if let Ok(record) = serde_json::from_slice::<Entry>(&line)
-                && record.r#type == "message"
-            {
-                let message = record.message;
-                match message.role {
-                    "user" => {
-                        self.preview = Default::default();
-                        sent |= !initial || message.timestamp.is_some_and(|t| t as u128 >= since);
-                    }
-                    "assistant" => self.preview.assistant(&line),
-                    "toolResult" => {
-                        if let Some(id) = message.tool_call_id {
-                            self.preview.result(id);
-                        }
-                    }
-                    _ => {}
+        let message = record.message;
+        match message.role {
+            "user" | "assistant" => {
+                let entry = serde_json::from_slice::<Value>(line).ok()?;
+                let content = &entry["message"]["content"];
+                if message.role == "user" {
+                    // pi's user envelope signals submission even without displayable content.
+                    preview.prompt(content);
+                    return Some(message.timestamp.unwrap_or_default());
                 }
+                preview.assistant(content);
             }
+            "toolResult" => preview.result(message.tool_call_id?),
+            _ => {}
         }
-        sent
+        None
     }
 }
 
