@@ -33,7 +33,7 @@ The state of the **Sidebar** in which each **Workspace** lists its files, to vie
 _Avoid_: File mode, IDE mode
 
 **Quick Search**:
-The box over the window that finds a **Session**, open or archived, by its name or its **Workspace** and opens it.
+The box over the window that finds and opens a **Session**, open or archived, in **Agent Mode**, or a file in **Editor Mode**.
 _Avoid_: Search, command palette, finder
 
 **Workspace**:
