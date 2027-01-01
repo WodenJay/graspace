@@ -4,7 +4,7 @@ use super::{
     workspaces::{self, Item},
 };
 use gpui_kit::{Entity, component};
-use gsp_core::{Group, Session, SessionRow, Sidebar};
+use gsp_core::{Session, SessionRow, Sidebar};
 use std::ops::Deref;
 
 /// Settings covers the previous page. A transient overlay leaves that page visible.
@@ -118,7 +118,7 @@ impl<V: Views> Navigation<V> {
             Page::Session
         } else if let Some(id) = self.selected_workspace {
             Page::Overview(id)
-        } else if self.workspaces.len() <= 1 {
+        } else if self.active_workspaces().count() <= 1 {
             Page::FirstOpen
         } else {
             Page::Empty
@@ -276,9 +276,7 @@ impl<V: Views> Navigation<V> {
     pub fn current_item(&self) -> Option<usize> {
         self.items.iter().position(|item| match item {
             Item::Session(row) => self.index == Some(*row),
-            Item::Heading(Group::Workspace(id)) => {
-                self.index.is_none() && self.selected_workspace == Some(*id)
-            }
+            Item::Heading(id) => self.index.is_none() && self.selected_workspace == Some(*id),
             _ => false,
         })
     }
@@ -294,9 +292,13 @@ impl<V: Views> Navigation<V> {
             .unwrap_or(gsp_core::PLAYGROUND)
     }
 
-    /// False if the session is not in the active list.
+    /// Folded and archived sessions must be revealed by the daemon first.
     pub fn open(&mut self, id: u64) -> bool {
-        let index = self.sidebar.rows.iter().position(|r| r.session.id == id);
+        let index = self
+            .sidebar
+            .rows
+            .iter()
+            .position(|r| r.session.id == id && workspaces::visible(&self.sidebar, r));
         if index.is_some() {
             self.browser = None;
         }
@@ -327,11 +329,7 @@ impl<V: Views> Navigation<V> {
     /// `requested` is a session the user just asked for. None means nothing changed.
     pub fn refresh(&mut self, sidebar: Sidebar, requested: Option<u64>) -> Option<Change> {
         if let Some(id) = self.filter
-            && !sidebar
-                .workspaces
-                .iter()
-                .chain(&sidebar.archived_workspaces)
-                .any(|w| w.id == id)
+            && !sidebar.workspaces.iter().any(|w| w.id == id)
         {
             self.filter = None;
         }
@@ -371,7 +369,8 @@ impl<V: Views> Navigation<V> {
             Some(_) if requested.is_some() || switched && self.browser.is_none() => Change::Open,
             Some(row) => Change::Keep {
                 close: switched,
-                reveal: self.index != index || old.map(|r| r.group()) != Some(row.group()),
+                reveal: self.index != index
+                    || old.map(|r| r.label.pinned) != Some(row.label.pinned),
                 remember: both.is_some_and(|(a, b)| a.session.id != b.session.id),
             },
         };

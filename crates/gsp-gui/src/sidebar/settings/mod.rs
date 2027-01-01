@@ -475,6 +475,13 @@ impl Desktop {
         )
     }
 
+    pub(super) fn change_playground_folder(&mut self, cx: &mut Context<Self>) {
+        self.choose_folder(
+            |path| Command::Organize(gsp_core::Organize::SetPlaygroundDirectory(path)),
+            cx,
+        );
+    }
+
     fn general(&self, cx: &Context<Self>) -> Div {
         let colors = self.colors();
         let path = super::workspace_label(&self.sidebar.workspace(gsp_core::PLAYGROUND).directory);
@@ -518,18 +525,8 @@ impl Desktop {
                             }),
                     ),
                 div().id("change-playground").test_support().child(
-                    action("choose-folder", "Change folder…").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.choose_folder(
-                                |path| {
-                                    super::Command::Organize(
-                                        gsp_core::Organize::SetPlaygroundDirectory(path),
-                                    )
-                                },
-                                cx,
-                            );
-                        },
-                    )),
+                    action("choose-folder", "Change folder…")
+                        .on_click(cx.listener(|this, _, _, cx| this.change_playground_folder(cx))),
                 ),
             ))
             .child(heading(colors, "Application"))

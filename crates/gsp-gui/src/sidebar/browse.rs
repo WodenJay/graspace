@@ -76,13 +76,7 @@ impl Desktop {
         let (title, text, action) = match pending {
             Action::Archive(ListTarget::Workspace(id))
             | Action::Remove(ListTarget::Workspace(id)) => {
-                let Some(workspace) = self
-                    .sidebar
-                    .workspaces
-                    .iter()
-                    .chain(&self.sidebar.archived_workspaces)
-                    .find(|w| w.id == id)
-                else {
+                let Some(workspace) = self.sidebar.workspaces.iter().find(|w| w.id == id) else {
                     return;
                 };
                 let name = &workspace.name;
@@ -212,13 +206,7 @@ impl Desktop {
     fn open_row(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
         // The daemon can refuse, so the keyboard must not wait for the session.
         self.close_quick(w, cx);
-        let folded = self.sidebar.playground_folded
-            && self.sidebar.rows.iter().any(|row| {
-                row.session.id == id && row.session.workspace_id == gsp_core::PLAYGROUND
-            });
-        if folded || !self.open(id, w, cx) {
-            self.send(Command::Restore(id), cx);
-        }
+        self.open(id, w, cx);
     }
 
     pub(super) fn open_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -434,8 +422,7 @@ impl Desktop {
             },
         );
         let current = self.sidebar.filter();
-        let mut workspaces = self.sidebar.workspaces.clone();
-        workspaces.extend(self.sidebar.archived_workspaces.iter().cloned());
+        let workspaces = self.sidebar.workspaces.clone();
         let label = current.map_or_else(
             || "All workspaces".to_owned(),
             |id| self.sidebar.workspace(id).name.clone(),

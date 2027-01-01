@@ -29,9 +29,7 @@ pub struct Organization {
     labels: BTreeMap<u64, Label>,
     workspaces: Vec<Workspace>,
     selected_workspace: Option<u64>,
-    archived_workspaces: BTreeSet<u64>,
-    playground_folded: bool,
-    playground_directory: Option<std::path::PathBuf>,
+    temporary_playground: bool,
     archived: BTreeSet<u64>,
     updated: BTreeMap<u64, u64>,
     selected: Option<u64>,
@@ -66,25 +64,36 @@ pub(super) fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+mod conversion;
+
+fn playground_directory() -> std::path::PathBuf {
+    std::env::temp_dir().join("graspace-playground")
+}
+
 impl Organization {
+    pub(super) fn restore(mut self) -> Self {
+        // The default directory follows the current user's temp directory.
+        if self.temporary_playground {
+            self.workspace_mut(PLAYGROUND).directory = playground_directory();
+        }
+        self
+    }
+
     pub(super) fn new() -> Self {
         Self {
-            playground_folded: true,
+            workspaces: vec![Workspace {
+                id: PLAYGROUND,
+                name: "Playground".into(),
+                directory: playground_directory(),
+                folded: false,
+                archived: false,
+            }],
+            temporary_playground: true,
             ..Self::default()
         }
     }
 
     pub fn workspace(&self, id: u64) -> Result<Workspace, Failure> {
-        if id == PLAYGROUND {
-            return Ok(Workspace {
-                id,
-                name: "Playground".into(),
-                directory: self
-                    .playground_directory
-                    .clone()
-                    .unwrap_or_else(|| std::env::temp_dir().join("graspace-playground")),
-            });
-        }
         self.workspaces
             .iter()
             .find(|w| w.id == id)
@@ -92,10 +101,44 @@ impl Organization {
             .ok_or("Unknown workspace".into())
     }
 
+    fn workspace_mut(&mut self, id: u64) -> &mut Workspace {
+        self.workspaces
+            .iter_mut()
+            .find(|w| w.id == id)
+            .expect("known workspace")
+    }
+
     pub(super) fn all(&self) -> Vec<Workspace> {
-        std::iter::once(self.workspace(PLAYGROUND).unwrap())
-            .chain(self.workspaces.iter().cloned())
-            .collect()
+        self.workspaces.clone()
+    }
+
+    // A drag names visible neighbors. Don't disturb an archive between
+    // them if the visible order is already right, or either end went away.
+    fn move_workspace(&mut self, id: u64, before: Option<u64>) {
+        let position = |id| {
+            self.workspaces
+                .iter()
+                .position(|w| w.id == id && !w.archived)
+        };
+        let Some(from) = position(id) else { return };
+        let next = self.workspaces[from + 1..]
+            .iter()
+            .find(|w| !w.archived)
+            .map(|w| w.id);
+        if before == Some(id) || before == next {
+            return;
+        }
+        let to = match before {
+            Some(target) => {
+                let Some(index) = position(target) else {
+                    return;
+                };
+                index
+            }
+            None => self.workspaces.len(),
+        };
+        let moved = self.workspaces.remove(from);
+        self.workspaces.insert(to - usize::from(from < to), moved);
     }
 
     fn select_workspace(&mut self, id: u64) {
@@ -105,27 +148,30 @@ impl Organization {
 
     pub fn add_workspace(&mut self, directory: std::path::PathBuf) -> Result<Workspace, Failure> {
         let target = directory_key(&directory)?;
-        let workspace = self
-            .all()
-            .into_iter()
+        let id = if let Some(existing) = self
+            .workspaces
+            .iter_mut()
             .find(|w| directory_key(&w.directory).ok().as_ref() == Some(&target))
-            .unwrap_or_else(|| {
-                self.last_workspace += 1;
-                let workspace = Workspace {
-                    id: self.last_workspace,
-                    name: directory
-                        .file_name()
-                        .unwrap_or(directory.as_os_str())
-                        .to_string_lossy()
-                        .into_owned(),
-                    directory,
-                };
-                self.workspaces.push(workspace.clone());
-                workspace
+        {
+            existing.archived = false;
+            existing.id
+        } else {
+            self.last_workspace += 1;
+            self.workspaces.push(Workspace {
+                id: self.last_workspace,
+                name: directory
+                    .file_name()
+                    .unwrap_or(directory.as_os_str())
+                    .to_string_lossy()
+                    .into_owned(),
+                directory,
+                folded: false,
+                archived: false,
             });
-        self.archived_workspaces.remove(&workspace.id);
-        self.select_workspace(workspace.id);
-        Ok(workspace)
+            self.last_workspace
+        };
+        self.select_workspace(id);
+        self.workspace(id)
     }
 
     pub fn remove(&mut self, session: &Session, undo: Option<Instant>) {
@@ -147,7 +193,6 @@ impl Organization {
 
     pub fn remove_workspace(&mut self, id: u64) {
         self.workspaces.retain(|w| w.id != id);
-        self.archived_workspaces.remove(&id);
         if self.selected_workspace == Some(id) {
             self.select_workspace(PLAYGROUND);
         }
@@ -189,15 +234,15 @@ impl Organization {
             }
             self.pending = Some(pending);
         }
-        self.archived_workspaces.insert(id);
+        self.workspace_mut(id).archived = true;
         if self.selected_workspace == Some(id) {
             self.select_workspace(PLAYGROUND);
         }
     }
 
     pub(super) fn reveal(&mut self, session: &Session) {
-        if session.workspace_id == PLAYGROUND {
-            self.playground_folded = false;
+        if !self.label(session.id).pinned {
+            self.workspace_mut(session.workspace_id).folded = false;
         }
     }
 
@@ -211,29 +256,22 @@ impl Organization {
             self.archived.insert(id);
         } else {
             self.archived.remove(&id);
-            self.archived_workspaces.remove(&session.workspace_id);
+            self.workspace_mut(session.workspace_id).archived = false;
         }
     }
 
     pub fn sidebar(&self, rows: Vec<SessionRow>) -> Sidebar {
-        let (mut rows, archived): (Vec<_>, _) = rows
+        let (rows, archived) = rows
             .into_iter()
             .partition(|row| !self.archived.contains(&row.session.id));
-        rows.sort_by_key(|r| (!r.label.pinned).then_some(r.session.workspace_id));
-        let (workspaces, archived_workspaces) = self
-            .all()
-            .into_iter()
-            .partition(|w| !self.archived_workspaces.contains(&w.id));
-        Sidebar {
+        let mut list = Sidebar {
             updates_delayed: false,
-            playground_folded: self.playground_folded,
-            temporary_playground: self.playground_directory.is_none(),
+            temporary_playground: self.temporary_playground,
             selected: self.selected,
             selected_workspace: self.selected_workspace,
             rows,
             archived,
-            workspaces,
-            archived_workspaces,
+            workspaces: self.all(),
             // Leave a second for the next GUI poll and the Undo command.
             undo_remove: self
                 .pending
@@ -242,7 +280,11 @@ impl Organization {
                     p.until.saturating_duration_since(Instant::now()) >= Duration::from_secs(1)
                 })
                 .map(|p| p.row.id),
-        }
+        };
+        let order = list.workspace_order();
+        list.rows
+            .sort_by_key(|r| (order[&r.session.workspace_id], !r.label.pinned));
+        list
     }
 
     pub fn apply(&mut self, change: Organize, sessions: &[Session]) -> Result<(), Failure> {
@@ -254,17 +296,25 @@ impl Organization {
             }
         };
         match change {
-            Organize::TogglePlayground => self.playground_folded = !self.playground_folded,
+            Organize::MoveWorkspace(id, before) => self.move_workspace(id, before),
+            Organize::ToggleWorkspace(id) => {
+                if let Some(w) = self
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| w.id == id && !w.archived)
+                {
+                    w.folded = !w.folded;
+                }
+            }
             Organize::SetPlaygroundDirectory(directory) => {
                 let target = directory_key(&directory)?;
-                if self
-                    .workspaces
-                    .iter()
-                    .any(|w| directory_key(&w.directory).as_ref() == Ok(&target))
-                {
+                if self.workspaces.iter().any(|w| {
+                    w.id != PLAYGROUND && directory_key(&w.directory).as_ref() == Ok(&target)
+                }) {
                     return Err(Failure::WorkspaceConflict);
                 }
-                self.playground_directory = Some(directory);
+                self.workspace_mut(PLAYGROUND).directory = directory;
+                self.temporary_playground = false;
             }
             Organize::Select(id) => {
                 self.selected = Some(session_id(id)?);
@@ -297,7 +347,7 @@ impl Organization {
                 let workspace = self
                     .workspaces
                     .iter_mut()
-                    .find(|w| w.id == id)
+                    .find(|w| w.id == id && id != PLAYGROUND)
                     .ok_or("Cannot rename this workspace")?;
                 workspace.name = name(&text)?;
             }

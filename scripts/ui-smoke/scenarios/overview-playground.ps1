@@ -1,7 +1,46 @@
-# Adding the configured directory selects the Playground without opening a session.
 $null = New-Item -ItemType Directory "$fixture/Graspace/Notes"
 Invoke-Window @(
-    'wait PS >', 'click settings', 'click change-playground', 'settle', 'key escape',
-    'click add-workspace', 'settle', 'capture playground',
-    'click overview-start', 'wait PS >', 'type Split-Path -Leaf $pwd', 'key enter', 'wait Notes'
+    'wait PS >'
+    'right-click workspace-0'
+    'settle'
+    'capture playground-menu'
+    'key end'
+    'key enter'
+    'settle'
+    'right-click workspace-0'
+    'key home'
+    'key enter'
+    'settle'
+    'click overview-more'
+    'settle'
+    'capture playground-options'
+    'key escape'
+    'settle'
+    'click overview-start'
+    'wait PS >'
+    'type Split-Path -Leaf $pwd'
+    'key enter'
+    'wait Notes'
+    'click workspace-0'
+    'settle'
+    'reduce-motion'
+    foreach ($mode in 'dark','light') {
+        'click settings'
+        'click appearance'
+        "click theme-$mode"
+        'settle'
+        'key escape'
+        'hover sidebar-edge'
+        'settle'
+        "capture $mode-playground"
+    }
+    'click overview-more'
+    'key home'
+    'key enter'
+    'settle'
+    # Adding the configured directory selects the Playground without creating a workspace.
+    'click add-workspace'
+    'settle'
+    'click overview-session-2'
+    'wait Notes'
 )
