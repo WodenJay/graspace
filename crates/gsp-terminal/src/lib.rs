@@ -269,11 +269,15 @@ impl Screen {
         self.dirty = true;
         Ok(())
     }
-    pub fn follow_input(&mut self) -> Result<()> {
+    pub fn clear_selection(&mut self) -> Result<()> {
         if self.terminal.selection()?.is_some() {
             self.terminal.set_selection(None)?;
             self.dirty = true;
         }
+        Ok(())
+    }
+    pub fn follow_input(&mut self) -> Result<()> {
+        self.clear_selection()?;
         if self.viewport == Viewport::ReadingShell {
             self.viewport = Viewport::FollowShell;
             self.dirty = true;
