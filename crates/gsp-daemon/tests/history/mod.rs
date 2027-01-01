@@ -71,8 +71,9 @@ fn usage(storage: Storage) -> io::Result<()> {
         }
         Storage::Project => {
             configure(&global, "~/ignored")?;
-            configure(&cwd.join(".pi"), "../custom")?;
-            home.path().join("custom")
+            // The global scan must not mistake the project for a subagent.
+            configure(&cwd.join(".pi"), "../ignored/subagents/project")?;
+            home.path().join("ignored/subagents/project")
         }
     };
     fs::create_dir_all(root.join("subagents"))?;

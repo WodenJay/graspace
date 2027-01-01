@@ -50,7 +50,7 @@ pub(super) enum Storage {
 }
 
 impl Storage {
-    fn load(cwd: Option<&Path>) -> Option<Self> {
+    pub(super) fn load(cwd: Option<&Path>) -> Option<Self> {
         let custom = variable("PI_CODING_AGENT_SESSION_DIR")
             .or_else(|| setting(&cwd?.join(".pi")))
             .or_else(|| setting(&agent(cwd)?));
@@ -60,7 +60,7 @@ impl Storage {
         Some(Self::Buckets(agent(cwd)?.join("sessions")))
     }
 
-    fn directory(&self, cwd: &Path) -> Option<PathBuf> {
+    pub(super) fn directory(&self, cwd: &Path) -> Option<PathBuf> {
         match self {
             Self::Flat(dir) => Some(dir.clone()),
             Self::Buckets(root) => {
@@ -75,13 +75,9 @@ impl Storage {
     }
 }
 
-pub(super) fn directory(cwd: &Path) -> Option<PathBuf> {
-    Storage::load(Some(cwd))?.directory(cwd)
-}
-
 // pi echoes configured storage flags before --session. Never use a reported
 // path for I/O or silently drop unrelated launch restrictions.
-pub(in crate::pi) fn standard_args(cwd: &Path, mut args: &[String]) -> bool {
+pub(super) fn standard_args(storage: &Storage, cwd: &Path, mut args: &[String]) -> bool {
     if let [flag, path, rest @ ..] = args
         && flag == "--agent-dir"
         && agent(Some(cwd)).as_deref() == Some(Path::new(path))
@@ -90,8 +86,8 @@ pub(in crate::pi) fn standard_args(cwd: &Path, mut args: &[String]) -> bool {
     }
     if let [flag, path, rest @ ..] = args
         && flag == "--session-dir"
-        && let Some(Storage::Flat(dir)) = Storage::load(Some(cwd))
-        && resolve(Path::new(path), Some(cwd)).as_ref() == Some(&dir)
+        && let Storage::Flat(dir) = storage
+        && resolve(Path::new(path), Some(cwd)).as_ref() == Some(dir)
     {
         args = rest;
     }

@@ -261,9 +261,9 @@ fn verified_offset(registry: &Accepted, row: &Session, event: &Report) -> Option
             pid,
             time,
             argv,
-            cwd,
+            reported_cwd,
             ..
-        } => registry.offset(&row.terminal, *pid, *time, Some((argv, cwd))),
+        } => registry.offset(&row.terminal, *pid, *time, Some((argv, reported_cwd))),
         Report::Clear { pid, time } => registry.offset(&row.terminal, *pid, *time, None),
         Report::Title(_) => None,
     }

@@ -149,7 +149,7 @@ impl Tracker {
                 id,
                 title,
                 restricted,
-                directory,
+                resume_directory,
                 pid,
                 ..
             } => {
@@ -165,7 +165,7 @@ impl Tracker {
                     launch: agent.launch,
                     duplicate: None,
                 };
-                records.identify(terminal, incoming, directory, |other| {
+                records.identify(terminal, incoming, resume_directory, |other| {
                     live.contains_key(other)
                 });
             }
@@ -282,8 +282,8 @@ mod tests {
             title: Some(format!("About {id}")),
             restricted: false,
             argv: Vec::new(),
-            cwd: "/w".into(),
-            directory: "/w".into(),
+            reported_cwd: "/w".into(),
+            resume_directory: "/w".into(),
             pid: PID,
             time: 0,
         }]

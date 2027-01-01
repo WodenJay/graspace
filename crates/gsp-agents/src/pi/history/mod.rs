@@ -11,20 +11,19 @@ pub use record::{Conversation, Event};
 
 mod storage;
 pub use storage::HistoryRoots;
-pub(super) use storage::standard_args;
-use storage::{Storage, directory};
+use storage::Storage;
 
 // Never open a path supplied by terminal output. Confirm the exact local id
 // before allowing a resume (the CLI also accepts ambiguous id prefixes).
 pub(super) fn open(workspace: &Path, id: &str) -> Option<BufReader<fs::File>> {
-    find(workspace, None, id).map(|(reader, _)| reader)
+    find(workspace, None, id).map(|(reader, ..)| reader)
 }
 
 fn find(
     workspace: &Path,
     reported: Option<&Path>,
     id: &str,
-) -> Option<(BufReader<fs::File>, PathBuf)> {
+) -> Option<(BufReader<fs::File>, PathBuf, Storage)> {
     // Resolve only the trusted workspace, not paths from OSC or history headers.
     // pi's process.cwd() uses ordinary drive paths, not Windows verbatim paths.
     let resolved = dunce::canonicalize(workspace).ok();
@@ -34,19 +33,21 @@ fn find(
         if !record::local(cwd) {
             return None;
         }
-        let reader = open_in(&directory(cwd)?, &[cwd], id)?;
-        return Some((reader, cwd.to_owned()));
+        let storage = Storage::load(Some(cwd))?;
+        let reader = open_in(&storage.directory(cwd)?, &[cwd], id)?;
+        return Some((reader, cwd.to_owned(), storage));
     }
-    let dir = directory(paths[0])?;
+    let storage = Storage::load(Some(paths[0]))?;
+    let dir = storage.directory(paths[0])?;
     open_in(&dir, &paths, id)
         .or_else(|| {
-            let original = directory(workspace)?;
+            let original = storage.directory(workspace)?;
             if original == dir {
                 return None;
             }
             open_in(&original, &paths, id)
         })
-        .map(|reader| (reader, workspace.to_owned()))
+        .map(|reader| (reader, workspace.to_owned(), storage))
 }
 
 fn open_in(dir: &Path, paths: &[&Path], id: &str) -> Option<BufReader<fs::File>> {
@@ -80,9 +81,15 @@ fn matching(path: &Path, paths: &[&Path], id: &str) -> Option<BufReader<fs::File
     (header.id == id && paths.contains(&header.cwd.as_path())).then_some(reader)
 }
 
-pub fn lookup(workspace: &Path, cwd: &Path, id: &str) -> Option<(Option<String>, PathBuf)> {
-    let (reader, directory) = find(workspace, Some(cwd), id)?;
-    Some((lookup_title(reader), directory))
+pub(super) fn lookup(
+    workspace: &Path,
+    cwd: &Path,
+    id: &str,
+    args: &[String],
+) -> Option<(Option<String>, PathBuf, bool)> {
+    let (reader, directory, storage) = find(workspace, Some(cwd), id)?;
+    let restricted = !storage::standard_args(&storage, cwd, args);
+    Some((lookup_title(reader), directory, restricted))
 }
 
 fn lookup_title(reader: impl BufRead) -> Option<String> {
@@ -91,33 +98,34 @@ fn lookup_title(reader: impl BufRead) -> Option<String> {
 
 impl HistoryRoots {
     pub fn visit(&self, mut add: impl FnMut(PathBuf, SystemTime, u64, bool)) {
-        for storage in self.roots() {
-            match storage {
-                Storage::Flat(dir) => visit(dir, true, &mut add),
-                Storage::Buckets(dir) => visit(dir, false, &mut add),
-            }
-        }
-    }
-}
-
-fn visit(root: &Path, flat: bool, add: &mut impl FnMut(PathBuf, SystemTime, u64, bool)) {
-    let mut pending = vec![(root.to_owned(), 0)];
-    while let Some((dir, depth)) = pending.pop() {
-        // A custom session directory can omit the per-workspace level.
-        let subagent = depth > 1 || (depth == 1 && dir.ends_with("subagents"));
-        let Ok(entries) = fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            let path = entry.path();
-            if meta.is_dir() && (!flat || depth > 0 || path.ends_with("subagents")) {
-                pending.push((path, depth + 1));
-            } else if meta.is_file()
-                && history_file(&path)
-                && let Ok(modified) = meta.modified()
-            {
-                add(path, modified, meta.len(), subagent);
+        let roots = self.roots();
+        let mut pending: Vec<_> = roots
+            .iter()
+            .map(|storage| match storage {
+                Storage::Flat(dir) => (dir.clone(), 0, true),
+                Storage::Buckets(dir) => (dir.clone(), 0, false),
+            })
+            .collect();
+        while let Some((dir, depth, flat)) = pending.pop() {
+            // A custom session directory can omit the per-workspace level.
+            let subagent = depth > 1 || (depth == 1 && dir.ends_with("subagents"));
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(meta) = entry.metadata() else { continue };
+                let path = entry.path();
+                if meta.is_dir() && (!flat || depth > 0 || path.ends_with("subagents")) {
+                    // Explicit session directories have their own subagent boundary.
+                    if !roots.contains(&Storage::Flat(path.clone())) {
+                        pending.push((path, depth + 1, flat));
+                    }
+                } else if meta.is_file()
+                    && history_file(&path)
+                    && let Ok(modified) = meta.modified()
+                {
+                    add(path, modified, meta.len(), subagent);
+                }
             }
         }
     }

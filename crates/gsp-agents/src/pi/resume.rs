@@ -60,8 +60,8 @@ pub fn parse(payload: &str) -> Option<Report> {
         title: None,
         restricted: true,
         argv: args,
-        cwd,
-        directory: Default::default(),
+        reported_cwd: cwd,
+        resume_directory: Default::default(),
         pid,
         time,
     })
@@ -76,19 +76,21 @@ impl Report {
             title,
             restricted,
             argv,
-            cwd,
-            directory,
+            reported_cwd,
+            resume_directory,
             ..
         } = self
         else {
             return true;
         };
-        let Some((name, folder)) = history::lookup(workspace, cwd, id) else {
+        let Some((name, folder, limited)) =
+            history::lookup(workspace, reported_cwd, id, &argv[1..])
+        else {
             return false;
         };
+        *restricted = limited;
+        *resume_directory = folder;
         *title = name;
-        *directory = folder;
-        *restricted = !history::standard_args(cwd, &argv[1..]);
         true
     }
 }
