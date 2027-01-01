@@ -15,7 +15,7 @@ use jiff::{Timestamp, Zoned};
 const ROW_HEIGHT: f32 = space::SECTION + space::XS;
 
 pub(super) struct Past {
-    workspace: u64,
+    pub workspace: u64,
     input: Entity<InputState>,
     pub rows: Vec<PastConversation>,
     hits: Vec<usize>,
@@ -46,14 +46,12 @@ impl Past {
 }
 
 impl Desktop {
-    pub(super) fn update_past(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let super::Page::Overview(workspace) = self.sidebar.visible_page() else {
-            self.past = None;
-            return;
-        };
-        if self.past.as_ref().is_some_and(|p| p.workspace == workspace) {
-            return;
-        }
+    pub(super) fn start_past(
+        &self,
+        workspace: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Past {
         let input = cx.new(|cx| InputState::new(w, cx).placeholder("Filter"));
         cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change)
@@ -70,18 +68,23 @@ impl Desktop {
                 cx,
                 move |reader| reader.conversations(workspace),
                 move |this, rows, _, cx| {
-                    if let Some(past) = &mut this.past
-                        && past.workspace == workspace
-                        && past.rows != rows
-                    {
+                    let Some(past) = &mut this.past else {
+                        return true;
+                    };
+                    // The first layout forgets the row height that `filter` sets.
+                    if past.list.viewport_bounds().size.width == px(0.) {
+                        return false;
+                    }
+                    if past.workspace == workspace && past.rows != rows {
                         past.rows = rows;
                         past.filter(cx, false);
                         cx.notify();
                     }
+                    true
                 },
             )
         });
-        self.past = Some(Past {
+        Past {
             workspace,
             input,
             rows: vec![],
@@ -89,7 +92,7 @@ impl Desktop {
             focused: None,
             list: ListState::new(1, ListAlignment::Top, px(space::SEARCH_TOP)),
             _poll: poll,
-        });
+        }
     }
 
     // Only a viewport of history is mounted, so Tab alone can't reach distant rows.
@@ -131,8 +134,12 @@ impl Desktop {
         cx.notify();
     }
 
-    pub(super) fn overview(&self, id: u64, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let past = self.past.as_ref().unwrap();
+    pub(super) fn overview(
+        &self,
+        id: u64,
+        past: &Past,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let today = Zoned::now();
         let rows = list(
             past.list.clone(),

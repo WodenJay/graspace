@@ -74,22 +74,36 @@ impl Desktop {
 
     pub(super) fn confirm_action(&self, pending: Action, w: &mut Window, cx: &mut Context<Self>) {
         let (title, text, action) = match pending {
-            Action::Archive(ListTarget::Workspace(id)) => (
-                "Archive this workspace?",
-                format!(
-                    "All running sessions in “{}” will stop. Restore a session from Sessions to bring the workspace back.",
-                    self.sidebar.workspace(id).name
-                ),
-                "Stop and archive",
-            ),
-            Action::Remove(ListTarget::Workspace(id)) => (
-                "Remove this workspace?",
-                format!(
-                    "This stops any running sessions in “{}” and removes all sessions, including archived ones, and their saved output. Your files and agent conversations stay on disk.",
-                    self.sidebar.workspace(id).name,
-                ),
-                "Remove workspace",
-            ),
+            Action::Archive(ListTarget::Workspace(id))
+            | Action::Remove(ListTarget::Workspace(id)) => {
+                let Some(workspace) = self
+                    .sidebar
+                    .workspaces
+                    .iter()
+                    .chain(&self.sidebar.archived_workspaces)
+                    .find(|w| w.id == id)
+                else {
+                    return;
+                };
+                let name = &workspace.name;
+                if matches!(pending, Action::Archive(_)) {
+                    (
+                        "Archive this workspace?",
+                        format!(
+                            "All running sessions in “{name}” will stop. Restore a session from Sessions to bring the workspace back."
+                        ),
+                        "Stop and archive",
+                    )
+                } else {
+                    (
+                        "Remove this workspace?",
+                        format!(
+                            "This stops any running sessions in “{name}” and removes all sessions, including archived ones, and their saved output. Your files and agent conversations stay on disk."
+                        ),
+                        "Remove workspace",
+                    )
+                }
+            }
             Action::Resume(id)
             | Action::Archive(ListTarget::Session(id))
             | Action::Remove(ListTarget::Session(id)) => {
@@ -191,11 +205,13 @@ impl Desktop {
             sort: Sort::Updated,
         };
         self.sidebar.browse(page);
+        self.sync_page(w, cx);
         cx.notify();
     }
 
     fn open_row(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
-        self.leaving_quick = self.sidebar.close_quick();
+        // The daemon can refuse, so the keyboard must not wait for the session.
+        self.close_quick(w, cx);
         let folded = self.sidebar.playground_folded
             && self.sidebar.rows.iter().any(|row| {
                 row.session.id == id && row.session.workspace_id == gsp_core::PLAYGROUND

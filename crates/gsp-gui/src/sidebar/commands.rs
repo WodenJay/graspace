@@ -250,6 +250,17 @@ pub(super) struct Report {
     offline: Option<String>,
 }
 
+#[cfg(all(test, feature = "ui-smoke"))]
+impl Report {
+    pub fn new(outcomes: Vec<Outcome>, sidebar: Sidebar) -> Self {
+        Self {
+            outcomes,
+            sidebar: Some(sidebar),
+            ..Default::default()
+        }
+    }
+}
+
 pub(super) struct Worker<D> {
     daemon: D,
     queue: mpsc::Receiver<Command>,

@@ -68,12 +68,14 @@ pub struct Desktop {
 
 impl Desktop {
     /// A failed read changes nothing: the next one may succeed.
+    /// Asks again soon while either side is not ready: the daemon still reads, or
+    /// `apply` returns false.
     fn poll_history<T: Send + 'static>(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
         read: impl Fn(&Client) -> io::Result<Option<Vec<T>>> + Copy + Send + 'static,
-        apply: impl Fn(&mut Self, Vec<T>, &mut Window, &mut Context<Self>) + 'static,
+        apply: impl Fn(&mut Self, Vec<T>, &mut Window, &mut Context<Self>) -> bool + 'static,
     ) -> Task<()> {
         let client = self.client.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -83,19 +85,16 @@ impl Desktop {
                     .background_executor()
                     .spawn(async move { read(&reader) })
                     .await;
-                let delay = match result {
-                    Ok(None) => Duration::from_millis(100),
+                let ready = match result {
+                    Ok(None) => false,
                     Ok(Some(rows)) => {
-                        if this
-                            .update_in(cx, |this, w, cx| apply(this, rows, w, cx))
-                            .is_err()
-                        {
-                            break;
-                        }
-                        Duration::from_secs(2)
+                        let applied = this.update_in(cx, |this, w, cx| apply(this, rows, w, cx));
+                        let Ok(applied) = applied else { break };
+                        applied
                     }
-                    Err(_) => Duration::from_secs(2),
+                    Err(_) => true,
                 };
+                let delay = Duration::from_millis(if ready { 2000 } else { 100 });
                 cx.background_executor().timer(delay).await;
             }
         })
@@ -156,6 +155,7 @@ impl Desktop {
         if desktop.sidebar.current().is_some() {
             desktop.show(window, cx);
         } else {
+            desktop.sync_page(window, cx);
             desktop.focus.focus(window, cx);
         }
         if target == Some(Activation::Quit) {
@@ -203,21 +203,25 @@ impl Desktop {
         if before != state(self) {
             cx.notify();
         }
-        let (mut select, mut workspace) = (None, false);
+        let (mut select, mut workspace, mut confirm) = (None, false, vec![]);
         for outcome in outcomes {
             match outcome {
                 Outcome::Workspace => workspace = true,
                 Outcome::Select(id) => select = Some(id),
-                Outcome::Confirm(action) => self.confirm_action(action, window, cx),
+                Outcome::Confirm(action) => confirm.push(action),
                 Outcome::Activate(action) => {
                     effects::raise(window, cx);
                     match action {
                         Activation::Session(id) => {
                             window.close_all_dialogs(cx);
+                            confirm.clear();
                             self.sidebar.activate();
                             select = Some(id);
                         }
-                        Activation::Quit => self.quit(window, cx),
+                        Activation::Quit => {
+                            confirm.clear();
+                            self.quit(window, cx);
+                        }
                         Activation::Open => (),
                     }
                 }
@@ -240,6 +244,10 @@ impl Desktop {
         } else {
             self.refresh(sidebar, select, window, cx);
         }
+        // Names what it asks about, so the list has to be there first.
+        for action in confirm {
+            self.confirm_action(action, window, cx);
+        }
     }
 
     fn refresh(
@@ -257,7 +265,28 @@ impl Desktop {
         }
     }
 
+    /// Keeps what the current page needs, and nothing from the page before it.
+    fn sync_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.sidebar.content();
+        if page != Page::FirstOpen {
+            self.first_open = None;
+        } else if self.first_open.is_none() {
+            self.first_open = Some(self.start_picker(window, cx));
+        }
+        let shown = self
+            .past
+            .as_ref()
+            .map(|past| Page::Overview(past.workspace));
+        if shown != Some(page) {
+            self.past = match page {
+                Page::Overview(id) => Some(self.start_past(id, window, cx)),
+                _ => None,
+            };
+        }
+    }
+
     fn apply(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_page(window, cx);
         match change {
             Change::Open => self.show(window, cx),
             Change::Workspace => {
@@ -342,6 +371,7 @@ impl Desktop {
             .detach();
             Some(pane)
         };
+        self.sync_page(window, cx);
         self.focus_content(window, cx);
         cx.notify();
     }
@@ -580,5 +610,48 @@ mod tests {
             desktop,
             gpui_kit::VisualTestContext::from_window(window, cx),
         )
+    }
+
+    #[cfg(feature = "ui-smoke")]
+    #[gpui_kit::test]
+    fn a_confirmation_knows_the_list_it_came_with(cx: &mut gpui_kit::TestAppContext) {
+        use super::{Action, Outcome, Report};
+        use gpui_kit::{VisualContext as _, component::WindowExt as _};
+        use gsp_core::ListTarget::{Session, Workspace};
+
+        let (desktop, mut cx) = offline(list(&[]), cx);
+        for (target, asks) in [
+            (Session(1), true),
+            (Session(9), false),
+            (Workspace(9), false),
+        ] {
+            cx.update_window_entity(&desktop, |desktop, window, cx| {
+                let outcomes = vec![Outcome::Confirm(Action::Archive(target))];
+                desktop.finish(Report::new(outcomes, list(&[(1, "a")])), window, cx);
+                assert_eq!(window.has_active_dialog(cx), asks, "{target:?}");
+                window.close_all_dialogs(cx);
+            });
+        }
+    }
+
+    #[cfg(feature = "ui-smoke")]
+    #[gpui_kit::test]
+    fn a_refused_restore_leaves_the_keyboard_on_the_page(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{Keystroke, VisualContext as _};
+
+        let mut sidebar = list(&[]);
+        sidebar.archived = list(&[(1, "A")]).rows;
+        sidebar.workspaces.push(gsp_core::Workspace {
+            id: 1,
+            directory: "/w".into(),
+            name: "w".into(),
+        });
+        let (desktop, mut cx) = offline(sidebar, cx);
+        cx.update_window_entity(&desktop, |desktop, window, cx| {
+            desktop.open_quick(window, cx);
+            desktop.quick_key(&Keystroke::parse("enter").unwrap(), window, cx);
+            assert!(desktop.sidebar.quick().is_none());
+            assert!(desktop.pane_focus(cx).is_focused(window));
+        });
     }
 }

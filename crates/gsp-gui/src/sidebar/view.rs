@@ -1,4 +1,4 @@
-use super::{Action, Command, Desktop};
+use super::{Action, Command, Desktop, Page};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
@@ -396,6 +396,143 @@ impl Desktop {
                     .mb(px(space::SM)),
             )
     }
+
+    /// The page beside a sidebar of this width.
+    fn page(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let column = match self.sidebar.content() {
+            Page::Browse => {
+                return self
+                    .sidebar
+                    .browser()
+                    .map(|page| self.sessions_page(page, window, cx).into_any_element());
+            }
+            Page::Session => {
+                let ended = self.sidebar.current().filter(|row| !row.live);
+                self.column(cx)
+                    .when_some(self.pane.clone(), |el, pane| {
+                        el.child(div().flex_1().min_h_0().child(pane))
+                    })
+                    .children(ended.map(|row| self.ended_bar(row, width, window, cx)))
+            }
+            Page::FirstOpen => self
+                .column(cx)
+                .when_some(self.first_open.as_ref(), |el, picker| {
+                    el.child(self.render_picker(picker, window, cx))
+                }),
+            Page::Overview(id) => self.column(cx).when_some(self.past.as_ref(), |el, past| {
+                el.child(self.overview(id, past, cx))
+            }),
+            Page::Empty | Page::Settings => self.column(cx).child(self.empty_page(cx)),
+        };
+        Some(column.into_any_element())
+    }
+
+    /// Starts every page but Sessions with what the user should know first.
+    fn column(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .when_some(
+                self.sidebar
+                    .current()
+                    .and_then(|r| r.jump_to())
+                    .filter(|id| {
+                        let rows = &self.sidebar.rows;
+                        rows.iter().any(|r| r.live && r.session.id == *id)
+                    }),
+                |el, id| {
+                    el.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .px(px(space::XL))
+                            .gap(px(space::ICON_GAP))
+                            .child("This conversation is already open.")
+                            .child(
+                                Button::new("jump")
+                                    .label("Jump there")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open(id, window, cx);
+                                    })),
+                            ),
+                    )
+                },
+            )
+            .when(self.sidebar.updates_delayed, |el| {
+                el.child(
+                    div()
+                        .px(px(space::XL))
+                        .child("Session updates are delayed. Graspace will keep trying."),
+                )
+            })
+            .when_some(self.error(), |el, message| {
+                el.child(div().px(px(space::XL)).child(message))
+            })
+    }
+
+    fn empty_page(&self, cx: &mut Context<Self>) -> Div {
+        let colors = self.colors();
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .pb(px(space::HEADER))
+            .gap(px(space::ACTION_GAP))
+            .text_color(rgb(colors.muted))
+            .child(self.ended())
+            .child(
+                Button::new("start-session")
+                    .label("Start in Playground")
+                    .on_click(cx.listener(|this, _, w, cx| this.new_session(w, cx))),
+            )
+    }
+
+    fn ended_bar(
+        &self,
+        row: &SessionRow,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let colors = self.colors();
+        let id = row.session.id;
+        let label = if row.session.agent.is_some() {
+            "Resume"
+        } else {
+            "New shell"
+        };
+        div()
+            .mx(px(space::LG))
+            .mb(px(space::LG))
+            .h(px(space::HEADER))
+            .flex_none()
+            .rounded(px(radius::ROW))
+            .border_1()
+            .border_color(rgb(colors.edge))
+            .bg(rgb(colors.surface))
+            .flex()
+            .items_center()
+            .justify_center()
+            .relative()
+            .when(
+                f32::from(window.viewport_size().width) - width > 400.,
+                |bar| bar.child(div().absolute().left(px(space::LG)).child(self.ended())),
+            )
+            .child(
+                Button::new("resume")
+                    .primary()
+                    .label(label)
+                    .child(div().text_size(px(type_size::LABEL)).child("Enter"))
+                    .disabled(self.pending())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(Command::Manage(Action::Resume(id), false), cx)
+                    })),
+            )
+    }
 }
 
 impl Render for Desktop {
@@ -451,9 +588,7 @@ impl Render for Desktop {
         if !quick.should_render() || self.sidebar.quick().is_some() {
             self.leaving_quick = None;
         }
-        self.update_picker(window, cx);
-        self.update_past(window, cx);
-        let row = self.sidebar.current();
+        let page = self.page(width, window, cx);
         let layer = layer
             .capture_key_down(cx.listener(Self::key))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
@@ -480,130 +615,7 @@ impl Render for Desktop {
                 self.sidebar.menu().or(self.leaving_menu.as_ref()),
                 |el, popup| el.child(popup.layer(menu.progress, self.sidebar.menu().is_some())),
             )
-            .when_some(self.sidebar.browser(), |el, page| {
-                el.child(self.sessions_page(page, window, cx))
-            })
-            .when(self.sidebar.browser().is_none(), |el| {
-                el.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .when_some(
-                            row.and_then(|r| r.jump_to()).filter(|id| {
-                                let rows = &self.sidebar.rows;
-                                rows.iter().any(|r| r.live && r.session.id == *id)
-                            }),
-                            |el, id| {
-                                el.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .px(px(space::XL))
-                                        .gap(px(space::ICON_GAP))
-                                        .child("This conversation is already open.")
-                                        .child(Button::new("jump").label("Jump there").on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.open(id, window, cx);
-                                            }),
-                                        )),
-                                )
-                            },
-                        )
-                        .when(self.sidebar.updates_delayed, |el| {
-                            el.child(
-                                div().px(px(space::XL)).child(
-                                    "Session updates are delayed. Graspace will keep trying.",
-                                ),
-                            )
-                        })
-                        .when_some(self.error(), |el, message| {
-                            el.child(div().px(px(space::XL)).child(message))
-                        })
-                        .when_some(self.pane.clone(), |el, pane| {
-                            el.child(div().flex_1().min_h_0().child(pane))
-                        })
-                        .when_some(self.first_open.as_ref(), |el, picker| {
-                            el.child(self.render_picker(picker, window, cx))
-                        })
-                        .when(row.is_none() && self.first_open.is_none(), |el| {
-                            if let super::Page::Overview(id) = self.sidebar.visible_page() {
-                                return el.child(self.overview(id, cx));
-                            }
-                            el.child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .justify_center()
-                                    .pb(px(space::HEADER))
-                                    .gap(px(space::ACTION_GAP))
-                                    .text_color(rgb(colors.muted))
-                                    .child(self.ended())
-                                    .child(
-                                        Button::new("start-session")
-                                            .label("Start in Playground")
-                                            .on_click(cx.listener(|this, _, w, cx| {
-                                                this.new_session(w, cx)
-                                            })),
-                                    ),
-                            )
-                        })
-                        .when_some(row.filter(|r| !r.live), |el, row| {
-                            let id = row.session.id;
-                            let label = if row.session.agent.is_some() {
-                                "Resume"
-                            } else {
-                                "New shell"
-                            };
-                            el.child(
-                                div()
-                                    .mx(px(space::LG))
-                                    .mb(px(space::LG))
-                                    .h(px(space::HEADER))
-                                    .flex_none()
-                                    .rounded(px(radius::ROW))
-                                    .border_1()
-                                    .border_color(rgb(colors.edge))
-                                    .bg(rgb(colors.surface))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .relative()
-                                    .when(
-                                        f32::from(window.viewport_size().width) - width > 400.,
-                                        |bar| {
-                                            bar.child(
-                                                div()
-                                                    .absolute()
-                                                    .left(px(space::LG))
-                                                    .child(self.ended()),
-                                            )
-                                        },
-                                    )
-                                    .child(
-                                        Button::new("resume")
-                                            .primary()
-                                            .label(label)
-                                            .child(
-                                                div()
-                                                    .text_size(px(type_size::LABEL))
-                                                    .child("Enter"),
-                                            )
-                                            .disabled(self.pending())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.send(
-                                                    Command::Manage(Action::Resume(id), false),
-                                                    cx,
-                                                )
-                                            })),
-                                    ),
-                            )
-                        }),
-                )
-            })
+            .children(page)
             .when(!self.hidden, |root| self.resizable(root, width, cx))
             .when_some(self.sidebar.undo_remove, |root, id| {
                 root.child(

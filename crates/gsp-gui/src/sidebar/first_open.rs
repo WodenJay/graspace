@@ -51,14 +51,7 @@ impl Desktop {
             .map(|p| &p.input)
     }
 
-    pub(super) fn update_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar.visible_page() != super::Page::FirstOpen {
-            self.first_open = None;
-            return;
-        }
-        if self.first_open.is_some() {
-            return;
-        }
+    pub(super) fn start_picker(&self, w: &mut Window, cx: &mut Context<Self>) -> Picker {
         let input = cx.new(|cx| InputState::new(w, cx).placeholder("Filter folders"));
         cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change)
@@ -76,10 +69,10 @@ impl Desktop {
             |this, folders, w, cx| {
                 let focus = this.focus.is_focused(w) && this.can_focus_content(w, cx);
                 let Some(picker) = &mut this.first_open else {
-                    return;
+                    return true;
                 };
                 if !picker.loading && folders == picker.folders {
-                    return;
+                    return true;
                 }
                 if focus && picker.folders.is_empty() && !folders.is_empty() {
                     picker.input.update(cx, |input, cx| input.focus(w, cx));
@@ -100,9 +93,10 @@ impl Desktop {
                     picker.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
                 }
                 cx.notify();
+                true
             },
         );
-        self.first_open = Some(Picker {
+        Picker {
             input,
             folders: vec![],
             loading: true,
@@ -110,7 +104,7 @@ impl Desktop {
             selected: 0,
             scroll: Default::default(),
             _poll: poll,
-        });
+        }
     }
 
     pub(super) fn picker_key(&mut self, key: &str, w: &Window, cx: &mut Context<Self>) -> bool {
