@@ -47,8 +47,10 @@ impl Files {
         let text = super::text::restore(original, text);
         let bytes = super::text::encode(&original.encoding, &text)?;
         let revision = Sha256::digest(&bytes).into();
+        // Overwrite confirms a specific revision, not a subsequent deletion.
+        let recreate = !automatic && expected == original.revision;
         let conflict: Option<Revision> =
-            self.ask(Query::Save(location, expected, bytes, automatic))?;
+            self.ask(Query::Save(location, expected, bytes, recreate))?;
         Ok(match conflict {
             Some(actual) => Save::Changed(actual),
             None => Save::Saved(Document {
@@ -64,7 +66,7 @@ pub(super) fn replace(
     path: PathBuf,
     expected: Revision,
     bytes: Vec<u8>,
-    automatic: bool,
+    recreate: bool,
 ) -> io::Result<Option<Revision>> {
     if bytes.len() as u64 > LIMIT {
         return Err(io::Error::other("File too large"));
@@ -84,7 +86,7 @@ pub(super) fn replace(
     // Serialize the final check and replacement across window connections.
     static COMMIT: Mutex<()> = Mutex::new(());
     let _guard = COMMIT.lock().unwrap();
-    if !automatic && !target.try_exists()? {
+    if recreate && !target.try_exists()? {
         tmp.persist_noclobber(target)?;
         return Ok(None);
     }
@@ -138,15 +140,10 @@ fn linked(file: &fs::File) -> io::Result<bool> {
 
 #[cfg(windows)]
 fn commit_windows(tmp: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
-    use std::{os::windows::ffi::OsStrExt, ptr::null};
+    use super::wide;
+    use std::ptr::null;
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
     let tmp = tmp.into_temp_path();
-    let wide = |path: &Path| {
-        path.as_os_str()
-            .encode_wide()
-            .chain([0])
-            .collect::<Vec<_>>()
-    };
     let (to, from) = (wide(target), wide(&tmp));
     // ReplaceFile preserves the destination ACL, unlike MoveFileEx.
     // SAFETY: both paths are live, NUL-terminated UTF-16 buffers.

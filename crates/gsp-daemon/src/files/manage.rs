@@ -29,8 +29,14 @@ pub(super) fn move_entry(dir: PathBuf, name: &str, to: Option<String>) -> io::Re
         return rename(&source, &child(&dir, &to)?);
     }
     if std::env::var_os("GSP_TEST_ROOT").is_some() || std::env::var_os("GSP_SMOKE").is_some() {
-        let home = std::env::var_os("GSP_DATA_DIR").ok_or(io::ErrorKind::NotFound)?;
-        return rename(&source, &PathBuf::from(home).join("trash").join(name));
+        // Never send a test deletion to the user's trash, even in a release test.
+        #[cfg(debug_assertions)]
+        {
+            let home = std::env::var_os("GSP_DATA_DIR").ok_or(io::ErrorKind::NotFound)?;
+            return rename(&source, &PathBuf::from(home).join("trash").join(name));
+        }
+        #[cfg(not(debug_assertions))]
+        return Err(io::ErrorKind::Unsupported.into());
     }
     trash::delete(source).map_err(io::Error::other)
 }
@@ -44,14 +50,7 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileW;
-    let wide = |path: &Path| {
-        path.as_os_str()
-            .encode_wide()
-            .chain([0])
-            .collect::<Vec<_>>()
-    };
     // SAFETY: the two NUL-terminated buffers live through the call.
     if unsafe { MoveFileW(wide(from).as_ptr(), wide(to).as_ptr()) } == 0 {
         return Err(io::Error::last_os_error());

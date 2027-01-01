@@ -168,6 +168,11 @@ pub fn check() -> io::Result<()> {
     fs::remove_file(root.join(path))?;
     assert_eq!(files.open(id, path)?, FileContent::Missing);
     assert!(files.auto_save(id, path, &original, "deleted").is_err());
+    assert!(
+        files
+            .save(id, path, &original, "stale confirmation", actual)
+            .is_err()
+    );
     assert!(!root.join(path).exists());
     files.save(id, path, &original, "restored", original.revision)?;
     assert_eq!(fs::read(root.join(path))?, b"restored");
@@ -213,6 +218,11 @@ pub fn check() -> io::Result<()> {
     assert_eq!(fs::read(root.join(path))?, b"\xc4\xe3\xba\xc3\r\n");
     files.save(id, path, &doc, "你好\nx\n", doc.revision)?;
     assert_eq!(fs::read(root.join(path))?, b"\xc4\xe3\xba\xc3\r\nx\r\n");
+    // Replacement characters expand past the normal IPC frame limit.
+    fs::write(root.join(path), vec![0xff; 6 * 1024 * 1024])?;
+    assert!(
+        matches!(files.open(id, path)?, FileContent::ReadOnly(text) if text.len() > 16 * 1024 * 1024)
+    );
     fs::write(root.join(path), b"abc\xff")?;
     assert!(matches!(files.open(id, path)?, FileContent::ReadOnly(_)));
     fs::write(root.join(path), "revised")?;
@@ -338,8 +348,10 @@ pub fn check() -> io::Result<()> {
     fs::create_dir(&bin)?;
     assert!(files.delete(plain, Path::new("plain\0/name")).is_err());
     assert_eq!(fs::read(outside.join("plain"))?, b"plain");
-    files.delete(plain, Path::new("moved"))?;
-    assert!(!outside.join("moved").exists());
-    assert!(bin.join("moved/note").exists());
+    if cfg!(debug_assertions) {
+        files.delete(plain, Path::new("moved"))?;
+        assert!(!outside.join("moved").exists());
+        assert!(bin.join("moved/note").exists());
+    }
     client.quit_all()
 }

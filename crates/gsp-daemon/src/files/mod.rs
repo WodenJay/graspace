@@ -23,6 +23,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+fn wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
 type Location = (u64, PathBuf);
 #[derive(Serialize, Deserialize)]
 enum Query {
@@ -48,6 +54,26 @@ impl Client {
     }
 }
 
+// Decoded text can reach three times its file size. Neither it nor a set of
+// open tabs is guaranteed to fit in a single 16 MiB frame.
+fn transmit(stream: &mut Stream, bytes: &[u8]) -> io::Result<()> {
+    for chunk in bytes.chunks(1024 * 1024) {
+        send(stream, chunk.to_vec())?;
+    }
+    send(stream, Vec::new())
+}
+
+fn read_chunks(stream: &mut Stream) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    loop {
+        let chunk = receive(stream)?;
+        if chunk.is_empty() {
+            return Ok(bytes);
+        }
+        bytes.extend(chunk);
+    }
+}
+
 fn write<T: Serialize>(stream: &mut Stream, value: T) -> io::Result<()> {
     send(
         stream,
@@ -56,9 +82,12 @@ fn write<T: Serialize>(stream: &mut Stream, value: T) -> io::Result<()> {
 }
 impl Files {
     fn ask<T: DeserializeOwned>(&mut self, query: Query) -> io::Result<T> {
-        write(&mut self.0, query)?;
-        let result: Result<T, Failure> =
-            postcard::from_bytes(&receive(&mut self.0)?).map_err(io::Error::other)?;
+        write(&mut self.0, &query)?;
+        let bytes = match query {
+            Query::Open(_) => read_chunks(&mut self.0)?,
+            _ => receive(&mut self.0)?,
+        };
+        let result: Result<T, Failure> = postcard::from_bytes(&bytes).map_err(io::Error::other)?;
         Ok(result?)
     }
     /// Register the returned directories for absolute list, open and watch requests.
@@ -172,14 +201,17 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>, home: &Path) -> i
                 });
                 write(&mut stream, result.map_err(Failure::from))?;
             }
-            Query::Open(loc) => write(
-                &mut stream,
-                file_path(loc, &trees).and_then(open).map_err(Failure::from),
-            )?,
-            Query::Save(loc, expected, bytes, automatic) => write(
+            Query::Open(loc) => {
+                let result = file_path(loc, &trees).and_then(open).map_err(Failure::from);
+                transmit(
+                    &mut stream,
+                    &postcard::to_stdvec(&result).map_err(io::Error::other)?,
+                )?;
+            }
+            Query::Save(loc, expected, bytes, recreate) => write(
                 &mut stream,
                 file_path(loc, &trees)
-                    .and_then(|path| save::replace(path, expected, bytes, automatic))
+                    .and_then(|path| save::replace(path, expected, bytes, recreate))
                     .map_err(Failure::from),
             )?,
             Query::Create(loc, name, folder) => write(

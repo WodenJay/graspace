@@ -1,4 +1,4 @@
-use super::{Files, Query, Stream, receive, send, write};
+use super::{Files, Query, Stream, read_chunks, receive, transmit, write};
 use crate::storage;
 use gsp_core::Failure;
 use gsp_core::{Document, FileTree};
@@ -47,29 +47,10 @@ fn decode(bytes: &[u8]) -> io::Result<Tabs> {
     Ok(tabs)
 }
 
-// Several original documents and their edits need not fit in one 16 MiB frame.
-fn transmit(stream: &mut Stream, bytes: &[u8]) -> io::Result<()> {
-    for chunk in bytes.chunks(1024 * 1024) {
-        send(stream, chunk.to_vec())?;
-    }
-    send(stream, Vec::new())
-}
-
-fn read(stream: &mut Stream) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    loop {
-        let chunk = receive(stream)?;
-        if chunk.is_empty() {
-            return Ok(bytes);
-        }
-        bytes.extend(chunk);
-    }
-}
-
 impl Files {
     pub fn tabs(&mut self) -> io::Result<Tabs> {
         self.ask::<()>(Query::Tabs)?;
-        decode(&read(&mut self.0)?)
+        decode(&read_chunks(&mut self.0)?)
     }
 
     pub fn store_tabs(&mut self, tabs: &Tabs) -> io::Result<()> {
@@ -101,7 +82,7 @@ pub(super) fn restore(home: &Path, stream: &mut Stream) -> io::Result<()> {
 }
 
 pub(super) fn store(home: &Path, stream: &mut Stream) -> io::Result<()> {
-    let bytes = read(stream)?;
+    let bytes = read_chunks(stream)?;
     let result = decode(&bytes).and_then(|_| {
         static COMMIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = COMMIT.lock().unwrap();
