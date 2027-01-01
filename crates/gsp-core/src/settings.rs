@@ -75,6 +75,7 @@ pub struct Settings {
     pub light_theme: Theme,
     pub new_button: NewButton,
     pub notifications: bool,
+    pub copy_on_select: bool,
 }
 
 impl Settings {
@@ -115,6 +116,7 @@ impl Default for Settings {
             light_theme: Theme::Light,
             new_button: NewButton::Unset,
             notifications: true,
+            copy_on_select: true,
         }
     }
 }

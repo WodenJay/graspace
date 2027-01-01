@@ -8,15 +8,23 @@ use std::{env, fs, io, path::Path};
 // GSP11 is still current; the test below covers it with the released sample.
 // These are the formats written since then, including usage after conversion.
 pub(super) fn current() -> io::Result<()> {
+    for (sample, copy_on_select) in [("settings", true), ("settings-2", false)] {
+        current_sample(sample, copy_on_select)?;
+    }
+    Ok(())
+}
+
+fn current_sample(sample: &str, copy_on_select: bool) -> io::Result<()> {
     let home = Home::new()?;
     let root = home.path();
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/preservation/current");
-    for name in ["settings", "automatic-updates", "history-v7"] {
+    fs::copy(samples.join(sample), root.join("settings"))?;
+    for name in ["automatic-updates", "history-v7"] {
         fs::copy(samples.join(name), root.join(name))?;
     }
     fs::create_dir(root.join("output"))?;
     fs::copy(samples.join("output.gz"), root.join("output/GSP11-3.gz"))?;
-    let _daemon = start(root, &env::current_exe()?)?;
+    let daemon = start(root, &env::current_exe()?)?;
     let client = connect(root)?;
     assert_eq!(
         client.settings()?,
@@ -29,6 +37,7 @@ pub(super) fn current() -> io::Result<()> {
             light_theme: Theme::Light,
             new_button: NewButton::Agent(gsp_agents::DEFAULT.kind()),
             notifications: true,
+            copy_on_select,
         }
     );
     assert!(!client.updates()?.automatic);
@@ -37,7 +46,7 @@ pub(super) fn current() -> io::Result<()> {
     assert!(rows.iter().any(|r| r.model == "deleted" && r.tokens == 37));
     assert!(rows.iter().any(|r| r.model == "present" && r.tokens == 21));
     assert_eq!(saved_output(root, 3)?, b"before");
-    client.quit_all()
+    disable_and_restart(root, daemon, client)
 }
 
 pub(super) fn check() -> io::Result<()> {
@@ -50,7 +59,7 @@ pub(super) fn check() -> io::Result<()> {
     old.0.kill()?;
     old.0.wait()?;
     install(root)?;
-    let _daemon = start(root, &binary)?;
+    let daemon = start(root, &binary)?;
     let client = connect(root)?;
     sidebar(&client)?;
     settings(&client)?;
@@ -74,7 +83,18 @@ pub(super) fn check() -> io::Result<()> {
     assert_eq!(saved_output(root, 3)?, b"Final shell");
     let earlier = previous_shells(root, 3).collect::<io::Result<Vec<_>>>()?;
     assert_eq!(earlier, [b"First shell".as_slice(), b"Second shell"]);
-    client.quit_all()
+    disable_and_restart(root, daemon, client)
+}
+
+fn disable_and_restart(root: &Path, daemon: super::Daemon, client: Client) -> io::Result<()> {
+    let mut settings = client.settings()?;
+    settings.copy_on_select = false;
+    client.set_settings(&settings)?;
+    drop(daemon);
+    let _restarted = start(root, &env::current_exe()?)?;
+    let restored = connect(root)?;
+    assert_eq!(restored.settings()?, settings);
+    restored.quit_all()
 }
 
 fn install(root: &Path) -> io::Result<()> {
@@ -165,6 +185,7 @@ fn settings(client: &Client) -> io::Result<()> {
             light_theme: Theme::GithubLight,
             new_button: NewButton::Agent(gsp_agents::DEFAULT.kind()),
             notifications: false,
+            copy_on_select: true,
         }
     );
     assert!(!client.updates()?.automatic);

@@ -75,7 +75,7 @@ impl Client {
     }
 }
 
-const FORMAT: &[u8] = b"GSP-settings-1:";
+const FORMAT: &[u8] = b"GSP-settings-2:";
 
 pub fn load(home: &Path) -> io::Result<Settings> {
     Ok(crate::storage::load(&home.join("settings"), |bytes| {
@@ -97,9 +97,10 @@ pub fn load(home: &Path) -> io::Result<Settings> {
     .unwrap_or_default())
 }
 
-// v0.3.0 stored positional enum indices, without a header.
+// Format 1 added a header to the v0.3.0 payload without changing its indices.
 fn legacy(bytes: &[u8]) -> io::Result<Settings> {
     use gsp_core::{AgentKind, ColorMode, NewButton, Theme};
+    let bytes = bytes.strip_prefix(b"GSP-settings-1:").unwrap_or(bytes);
     #[derive(serde::Deserialize)]
     enum Button {
         Unset,
@@ -140,6 +141,7 @@ fn legacy(bytes: &[u8]) -> io::Result<Settings> {
         font,
         font_size,
         notifications,
+        copy_on_select: true,
         color_mode: match mode {
             0 => ColorMode::System,
             1 => ColorMode::Dark,

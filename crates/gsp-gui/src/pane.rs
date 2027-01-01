@@ -21,6 +21,7 @@ pub struct Pane {
     grid: std::rc::Rc<std::cell::RefCell<TerminalGrid>>,
     pub(crate) terminal: Terminal,
     pub(super) reading: Reading,
+    pub(super) copy_on_select: bool,
     pub(super) metrics: Metrics,
     pub(super) family: SharedString,
     images: render::Textures,
@@ -144,6 +145,7 @@ impl Pane {
         next: &gsp_core::Settings,
         cx: &mut Context<Self>,
     ) {
+        self.copy_on_select = next.copy_on_select;
         if next.font != old.font || next.font_size != old.font_size {
             self.family = next.font.clone().into();
             let size = if next.font_size == old.font_size {
@@ -234,6 +236,7 @@ impl Pane {
             family,
             images: Default::default(),
             reading: Reading::default(),
+            copy_on_select: settings.copy_on_select,
             focus,
             terminal,
             grid: std::rc::Rc::new(std::cell::RefCell::new(TerminalGrid::new(grid, metrics))),

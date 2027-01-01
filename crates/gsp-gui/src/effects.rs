@@ -22,10 +22,14 @@ pub fn read_clipboard(cx: &App) -> Option<ClipboardItem> {
     cx.read_from_clipboard()
 }
 
-pub fn copy(text: String, cx: &App) {
-    if !smoke() {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+pub fn copy(text: String, cx: &mut App) {
+    let item = ClipboardItem::new_string(text);
+    #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+    if smoke() {
+        cx.set_global(crate::smoke::Clipboard(item));
+        return;
     }
+    cx.write_to_clipboard(item);
 }
 
 pub fn open_url(url: &str, cx: &App) {

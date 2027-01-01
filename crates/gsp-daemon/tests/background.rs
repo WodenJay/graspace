@@ -224,6 +224,8 @@ fn lifecycle() -> io::Result<()> {
     assert_eq!(settings.color_mode, gsp_core::ColorMode::System);
     assert_eq!(settings.new_button, gsp_core::NewButton::Unset);
     assert!(settings.notifications);
+    assert!(settings.copy_on_select);
+    settings.copy_on_select = false;
     settings.notifications = false;
     settings.new_button = gsp_core::NewButton::Terminal;
     settings.light_theme = gsp_core::Theme::CodeLight;
