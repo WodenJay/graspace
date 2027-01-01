@@ -20,8 +20,24 @@ pub use endings::{Endings, Exit};
 #[cfg(test)]
 mod tests;
 
+pub(crate) fn placement(session: &Session, paths: &[PathBuf], roots: &[PathBuf]) -> Option<usize> {
+    paths
+        .iter()
+        .rev()
+        .chain([&session.workspace])
+        .find_map(|path| {
+            let path = normalized(&session.workspace.join(path));
+            roots
+                .iter()
+                .enumerate()
+                .filter(|(_, root)| path.starts_with(root))
+                .max_by_key(|(_, root)| root.components().count())
+                .map(|(i, _)| i)
+        })
+}
+
 // Record paths may refer to deleted files. Don't access the filesystem.
-fn normalized(path: &Path) -> PathBuf {
+pub(crate) fn normalized(path: &Path) -> PathBuf {
     #[cfg(windows)]
     let windows = path
         .to_string_lossy()
@@ -130,6 +146,11 @@ impl<B: Terminals> Sessions<B> {
         self.records.rows().iter().rev().cloned().collect()
     }
 
+    pub fn path_origin(&self, id: u64) -> Option<(Session, Vec<PathBuf>)> {
+        let row = self.records.rows().iter().find(|s| s.id == id)?;
+        Some((row.clone(), self.observers.locations(row).to_vec()))
+    }
+
     // Annotate only the response, never the repository used for Git queries.
     pub fn place_sessions(&self, workspace: u64, trees: &mut [gsp_core::Worktree]) {
         let roots: Vec<_> = trees.iter().map(|tree| normalized(&tree.path)).collect();
@@ -140,19 +161,7 @@ impl<B: Terminals> Sessions<B> {
             .filter(|s| s.workspace_id == workspace)
         {
             let paths = self.observers.locations(session);
-            let index = paths
-                .iter()
-                .rev()
-                .chain([&session.workspace])
-                .find_map(|path| {
-                    let path = normalized(&session.workspace.join(path));
-                    roots
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, root)| path.starts_with(root))
-                        .max_by_key(|(_, root)| root.components().count())
-                        .map(|(i, _)| i)
-                });
+            let index = placement(session, paths, &roots);
             if let Some(index) = index {
                 trees[index].sessions.push(session.id);
             }

@@ -2,6 +2,7 @@ mod chooser;
 mod page;
 mod save;
 mod tabs;
+mod terminal;
 mod tree;
 use super::Desktop;
 use gpui_kit::component::menu::PopupMenu;
@@ -85,6 +86,7 @@ pub(super) struct Browser {
     tab_scroll: ScrollHandle,
     tab_width: Pixels,
     reader: Option<Task<()>>,
+    jump: Option<(Key, Option<(usize, usize)>)>,
 }
 
 impl Browser {
@@ -108,6 +110,7 @@ impl Browser {
             tab_scroll: ScrollHandle::new(),
             tab_width: px(0.),
             reader: None,
+            jump: None,
         }
     }
 
@@ -295,11 +298,13 @@ impl Desktop {
         } else {
             browser.choices.remove(&id);
         }
-        browser
-            .expanded
-            .extend(path.ancestors().skip(1).map(|p| (id, p.to_owned())));
         let key = (id, path);
-        browser.reveal = Some(key.clone());
+        if id != gsp_core::EXTERNAL_FILE {
+            browser
+                .expanded
+                .extend(key.1.ancestors().skip(1).map(|p| (id, p.to_owned())));
+            browser.reveal = Some(key.clone());
+        }
         if let Some(i) = browser.tabs.iter().position(|t| {
             t.key == key && t.tree.as_ref().map(|t| &t.path) == tree.as_ref().map(|t| &t.path)
         }) {
@@ -360,7 +365,9 @@ impl Desktop {
                 .editor
                 .current()
                 .map(|t| location(&t.key, t.tree.as_ref()));
-            self.editor.tabs.retain(|t| available(t.key.0));
+            self.editor
+                .tabs
+                .retain(|t| t.key.0 == gsp_core::EXTERNAL_FILE || available(t.key.0));
             self.editor.current = self
                 .editor
                 .tabs
@@ -441,9 +448,13 @@ impl Desktop {
                                 }
                                 browser.choices.clone_from(&req.choices);
                                 for tab in &mut browser.tabs {
-                                    if let Some(tree) = trees[&tab.key.0].iter().find(|t| {
-                                        tab.tree.as_ref().map_or(t.own, |prev| t.path == prev.path)
-                                    }) {
+                                    if let Some(tree) =
+                                        trees.get(&tab.key.0).into_iter().flatten().find(|t| {
+                                            tab.tree
+                                                .as_ref()
+                                                .map_or(t.own, |prev| t.path == prev.path)
+                                        })
+                                    {
                                         tab.tree = Some(tree.clone());
                                     }
                                 }
@@ -452,6 +463,7 @@ impl Desktop {
                                 for (tab, content) in browser.tabs.iter_mut().zip(contents) {
                                     tab.display(content, w, cx);
                                 }
+                                browser.finish_jump(w, cx);
                                 cx.notify();
                             })
                             .is_err()

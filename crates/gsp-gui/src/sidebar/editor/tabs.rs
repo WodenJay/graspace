@@ -83,6 +83,9 @@ impl Desktop {
     }
 
     fn tab_parent(&self, tab: &Tab) -> PathBuf {
+        if tab.key.1.is_absolute() {
+            return tab.key.1.parent().unwrap().to_owned();
+        }
         tab.tree
             .as_ref()
             .map(|t| &t.directory)

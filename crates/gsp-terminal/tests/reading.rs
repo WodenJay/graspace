@@ -47,6 +47,23 @@ fn applications_get_the_requested_tracking_protocol() {
 }
 
 #[test]
+fn file_paths_follow_wraps_and_keep_quoted_spaces() {
+    let mut screen = Screen::new(16, 6).unwrap();
+    screen.write(b"'a b':9:3");
+    assert_eq!(screen.file_word(3, 0).unwrap().as_deref(), Some("a b:9:3"));
+    screen.write(b"\x1b[2J\x1b[H");
+    screen.write("Update(src/main.rs:48:3)\r\nat \"C:\\my project\\文.rs:5\".".as_bytes());
+    assert_eq!(
+        screen.file_word(1, 1).unwrap().as_deref(),
+        Some("src/main.rs:48:3")
+    );
+    assert_eq!(
+        screen.file_word(2, 3).unwrap().as_deref(),
+        Some("C:\\my project\\文.rs:5")
+    );
+}
+
+#[test]
 fn links_prefer_explicit_targets_and_follow_soft_wraps() {
     let mut screen = Screen::new(11, 5).unwrap();
     screen.write("界 (https://example.org/a).\r\n\x1b]8;;https://hidden.example\x07label\x1b]8;;\x07\r\n\x1b]8;;file:///bad\x07bad".as_bytes());

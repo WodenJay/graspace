@@ -126,6 +126,63 @@ impl Screen {
         Ok(Some((found.index()? + 1, search.total_matches()?)))
     }
 
+    /// Read the logical line, not viewport rows: either end may be off screen.
+    pub fn file_word(&self, x: u16, y: u16) -> Result<Option<String>> {
+        let cell = self.terminal.grid_ref(self.hit(x, y)?)?;
+        if !matches!(cell.hyperlink_uri(&mut [0; 8192]), Ok(0)) {
+            return Ok(None);
+        }
+        let Some(line) = self.terminal.select_line(cell).finish()? else {
+            return Ok(None);
+        };
+        if !line.contains(self.hit(x, y)?)? {
+            return Ok(None);
+        }
+        let before = self.text(self.terminal.select(line.start(), cell, false))?;
+        let after = self.text(self.terminal.select(cell, line.end(), false))?;
+        let Some(hit) = after.chars().next() else {
+            return Ok(None);
+        };
+        let before = before.strip_suffix(hit).unwrap_or(&before);
+        for (left, right) in [
+            ('"', '"'),
+            ('\'', '\''),
+            ('`', '`'),
+            ('(', ')'),
+            ('[', ']'),
+            ('<', '>'),
+        ] {
+            if let Some((_, start)) = before.rsplit_once(left)
+                && !start.contains(right)
+                && (left != right || before.matches(left).count() % 2 == 1)
+                && let Some((end, rest)) = after.split_once(right)
+                && !end.contains(left)
+            {
+                let suffix = rest
+                    .split(|c: char| c != ':' && !c.is_ascii_digit())
+                    .next()
+                    .unwrap();
+                let suffix = if suffix.starts_with(':') {
+                    suffix.trim_end_matches(':')
+                } else {
+                    ""
+                };
+                return Ok(Some(format!("{start}{end}{suffix}")));
+            }
+        }
+        let boundary = |c: char| c.is_whitespace() || "\"'()[]<>{}`".contains(c);
+        if boundary(hit) {
+            return Ok(None);
+        }
+        let start = before.rsplit(boundary).next().unwrap();
+        let end = after
+            .split(boundary)
+            .next()
+            .unwrap()
+            .trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        Ok((!end.is_empty()).then(|| format!("{start}{end}")))
+    }
+
     pub fn link(&self, x: u16, y: u16) -> Result<Option<String>> {
         let cell = self.terminal.grid_ref(self.hit(x, y)?)?;
         let mut buf = [0; 8192];
