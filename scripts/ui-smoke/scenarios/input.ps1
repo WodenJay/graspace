@@ -68,11 +68,13 @@ Invoke-Window @(
     'key shift-enter'
     'wait 27:91:49:51:59:50:117'
     'capture input'
-    # A foreground process reporting pi's title takes over the same terminal.
-    'type pwsh -NoProfile -Command ''[Console]::Write("`e]0;π - Graspace`a"); "pi"+42; 1..2 | % { "p:$([int][console]::ReadKey($true).KeyChar)" }'''
+    # A title sent before herdr sees the child is ignored as shell output.
+    'type pwsh -NoProfile -Command ''$null=[Console]::ReadKey($true); [Console]::Write("`e]0;π - Graspace`a"); "pi"+42; 1..2 | % { "p:$([int][console]::ReadKey($true).KeyChar)" }'''
     'key enter'
+    'wait-child'
+    'type x'
     'wait pi42'
-    'settle 40'
+    'wait-agent'
     'paste-image A'
     'wait p:65'
     'paste-image'

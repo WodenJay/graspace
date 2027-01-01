@@ -525,6 +525,35 @@ pub async fn drive(
                 cx.set_global(Clipboard(item));
                 w.press("ctrl-v", cx);
             })?,
+            "wait-child" | "wait-agent" => {
+                let home = PathBuf::from(std::env::var_os("GSP_DATA_DIR").unwrap());
+                let client = gsp_daemon::Client::connect(&home)?;
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let ready = if op == "wait-child" {
+                        client
+                            .sidebar()?
+                            .rows
+                            .iter()
+                            .any(|row| row.command.is_some())
+                    } else {
+                        cx.update(|cx| {
+                            desktop
+                                .read(cx)
+                                .pane
+                                .as_ref()
+                                .is_some_and(|pane| pane.read(cx).running_agent)
+                        })
+                    };
+                    if ready {
+                        break;
+                    }
+                    ensure!(Instant::now() < deadline, "{op} timed out");
+                    cx.background_executor()
+                        .timer(Duration::from_millis(40))
+                        .await;
+                }
+            }
             "wait" | "wait-count" => {
                 let (count, value) = if op == "wait-count" {
                     let (n, text) = value.split_once(' ').unwrap();
