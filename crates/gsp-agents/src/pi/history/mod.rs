@@ -98,15 +98,18 @@ fn lookup_title(reader: impl BufRead) -> Option<String> {
 
 impl HistoryRoots {
     pub fn visit(&self, mut add: impl FnMut(PathBuf, SystemTime, u64, bool)) {
+        // Preserve nested history under the environment override. A project
+        // setting may point at a whole workspace, not just pi files.
+        let restrict_flat = storage::session_override().is_none();
         let roots = self.roots();
         let mut pending: Vec<_> = roots
             .iter()
             .map(|storage| match storage {
-                Storage::Flat(dir) => (dir.clone(), 0, true),
+                Storage::Flat(dir) => (dir.clone(), 0, restrict_flat),
                 Storage::Buckets(dir) => (dir.clone(), 0, false),
             })
             .collect();
-        while let Some((dir, depth, flat)) = pending.pop() {
+        while let Some((dir, depth, restricted)) = pending.pop() {
             // A custom session directory can omit the per-workspace level.
             let subagent = depth > 1 || (depth == 1 && dir.ends_with("subagents"));
             let Ok(entries) = fs::read_dir(dir) else {
@@ -115,10 +118,10 @@ impl HistoryRoots {
             for entry in entries.flatten() {
                 let Ok(meta) = entry.metadata() else { continue };
                 let path = entry.path();
-                if meta.is_dir() && (!flat || depth > 0 || path.ends_with("subagents")) {
+                if meta.is_dir() && (!restricted || depth > 0 || path.ends_with("subagents")) {
                     // Explicit session directories have their own subagent boundary.
                     if !roots.contains(&Storage::Flat(path.clone())) {
-                        pending.push((path, depth + 1, flat));
+                        pending.push((path, depth + 1, restricted));
                     }
                 } else if meta.is_file()
                     && history_file(&path)

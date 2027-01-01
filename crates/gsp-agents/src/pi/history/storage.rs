@@ -4,6 +4,10 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub(super) fn session_override() -> Option<PathBuf> {
+    variable("PI_CODING_AGENT_SESSION_DIR")
+}
+
 fn variable(name: &str) -> Option<PathBuf> {
     env::var_os(name)
         .filter(|s| !s.is_empty())
@@ -51,7 +55,7 @@ pub(super) enum Storage {
 
 impl Storage {
     pub(super) fn load(cwd: Option<&Path>) -> Option<Self> {
-        let custom = variable("PI_CODING_AGENT_SESSION_DIR")
+        let custom = session_override()
             .or_else(|| setting(&cwd?.join(".pi")))
             .or_else(|| setting(&agent(cwd)?));
         if let Some(path) = custom.filter(|p| !p.as_os_str().is_empty()) {
