@@ -1490,6 +1490,13 @@ fn real(binary: &Path) -> io::Result<()> {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        // A closed pane must leave its size behind, or reopening it reflows the program.
+        gsp_daemon::set_detached_size(home.path(), (91, 31))?;
+        Connection::connect(&client.socket)?
+            .attach(&session.terminal, 91, 31)?
+            .detach()?;
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(rpc.live_terminals()?[&session.terminal].size, (91, 31));
         drop(rpc);
         drop(client);
         daemon.0.kill()?;

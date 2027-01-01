@@ -30,6 +30,19 @@ fn busy(session: &gsp_core::Session, live: &LiveTerminal) -> bool {
     }
 }
 
+const CONFIG: &str = "core-config";
+const SETTINGS: &str = "history_mb = 20\n";
+
+/// The size for terminals no pane is showing. herdr-core rereads its config for each use.
+pub fn set_detached_size(home: &Path, (cols, rows): (u16, u16)) -> io::Result<()> {
+    let file = home.join(CONFIG).join("herdr-core/config.toml");
+    let text = format!("{SETTINGS}headless = \"{cols}x{rows}\"\n");
+    if fs::read_to_string(&file).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    super::save(&file, text.into_bytes())
+}
+
 impl Backend {
     pub fn start(
         home: &Path,
@@ -110,10 +123,19 @@ impl Backend {
                 .with_file_name("herdr")
                 .join(format!("herdr-core{}", env::consts::EXE_SUFFIX)),
         };
-        let config = owner.with_file_name("core-config");
+        let config = owner.with_file_name(CONFIG);
         let dir = config.join("herdr-core");
         fs::create_dir_all(&dir)?;
-        super::save(&dir.join("config.toml"), b"history_mb = 20\n".to_vec())?;
+        let file = dir.join("config.toml");
+        // Terminals kept across a core restart are still sized for the last window.
+        let size = fs::read_to_string(&file).ok().and_then(|text| {
+            let line = text.lines().find(|line| line.starts_with("headless"))?;
+            Some(format!("{line}\n"))
+        });
+        super::save(
+            &file,
+            format!("{SETTINGS}{}", size.unwrap_or_default()).into_bytes(),
+        )?;
         let mut command = super::background_command(&binary);
         command.env(gsp_herdr_client::config_variable(), config);
         // A launchd handoff would replace the PID we check before adopting or stopping the server.

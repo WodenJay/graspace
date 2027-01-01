@@ -93,6 +93,7 @@ pub struct Screen {
     renderer: Rc<RefCell<Renderer>>,
     dirty: bool,
     viewport: Viewport,
+    redraw_deadline: Option<Instant>,
 }
 #[derive(PartialEq)]
 enum Viewport {
@@ -107,6 +108,10 @@ struct Hold(Rc<RefCell<Renderer>>);
 impl OnRenderHold for Hold {
     fn on_render_hold(&mut self, terminal: &Terminal<'_>, held: bool) {
         if let Ok(mut r) = self.0.try_borrow_mut() {
+            if !held {
+                r.redraws = true;
+                r.redrawn = true;
+            }
             r.since = held.then(Instant::now);
             r.pending = held.then(|| r.capture(terminal));
         }
@@ -114,6 +119,10 @@ impl OnRenderHold for Hold {
 }
 struct Renderer {
     palette: gsp_core::Palette,
+    /// The program draws whole synchronized updates, so it redraws after a resize.
+    redraws: bool,
+    /// An update has completed since the last resize.
+    redrawn: bool,
     since: Option<Instant>,
     pending: Option<Result<Frame>>,
     state: RenderState<'static>,
@@ -146,6 +155,8 @@ impl Screen {
         terminal.enable_resize_pull_scrollback(!cfg!(windows))?;
         let renderer = Rc::new(RefCell::new(Renderer {
             palette: gsp_core::Theme::Dark.palette(),
+            redraws: false,
+            redrawn: false,
             since: None,
             pending: None,
             state: RenderState::new()?,
@@ -165,6 +176,7 @@ impl Screen {
             renderer,
             dirty: true,
             viewport: Viewport::Native,
+            redraw_deadline: None,
         };
         screen.set_theme(gsp_core::Theme::Dark)?;
         Ok(screen)
@@ -292,12 +304,39 @@ impl Screen {
         self.dirty = true;
     }
     pub fn resize(&mut self, cols: u16, rows: u16, width: u32, height: u32) -> Result<()> {
+        let changed = (self.terminal.cols()?, self.terminal.rows()?) != (cols, rows);
         self.terminal.resize(cols, rows, width, height)?;
         self.dirty = true;
+        if changed && self.renderer.borrow().redraws {
+            self.await_redraw();
+        }
         Ok(())
+    }
+    /// An idle program may not have drawn since the pane opened, so say so up front.
+    pub fn expect_redraws(&mut self) {
+        self.renderer.borrow_mut().redraws = true;
+    }
+    /// Publish nothing until the program redraws for its new size. Reflowing what
+    /// it drew for the old size tears its rules and boxes apart.
+    pub fn await_redraw(&mut self) {
+        self.renderer.borrow_mut().redrawn = false;
+        self.redraw_deadline = Some(Instant::now() + Duration::from_secs(1));
+    }
+    pub fn awaiting_redraw(&self) -> bool {
+        self.redraw_deadline.is_some()
     }
     pub fn frame(&mut self) -> Result<Option<Frame>> {
         let mut renderer = self.renderer.borrow_mut();
+        if let Some(deadline) = self.redraw_deadline {
+            if !renderer.redrawn {
+                if Instant::now() < deadline {
+                    return Ok(None);
+                }
+                // It may have exited to a shell, which never redraws.
+                renderer.redraws = false;
+            }
+            self.redraw_deadline = None;
+        }
         if let Some(since) = renderer.since {
             if since.elapsed() < Duration::from_secs(1) {
                 return renderer.pending.take().transpose();

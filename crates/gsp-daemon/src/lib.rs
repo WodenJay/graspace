@@ -15,6 +15,7 @@ mod updates;
 pub use updates::install_update;
 pub mod upgrade;
 use backend::Backend;
+pub use backend::set_detached_size;
 use gsp_core::{Organize, Reply, Request, Response, Session, Sidebar};
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, Stream, prelude::*};
 use sessions::Sessions;

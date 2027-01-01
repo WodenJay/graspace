@@ -143,8 +143,23 @@ impl Shell {
         if !self.live {
             return read_saved(screen, rx, slot, responses);
         }
-        let mut viewer =
-            Connection::connect(&self.socket)?.attach(&self.session.terminal, grid.0, grid.1)?;
+        let home = Self::home()?;
+        // herdr-core applies this once the pane closes. Without it, the program
+        // redraws for a default size and then again when the pane reopens.
+        let _ = gsp_daemon::set_detached_size(&home, grid);
+        let mut connection = Connection::connect(&self.socket)?;
+        if self.session.running_agent().is_some() {
+            screen.expect_redraws();
+            if connection
+                .live_terminals()?
+                .get(&self.session.terminal)
+                .is_some_and(|terminal| terminal.size != grid)
+            {
+                screen.await_redraw();
+            }
+        }
+        let mut viewer = connection.attach(&self.session.terminal, grid.0, grid.1)?;
+        let mut resize: Option<(Grid, Metrics)> = None;
         let mut next = Instant::now();
         loop {
             // Drain output independently of the UI. Only complete frames can be skipped.
@@ -164,6 +179,16 @@ impl Shell {
                     *slot.lock().unwrap() = Some(Ok(Arc::new(frame)));
                 }
                 next = Instant::now() + Duration::from_millis(16);
+            }
+            // One size at a time: output for an older size would tear in a newer grid.
+            if !screen.awaiting_redraw()
+                && let Some(((cols, rows), metrics)) = resize.take()
+            {
+                let _ = gsp_daemon::set_detached_size(&home, (cols, rows));
+                viewer.resize(cols, rows)?;
+                screen
+                    .resize(cols, rows, metrics.width as u32, metrics.height as u32)
+                    .map_err(anyhow::Error::from_boxed)?;
             }
             let timeout = if idle {
                 Duration::from_millis(5)
@@ -199,12 +224,7 @@ impl Shell {
                     screen.follow_input().map_err(anyhow::Error::from_boxed)?;
                     viewer.input(&screen.paste(text).map_err(anyhow::Error::from_boxed)?)?
                 }
-                Ok(Input::Resize((cols, rows), metrics)) => {
-                    viewer.resize(cols, rows)?;
-                    screen
-                        .resize(cols, rows, metrics.width as u32, metrics.height as u32)
-                        .map_err(anyhow::Error::from_boxed)?;
-                }
+                Ok(Input::Resize(grid, metrics)) => resize = Some((grid, metrics)),
                 Err(RecvTimeoutError::Disconnected) => return Ok(viewer.detach()?),
                 Err(RecvTimeoutError::Timeout) => (),
             }
