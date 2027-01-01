@@ -11,8 +11,8 @@ $root = New-Item -ItemType Directory "$fixture/codex/sessions/$($now.ToString('y
     @{type='event_msg'; timestamp=$time; payload=@{type='token_count'; info=@{total_token_usage=@{input_tokens=100000; output_tokens=5000}}}}
 ) | ForEach-Object { ConvertTo-Json $_ -Depth 6 -Compress } | Set-Content "$root/rollout-$($now.ToString('yyyy-MM-ddTHH-mm-ss'))-$id.jsonl"
 Invoke-Window @(
-    'wait PS >', 'click kinds-1', 'settle', 'capture choices',
-    'key end', 'key up', 'key enter', 'wait PS >', 'wait-agent Codex',
+    'wait PS >', 'hover start-1', 'settle', 'capture choices',
+    'click second-1', 'wait PS >', 'wait-agent Codex',
     'settle', 'capture rows',
     'type "ready"+42; $k=[console]::ReadKey($true); "$($k.Modifiers):$($k.Key)"',
     'key enter', 'wait ready42', 'paste-image', 'wait Control:V',

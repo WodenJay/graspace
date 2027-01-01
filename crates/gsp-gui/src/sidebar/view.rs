@@ -524,7 +524,7 @@ impl Desktop {
             .child(
                 Button::new("start-session")
                     .label("Start in Playground")
-                    .on_click(cx.listener(|this, _, w, cx| this.new_session(w, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
             )
     }
 
@@ -652,7 +652,7 @@ impl Render for Desktop {
             })
             .when_some(
                 self.sidebar.menu().or(self.leaving_menu.as_ref()),
-                |el, popup| el.child(popup.layer(menu.progress, self.sidebar.menu().is_some())),
+                |el, popup| el.child(popup.layer(menu.progress, self.sidebar.menu().is_some(), cx)),
             )
             .children(page)
             .when(!self.hidden, |root| self.resizable(root, width, cx))

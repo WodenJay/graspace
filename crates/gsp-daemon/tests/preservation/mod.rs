@@ -7,17 +7,27 @@ use std::{env, fs, io, path::Path};
 
 // These are the formats written since then, including usage after conversion.
 pub(super) fn current() -> io::Result<()> {
-    for (sample, sounds, copy_on_select) in [
-        ("settings", true, true),
-        ("settings-2", false, true),
-        ("settings-3", true, false),
+    use NewButton::{Agent, Terminal, Unset};
+    let agent = Agent(gsp_agents::DEFAULT.kind());
+    for (sample, buttons, sounds, copy_on_select) in [
+        ("settings", [agent, Unset], true, true),
+        ("settings-2", [agent, Unset], false, true),
+        ("settings-3", [agent, Unset], true, false),
+        ("settings-3-terminal", [Terminal, Unset], false, true),
+        ("settings-3-unset", [Unset, Unset], false, false),
+        ("settings-4", [agent, Terminal], true, false),
     ] {
-        current_sample(sample, sounds, copy_on_select)?;
+        current_sample(sample, buttons, sounds, copy_on_select)?;
     }
     Ok(())
 }
 
-fn current_sample(sample: &str, notification_sounds: bool, copy_on_select: bool) -> io::Result<()> {
+fn current_sample(
+    sample: &str,
+    new_buttons: [NewButton; 2],
+    notification_sounds: bool,
+    copy_on_select: bool,
+) -> io::Result<()> {
     let home = Home::new()?;
     let root = home.path();
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/preservation/current");
@@ -49,7 +59,7 @@ fn current_sample(sample: &str, notification_sounds: bool, copy_on_select: bool)
             color_mode: ColorMode::System,
             dark_theme: Theme::Dark,
             light_theme: Theme::Light,
-            new_button: NewButton::Agent(gsp_agents::DEFAULT.kind()),
+            new_buttons,
             notifications: true,
             notification_sounds,
             copy_on_select,
@@ -198,7 +208,10 @@ fn settings(client: &Client) -> io::Result<()> {
             color_mode: ColorMode::Dark,
             dark_theme: Theme::Nord,
             light_theme: Theme::GithubLight,
-            new_button: NewButton::Agent(gsp_agents::DEFAULT.kind()),
+            new_buttons: [
+                NewButton::Agent(gsp_agents::DEFAULT.kind()),
+                NewButton::Unset
+            ],
             notifications: false,
             notification_sounds: true,
             copy_on_select: true,

@@ -26,8 +26,8 @@ INSERT INTO session_message VALUES ('msg_1', 'ses_trace', 'assistant', $time,
     [void][Smoke.OpenCodeFixture]::sqlite3_close($db)
 }
 Invoke-Window @(
-    'wait PS >', 'click kinds-1', 'settle', 'capture choices',
-    'key end', 'key up', 'key enter', 'wait PS >', 'wait-agent OpenCode',
+    'wait PS >', 'hover start-1', 'settle', 'capture choices',
+    'click second-1', 'wait PS >', 'wait-agent OpenCode',
     'settle', 'capture rows',
     'type "ready"+42; $k=[console]::ReadKey($true); "$($k.Modifiers):$($k.Key)"',
     'key enter', 'wait ready42', 'paste-image', 'wait Control:V',

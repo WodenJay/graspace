@@ -75,7 +75,7 @@ impl Client {
     }
 }
 
-const FORMAT: &[u8] = b"GSP-settings-3:";
+const FORMAT: &[u8] = b"GSP-settings-4:";
 
 pub fn load(home: &Path) -> io::Result<Settings> {
     Ok(crate::storage::load(&home.join("settings"), |bytes| {
@@ -86,11 +86,7 @@ pub fn load(home: &Path) -> io::Result<Settings> {
         }
         let value = match bytes.strip_prefix(FORMAT) {
             Some(payload) => crate::storage::decode(payload)?,
-            None => match bytes.strip_prefix(b"GSP-settings-2:") {
-                // Postcard stores fields in order. Version 3 appends copy_on_select.
-                Some(payload) => crate::storage::decode(&[payload, &[1]].concat())?,
-                None => legacy(bytes)?,
-            },
+            None => legacy(bytes)?,
         };
         // A configured shell can have been uninstalled since the last run.
         if !valid(&value) {
@@ -101,10 +97,28 @@ pub fn load(home: &Path) -> io::Result<Settings> {
     .unwrap_or_default())
 }
 
-// Format 1 added a header to the v0.3.0 payload without changing its indices.
 fn legacy(bytes: &[u8]) -> io::Result<Settings> {
     use gsp_core::{AgentKind, ColorMode, NewButton, Theme};
-    let bytes = bytes.strip_prefix(b"GSP-settings-1:").unwrap_or(bytes);
+    // Format 1 tagged the v0.3.0 payload. Each subsequent version appended a bool.
+    let (bytes, notification_sounds, copy_on_select) =
+        if let Some(payload) = bytes.strip_prefix(b"GSP-settings-3:") {
+            let (rest, flags) = payload
+                .split_last_chunk::<2>()
+                .ok_or(io::ErrorKind::InvalidData)?;
+            let [sounds, copy] = crate::storage::decode(flags)?;
+            (rest, sounds, copy)
+        } else if let Some(payload) = bytes.strip_prefix(b"GSP-settings-2:") {
+            let (rest, sound) = payload
+                .split_last_chunk::<1>()
+                .ok_or(io::ErrorKind::InvalidData)?;
+            (rest, crate::storage::decode(sound)?, true)
+        } else {
+            (
+                bytes.strip_prefix(b"GSP-settings-1:").unwrap_or(bytes),
+                true,
+                true,
+            )
+        };
     #[derive(serde::Deserialize)]
     enum Button {
         Unset,
@@ -145,8 +159,8 @@ fn legacy(bytes: &[u8]) -> io::Result<Settings> {
         font,
         font_size,
         notifications,
-        notification_sounds: true,
-        copy_on_select: true,
+        notification_sounds,
+        copy_on_select,
         color_mode: match mode {
             0 => ColorMode::System,
             1 => ColorMode::Dark,
@@ -155,11 +169,14 @@ fn legacy(bytes: &[u8]) -> io::Result<Settings> {
         },
         dark_theme: theme(dark)?,
         light_theme: theme(light)?,
-        new_button: match button {
-            Button::Unset => NewButton::Unset,
-            Button::Agent(kind) => NewButton::Agent(AgentKind(kind)),
-            Button::Terminal => NewButton::Terminal,
-        },
+        new_buttons: [
+            match button {
+                Button::Unset => NewButton::Unset,
+                Button::Agent(kind) => NewButton::Agent(AgentKind(kind)),
+                Button::Terminal => NewButton::Terminal,
+            },
+            NewButton::Unset,
+        ],
     })
 }
 

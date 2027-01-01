@@ -24,7 +24,7 @@ Invoke-Window @(
     'wait tracked 2345', 'settle', 'press-cell 0 0', 'drag-cell 6 0', 'release', 'settle', 'expect-clipboard beta',
     'press-cell 0 0:shift', 'drag-cell 6 0', 'release', 'settle', 'expect-clipboard tracked', 'selected 6 0',
 
-    'click kinds-1', 'key end', 'key enter', 'wait PS >',
+    'hover start-1', 'settle', 'click second-1', 'wait PS >',
     'type [Console]::WriteLine("`e[2J`e[Hfinished " + (3400+56)); exit', 'key enter',
     'wait Session ended', 'wait finished 3456', 'settle',
     'press-cell 1 0:double', 'release', 'settle', 'expect-clipboard finished'

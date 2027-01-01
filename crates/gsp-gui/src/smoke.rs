@@ -547,6 +547,12 @@ pub async fn drive(
                     ensure!(sidebar.workspaces.len() == 2 && sidebar.workspace(id).name == value);
                 }
             }
+            "shown" | "absent" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                let found = w.try_find(SharedString::from(value.to_owned())).is_some();
+                ensure!(found == (op == "shown"), "expected {op}: {value}");
+                Ok(())
+            })??,
             "disabled" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 ensure!(
