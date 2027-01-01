@@ -1,7 +1,7 @@
 mod usage;
 
 use super::{
-    Desktop, Kind, WIDTH,
+    Command, Desktop, Kind, WIDTH,
     dropdown::dropdown,
     settings_controls::{action, heading, picker, row, toggle},
     view::{Colors, Keyboard, line},
@@ -163,36 +163,39 @@ impl Desktop {
         cx.notify();
     }
 
-    fn change(&mut self, edit: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
-        let mut next = self.settings.clone();
-        edit(&mut next);
-        self.save_error = self.preferences.set_settings(&next).is_err();
-        if !self.save_error {
-            let old = self.settings.active_theme(self.system_light);
-            if let Some(pane) = &self.pane {
-                pane.update(cx, |pane, cx| {
-                    pane.apply_settings(&self.settings, &next, cx)
-                });
-            }
-            self.settings = next;
-            self.refresh_theme(old, cx);
+    fn change(
+        &mut self,
+        edit: impl FnOnce(&mut Settings) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.send(Command::Edit(Box::new(edit)), cx);
+    }
+
+    /// Takes effect only once the daemon has saved it.
+    pub(super) fn apply_settings(&mut self, next: Settings, cx: &mut Context<Self>) {
+        let old = self.settings.active_theme(self.system_light);
+        if let Some(pane) = &self.pane {
+            pane.update(cx, |pane, cx| {
+                pane.apply_settings(&self.settings, &next, cx)
+            });
         }
+        self.settings = next;
+        self.refresh_theme(old, cx);
         cx.notify();
         cx.refresh_windows();
     }
 
     pub(super) fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.close_all_dialogs(cx);
-        let count = match self.preferences.request_quit() {
-            Ok(0) => return cx.quit(),
-            Ok(n) => n,
-            Err(e) => {
-                eprintln!("Quit failed: {e}");
-                self.error = Some("Could not quit Graspace. Try again.".into());
-                cx.notify();
-                return;
-            }
-        };
+        self.send(Command::Quit { confirmed: false }, cx);
+    }
+
+    pub(super) fn confirm_quit(
+        &mut self,
+        count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let noun = if count == 1 { "task" } else { "tasks" };
         let view = cx.weak_entity();
         window.open_alert_dialog(cx, move |dialog, _, cx| {
@@ -210,13 +213,8 @@ impl Desktop {
                 .ok_variant(component::button::ButtonVariant::Secondary)
                 .ok_text("Quit All")
                 .on_ok(move |_, _, cx| {
-                    let _ = view.update(cx, |this, cx| match this.preferences.quit_all() {
-                        Ok(()) => cx.quit(),
-                        Err(e) => {
-                            eprintln!("Quit failed: {e}");
-                            this.error = Some("Could not quit Graspace. Try again.".into());
-                            cx.notify();
-                        }
+                    let _ = view.update(cx, |this, cx| {
+                        this.send(Command::Quit { confirmed: true }, cx)
                     });
                     true
                 })
@@ -226,7 +224,7 @@ impl Desktop {
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let back = cx.focus_handle().tab_index(0).tab_stop(true);
         back.focus(window, cx);
-        self.sidebar.settings_page = Some(Page {
+        let page = Page {
             usage: None,
             section: if self.ready_version().is_some() {
                 Section::Updates
@@ -236,12 +234,14 @@ impl Desktop {
             scroll: ScrollHandle::new(),
             back,
             return_to_sidebar: window.last_input_was_keyboard(),
-        });
+        };
+        self.sidebar.open_settings(page);
         cx.notify();
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = self.sidebar.settings_page.take() {
+        if let Some(page) = self.sidebar.close_settings() {
+            self.commands.dismiss_error();
             if page.return_to_sidebar {
                 self.settings_focus.focus(window, cx);
             } else {
@@ -318,10 +318,10 @@ impl Desktop {
                         el.hover(move |el| el.bg(rgba(colors.hover)))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(page) = &mut this.sidebar.settings_page {
+                        if let Some(page) = this.sidebar.settings_mut() {
                             if page.section != section {
                                 page.usage = (section == Section::Usage)
-                                    .then(|| usage::Dashboard::start(this.preferences.clone(), cx));
+                                    .then(|| usage::Dashboard::start(this.client.clone(), cx));
                                 page.section = section;
                                 page.scroll.set_offset(Default::default());
                             }
@@ -389,14 +389,7 @@ impl Desktop {
                     )
                     .child(div().text_color(rgb(colors.secondary)).child(subtitle))
                     .child(rows)
-                    .when(self.save_error, |el| {
-                        el.child(
-                            div()
-                                .mt(px(space::LG))
-                                .child("Could not save settings. Try again."),
-                        )
-                    })
-                    .when_some(self.error.clone(), |el, message| {
+                    .when_some(self.error(), |el, message| {
                         el.child(div().mt(px(space::LG)).child(message))
                     }),
             );
@@ -404,11 +397,7 @@ impl Desktop {
             if event.keystroke.modifiers != Modifiers::default() {
                 return;
             }
-            if let Some(page) = this
-                .sidebar
-                .settings_page
-                .as_ref()
-                .and_then(|p| p.usage.as_ref())
+            if let Some(page) = this.sidebar.settings().and_then(|p| p.usage.as_ref())
                 && matches!(event.keystroke.key.as_str(), "pageup" | "pagedown")
             {
                 let step = window.viewport_size().height * 0.75;
@@ -440,7 +429,7 @@ impl Desktop {
         id: &'static str,
         label: &'static str,
         active: bool,
-        change: impl Fn(&mut Settings) + 'static,
+        change: impl Fn(&mut Settings) + Copy + Send + 'static,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let colors = self.colors();
@@ -459,7 +448,7 @@ impl Desktop {
             .when(active, |el| el.bg(rgb(colors.selected)))
             .hover(move |el| el.bg(rgb(colors.selected)))
             .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| this.change(&change, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.change(change, cx)))
             .a11y_disabled(false)
     }
 
@@ -487,7 +476,8 @@ impl Desktop {
             toggle(colors, "notify", "Notifications")
                 .checked(self.settings.notifications)
                 .on_click(cx.listener(|this, enabled: &bool, _, cx| {
-                    this.change(|s| s.notifications = *enabled, cx)
+                    let enabled = *enabled;
+                    this.change(move |s| s.notifications = enabled, cx)
                 })),
         );
         div()
@@ -572,9 +562,8 @@ impl Desktop {
                         PopupMenuItem::new(label(&path))
                             .checked(path == this.settings.shell)
                             .on_click(move |_, _, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.change(|s| s.shell = path.clone(), cx)
-                                })
+                                let path = path.clone();
+                                view.update(cx, |this, cx| this.change(move |s| s.shell = path, cx))
                             }),
                     );
                 }
@@ -597,7 +586,7 @@ impl Desktop {
                                 && let Some(path) = paths.pop()
                             {
                                 view.update(cx, |this, cx| {
-                                    this.change(|s| s.shell = Some(path), cx)
+                                    this.change(move |s| s.shell = Some(path), cx)
                                 });
                             }
                         })
@@ -630,7 +619,7 @@ impl Desktop {
                             .on_click(move |_, _, cx| {
                                 view.update(cx, |this, cx| {
                                     this.change(
-                                        |s| {
+                                        move |s| {
                                             if item.light() {
                                                 s.light_theme = item
                                             } else {
@@ -671,36 +660,35 @@ impl Desktop {
                 .when(value != ColorMode::Light, |el| {
                     el.child(preview(self.settings.dark_theme))
                 });
-            mode =
-                mode.child(
-                    div()
-                        .id(id)
-                        .keyboard(colors)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label(label)
-                        .cursor_pointer()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(space::XS))
-                        .text_size(px(type_size::LABEL))
-                        .text_color(rgb(if active { colors.ink } else { colors.muted }))
-                        .hover(move |el| el.text_color(rgb(colors.ink)))
-                        .child(
-                            div()
-                                .p(px(space::TIGHT))
-                                .border_2()
-                                .border_color(rgb(if active { colors.done } else { colors.pane }))
-                                .rounded(px(radius::POPOVER))
-                                .child(thumb),
-                        )
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.change(|s| s.color_mode = value, cx)
-                        }))
-                        .a11y_disabled(false),
-                );
+            mode = mode.child(
+                div()
+                    .id(id)
+                    .keyboard(colors)
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(space::XS))
+                    .text_size(px(type_size::LABEL))
+                    .text_color(rgb(if active { colors.ink } else { colors.muted }))
+                    .hover(move |el| el.text_color(rgb(colors.ink)))
+                    .child(
+                        div()
+                            .p(px(space::TIGHT))
+                            .border_2()
+                            .border_color(rgb(if active { colors.done } else { colors.pane }))
+                            .rounded(px(radius::POPOVER))
+                            .child(thumb),
+                    )
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change(move |s| s.color_mode = value, cx)
+                    }))
+                    .a11y_disabled(false),
+            );
         }
         let step = |id: &'static str, symbol, label: &'static str, delta: i8| {
             use component::{
@@ -708,17 +696,17 @@ impl Desktop {
                 button::{Button, ButtonVariants},
             };
             let current = self.settings.font_size;
-            let next = current.saturating_add_signed(delta).clamp(8, 32);
+            let resize = move |size: u8| size.saturating_add_signed(delta).clamp(8, 32);
             Button::new(id)
                 .ghost()
                 .size(px(26.))
                 .rounded_full()
                 .icon(component::Icon::default().path(format!("icons/{symbol}.svg")))
                 .accessibility_label(label)
-                .disabled(next == current)
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.change(|s| s.font_size = next, cx)),
-                )
+                .disabled(resize(current) == current)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change(move |s| s.font_size = resize(s.font_size), cx)
+                }))
         };
         let size = group(colors)
             .child(step("smaller", "minus", "Decrease font size", -1))
@@ -808,9 +796,8 @@ impl Desktop {
                         PopupMenuItem::new(name.clone())
                             .checked(view.read(cx).settings.font == name)
                             .on_click(move |_, _, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.change(|s| s.font = name.clone(), cx)
-                                })
+                                let name = name.clone();
+                                view.update(cx, |this, cx| this.change(move |s| s.font = name, cx))
                             }),
                     );
                 }

@@ -1,26 +1,28 @@
 mod browse;
 mod chrome;
+mod commands;
 mod dropdown;
 mod first_open;
 mod menus;
+mod navigation;
 mod overview;
 mod past;
 mod resize;
-mod selection;
 mod settings;
 mod settings_controls;
 mod updates;
 mod view;
 mod workspaces;
+use commands::{Action, Command, Commands, Connection, Outcome, Report};
 pub(crate) use menus::init;
-use selection::{Change, Overlay, Page, Selection};
+use navigation::{Change, Navigation, Overlay, Page};
 
 use crate::{pane::Pane, shell::Shell};
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
-use gsp_core::{Activation, Failure, ListTarget, Organize, Removal, Sidebar};
+use gsp_core::{Activation, ListTarget, Organize, Sidebar};
 use gsp_daemon::Client;
-use std::{io, path::PathBuf, sync::mpsc, time::Duration};
+use std::{io, path::PathBuf, time::Duration};
 
 const WIDTH: f32 = 269.;
 use gsp_core::NewButton as Kind;
@@ -37,124 +39,10 @@ fn workspace_label(path: &std::path::Path) -> String {
     path.display().to_string()
 }
 
-fn user_message(error: io::Error) -> String {
-    eprintln!("Session update failed: {error}");
-    match Failure::from(error) {
-        Failure::WorkspaceConflict => return Failure::WorkspaceConflict.to_string(),
-        Failure::InvalidName => "Enter a name without line breaks.",
-        Failure::AgentNotFound => "Install the agent or open a terminal instead.",
-        Failure::WorkspaceNotFound(_) => {
-            "Workspace not found. Restore the folder or choose another workspace."
-        }
-        Failure::ConversationNotFound => {
-            "Conversation not found. Restore its history or start a new session."
-        }
-        Failure::Other(_) => "Could not update sessions. Try again or reopen Graspace.",
-    }
-    .into()
-}
-
-#[derive(Clone, Copy)]
-enum Action {
-    Resume(u64),
-    Archive(ListTarget),
-    Remove(ListTarget),
-}
-
-enum Command {
-    AddWorkspace(PathBuf),
-    Create(u64, Kind),
-    Conversation(u64, String),
-    Manage(Action, bool),
-    Restore(u64),
-    Activity(u64),
-    Viewing(Option<u64>),
-    Organize(Organize),
-    Undo(u64),
-}
-
-enum Outcome {
-    Workspace,
-    Select(u64),
-    Confirm(Action),
-    Activate(Activation),
-    Unsubscribed,
-    Updated,
-}
-
-impl Command {
-    fn execute(
-        self,
-        client: &Client,
-        viewing: &mut Option<gsp_daemon::Viewing>,
-    ) -> io::Result<Outcome> {
-        match self {
-            Self::AddWorkspace(path) => {
-                client.add_workspace(&path)?;
-                Ok(Outcome::Workspace)
-            }
-            Self::Organize(change @ Organize::SelectWorkspace(_)) => {
-                client.organize(change)?;
-                Ok(Outcome::Workspace)
-            }
-            Self::Conversation(workspace, id) => Ok(Outcome::Select(
-                client.open_conversation(workspace, &id)?.id,
-            )),
-            Self::Create(id, Kind::Agent) => Ok(Outcome::Select(client.create_agent(id)?.id)),
-            Self::Create(id, Kind::Terminal) => Ok(Outcome::Select(client.create(id)?.id)),
-            Self::Manage(Action::Resume(id), confirmed) => {
-                Ok(match client.reopen_with_defaults(id, confirmed)? {
-                    Some(row) => Outcome::Select(row.id),
-                    None => Outcome::Confirm(Action::Resume(id)),
-                })
-            }
-            Self::Restore(id) => {
-                client.organize(Organize::Unarchive(id))?;
-                Ok(Outcome::Select(id))
-            }
-            Self::Organize(change) => {
-                client.organize(change)?;
-                Ok(Outcome::Updated)
-            }
-            Self::Manage(Action::Archive(target), confirmed) => {
-                let archived = match target {
-                    ListTarget::Session(id) => client.archive(id, confirmed)?,
-                    ListTarget::Workspace(id) => client.archive_workspace(id, confirmed)?,
-                };
-                Ok(if archived {
-                    Outcome::Updated
-                } else {
-                    Outcome::Confirm(Action::Archive(target))
-                })
-            }
-            Self::Manage(Action::Remove(target), confirmed) => {
-                Ok(match client.remove(target, confirmed)? {
-                    Removal::Confirm => Outcome::Confirm(Action::Remove(target)),
-                    Removal::Undo | Removal::Done => Outcome::Updated,
-                })
-            }
-            Self::Undo(id) => {
-                client.undo_remove(id)?;
-                Ok(Outcome::Updated)
-            }
-            Self::Viewing(id) => {
-                *viewing = None;
-                *viewing = id.map(|id| client.viewing(id)).transpose()?;
-                Ok(Outcome::Updated)
-            }
-            Self::Activity(id) => {
-                client.activity(id)?;
-                Ok(Outcome::Updated)
-            }
-        }
-    }
-}
-
 pub struct Desktop {
-    sidebar: Selection,
+    sidebar: Navigation,
     first_open: Option<first_open::Picker>,
     past: Option<past::Past>,
-    items: Vec<workspaces::Item>,
     settings: gsp_core::Settings,
     system_light: bool,
     theme_fade: Option<(u32, std::time::Instant)>,
@@ -163,13 +51,10 @@ pub struct Desktop {
     settings_focus: FocusHandle,
     has_agent: bool,
     shells: Vec<PathBuf>,
-    preferences: Client,
-    save_error: bool,
+    client: Client,
     socket: PathBuf,
-    commands: mpsc::Sender<Command>,
+    commands: Commands,
     pub pane: Option<Entity<Pane>>,
-    pub pending: bool,
-    pub error: Option<String>,
     focus: FocusHandle,
     search_focus: FocusHandle,
     toggle_focus: FocusHandle,
@@ -189,7 +74,7 @@ impl Desktop {
         read: impl Fn(&Client) -> io::Result<Option<Vec<T>>> + Copy + Send + 'static,
         apply: impl Fn(&mut Self, io::Result<Vec<T>>, &mut Window, &mut Context<Self>) + 'static,
     ) -> Task<()> {
-        let client = self.preferences.clone();
+        let client = self.client.clone();
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 let reader = client.clone();
@@ -222,13 +107,14 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (commands, rx) = mpsc::channel();
+        let (commands, mut reports) =
+            Commands::start(Connection::new(client.clone(), settings.clone()));
         let target = client.take_activation().ok().flatten();
         let requested = match target {
             Some(Activation::Session(id)) => Some(id),
             _ => None,
         };
-        let sidebar = Selection::new(sidebar, requested);
+        let sidebar = Navigation::new(sidebar, requested);
         let system_light = settings::system_light(window);
         settings::set_theme(settings.active_theme(system_light), cx);
         cx.observe_window_appearance(window, |this, window, cx| {
@@ -247,17 +133,13 @@ impl Desktop {
             has_agent: std::env::var_os("GSP_SMOKE").is_some()
                 || gsp_agents::DEFAULT.launcher().is_ok(),
             shells,
-            preferences: client.clone(),
-            save_error: false,
+            client: client.clone(),
             socket: client.socket.clone(),
             commands,
-            items: workspaces::items(&sidebar),
             sidebar,
             first_open: None,
             past: None,
             pane: None,
-            pending: false,
-            error: None,
             focus: cx.focus_handle(),
             search_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             toggle_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -275,7 +157,7 @@ impl Desktop {
             desktop.focus.focus(window, cx);
         }
         if target == Some(Activation::Quit) {
-            cx.defer_in(window, |this, window, cx| this.quit(window, cx));
+            desktop.send(Command::Quit { confirmed: false }, cx);
         }
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -284,96 +166,24 @@ impl Desktop {
             this.update_viewing(window)
         })
         .detach();
-        // Serialize writes with snapshots so an older poll can't undo a new selection.
+        cx.on_app_quit(|this, _| {
+            this.commands.close();
+            async {}
+        })
+        .detach();
         cx.spawn_in(window, async move |desktop, cx| {
-            let mut worker = (client, rx, None);
             loop {
-                let (client, rx, mut viewing) = worker;
-                let (state, result, starting) = cx
+                let (receiver, report) = cx
                     .background_executor()
                     .spawn(async move {
-                        let command = rx.recv_timeout(Duration::from_millis(500)).ok();
-                        let starting = matches!(
-                            command,
-                            Some(
-                                Command::Create(..)
-                                    | Command::Conversation(..)
-                                    | Command::Manage(Action::Resume(_), _)
-                                    | Command::Restore(_)
-                            )
-                        );
-                        let result = match command {
-                            Some(cmd) => cmd.execute(&client, &mut viewing),
-                            None => client.take_activation().map(|target| match target {
-                                Some(action) => Outcome::Activate(action),
-                                None if viewing.is_none() => Outcome::Unsubscribed,
-                                None => Outcome::Updated,
-                            }),
-                        }
-                        .and_then(|select| Ok((client.sidebar()?, select)));
-                        ((client, rx, viewing), result, starting)
+                        let report = reports.recv();
+                        (reports, report)
                     })
                     .await;
-                worker = state;
+                reports = receiver;
+                let Ok(report) = report else { break };
                 if desktop
-                    .update_in(cx, |this, window, cx| {
-                        if starting {
-                            this.pending = false;
-                        }
-                        match result {
-                            Ok((rows, outcome)) => {
-                                let select = match outcome {
-                                    Outcome::Workspace => {
-                                        this.sidebar.workspace_selected(rows);
-                                        this.items = workspaces::items(&this.sidebar);
-                                        this.pane = None;
-                                        this.reveal_current();
-                                        if this.can_focus_content(window, cx) {
-                                            this.focus.focus(window, cx);
-                                        }
-                                        cx.notify();
-                                        return;
-                                    }
-                                    Outcome::Select(id) => Some(id),
-                                    Outcome::Confirm(action) => {
-                                        this.confirm_action(action, window, cx);
-                                        None
-                                    }
-                                    Outcome::Activate(action) => {
-                                        if std::env::var_os("GSP_SMOKE").is_none() {
-                                            cx.activate(true);
-                                            window.activate_window();
-                                        }
-                                        match action {
-                                            Activation::Session(id) => {
-                                                window.close_all_dialogs(cx);
-                                                this.sidebar.activate();
-                                                Some(id)
-                                            }
-                                            Activation::Quit => {
-                                                this.quit(window, cx);
-                                                None
-                                            }
-                                            Activation::Open => None,
-                                        }
-                                    }
-                                    Outcome::Unsubscribed => {
-                                        // Retry only on idle polls, never on every frame or RPC error.
-                                        if this.sidebar.subscription_missing() {
-                                            cx.notify();
-                                        }
-                                        None
-                                    }
-                                    Outcome::Updated => None,
-                                };
-                                this.refresh(rows, select, window, cx);
-                            }
-                            Err(e) => {
-                                this.error = Some(user_message(e));
-                                cx.notify();
-                            }
-                        }
-                    })
+                    .update_in(cx, |this, window, cx| this.finish(report, window, cx))
                     .is_err()
                 {
                     break;
@@ -384,6 +194,55 @@ impl Desktop {
         desktop
     }
 
+    fn finish(&mut self, report: Report, window: &mut Window, cx: &mut Context<Self>) {
+        let state = |this: &Self| (this.pending(), this.error());
+        let before = state(self);
+        let (outcomes, sidebar) = self.commands.finish(report);
+        if before != state(self) {
+            cx.notify();
+        }
+        let (mut select, mut workspace) = (None, false);
+        for outcome in outcomes {
+            match outcome {
+                Outcome::Workspace => workspace = true,
+                Outcome::Select(id) => select = Some(id),
+                Outcome::Confirm(action) => self.confirm_action(action, window, cx),
+                Outcome::Activate(action) => {
+                    if std::env::var_os("GSP_SMOKE").is_none() {
+                        cx.activate(true);
+                        window.activate_window();
+                    }
+                    match action {
+                        Activation::Session(id) => {
+                            window.close_all_dialogs(cx);
+                            self.sidebar.activate();
+                            select = Some(id);
+                        }
+                        Activation::Quit => self.quit(window, cx),
+                        Activation::Open => (),
+                    }
+                }
+                Outcome::Unsubscribed => {
+                    if self.sidebar.subscription_missing() {
+                        cx.notify();
+                    }
+                }
+                Outcome::Settings(next) => self.apply_settings(*next, cx),
+                Outcome::Updates(state) => self.show_updates(Some(state), cx),
+                Outcome::ConfirmQuit(running) => self.confirm_quit(running, window, cx),
+                Outcome::Stopped => cx.quit(),
+                Outcome::Updated => (),
+            }
+        }
+        let Some(sidebar) = sidebar else { return };
+        if workspace && select.is_none() {
+            let change = self.sidebar.workspace_selected(sidebar);
+            self.apply(change, window, cx);
+        } else {
+            self.refresh(sidebar, select, window, cx);
+        }
+    }
+
     fn refresh(
         &mut self,
         sidebar: Sidebar,
@@ -391,16 +250,22 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(change) = self.sidebar.refresh(sidebar, select) else {
+        if let Some(change) = self.sidebar.refresh(sidebar, select) {
+            self.apply(change, window, cx);
+        } else if matches!(self.sidebar.visible_page(), Page::Overview(_)) {
             // Refresh elapsed times even when no activity has changed.
-            if matches!(self.sidebar.visible_page(), Page::Overview(_)) {
-                cx.notify();
-            }
-            return;
-        };
-        self.items = workspaces::items(&self.sidebar);
+            cx.notify();
+        }
+    }
+
+    fn apply(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
         match change {
             Change::Open => self.show(window, cx),
+            Change::Workspace => {
+                self.pane = None;
+                self.reveal_current();
+                self.focus_content(window, cx);
+            }
             Change::Keep {
                 close,
                 reveal,
@@ -418,18 +283,18 @@ impl Desktop {
                         pane.running_agent = row.session.running_agent().is_some()
                     });
                 }
-                if close && self.pane.take().is_some() && self.can_focus_content(window, cx) {
-                    self.focus.focus(window, cx);
+                if close && self.pane.take().is_some() {
+                    self.focus_content(window, cx);
                 }
             }
         }
         cx.notify();
     }
 
-    fn remember_selection(&self) {
+    fn remember_selection(&mut self) {
         if let Some(row) = self.sidebar.current() {
             let change = Organize::Select(row.session.id);
-            let _ = self.commands.send(Command::Organize(change));
+            self.commands.send(Command::Organize(change));
         }
     }
 
@@ -446,7 +311,7 @@ impl Desktop {
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_selection();
         self.reveal_current();
-        self.error = None;
+        self.commands.dismiss_error();
         let Some(row) = self.sidebar.current() else {
             return;
         };
@@ -470,29 +335,32 @@ impl Desktop {
                 if let Some(row) = this.sidebar.current()
                     && row.status != gsp_core::Status::Blocked
                 {
-                    let _ = this.commands.send(Command::Activity(row.session.id));
+                    this.commands.send(Command::Activity(row.session.id));
                 }
             })
             .detach();
             Some(pane)
         };
-        if self.can_focus_content(window, cx) {
-            self.pane_focus(cx).focus(window, cx);
-        }
+        self.focus_content(window, cx);
         cx.notify();
     }
 
     fn can_focus_content(&self, window: &mut Window, cx: &mut App) -> bool {
         // The GPUI root does not exist yet during initial pane creation.
         let dialog = window.root::<component::Root>().is_some() && window.has_active_dialog(cx);
-        self.sidebar
-            .visible_page()
-            .can_focus_content(self.sidebar.overlay(), dialog)
+        self.sidebar.can_focus_content(dialog)
+    }
+
+    /// Moves the keyboard to content that appeared, unless something covers it.
+    fn focus_content(&self, window: &mut Window, cx: &mut App) {
+        if self.can_focus_content(window, cx) {
+            self.pane_focus(cx).focus(window, cx);
+        }
     }
 
     fn update_viewing(&mut self, window: &Window) {
         self.sidebar.sync_viewing(window.is_window_active(), |id| {
-            let _ = self.commands.send(Command::Viewing(id));
+            self.commands.send(Command::Viewing(id));
         });
     }
 
@@ -512,18 +380,23 @@ impl Desktop {
         cx.notify();
     }
 
-    fn start(&mut self, command: Command, cx: &mut Context<Self>) {
-        if !self.pending {
-            self.pending = self.commands.send(command).is_ok();
-            self.error = None;
-            cx.notify();
-        }
+    fn send(&mut self, command: Command, cx: &mut Context<Self>) {
+        self.commands.send(command);
+        cx.notify();
+    }
+
+    pub fn pending(&self) -> bool {
+        self.commands.pending()
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.commands.error().map(str::to_owned)
     }
 
     #[cfg(all(debug_assertions, feature = "ui-smoke"))]
     pub fn dormant_selection(&self) -> Option<(u64, usize)> {
         let row = self.sidebar.current()?;
-        (!row.live && self.pane.is_some() && !self.pending && self.error.is_none())
+        (!row.live && self.pane.is_some() && !self.pending() && self.error().is_none())
             .then_some((row.session.id, self.sidebar.rows.len()))
     }
 
@@ -547,7 +420,7 @@ impl Desktop {
     }
 
     fn new_session(&mut self, cx: &mut Context<Self>) {
-        self.start(
+        self.send(
             Command::Create(self.sidebar.start_workspace(), self.new_button()),
             cx,
         );
@@ -592,11 +465,47 @@ impl Desktop {
             && let Some(row) = self.sidebar.current()
             && !row.live
         {
-            self.start(Command::Manage(Action::Resume(row.session.id), false), cx);
+            self.send(Command::Manage(Action::Resume(row.session.id), false), cx);
         } else {
             return;
         }
         cx.stop_propagation();
         window.prevent_default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gsp_core::{Session, SessionRow, Sidebar};
+
+    /// Lists sessions by id and terminal. A capitalized terminal has ended.
+    pub(super) fn list(rows: &[(u64, &str)]) -> Sidebar {
+        let rows = rows.iter().map(|&(id, terminal)| SessionRow {
+            session: Session {
+                id,
+                workspace_id: 1,
+                workspace: "/w".into(),
+                terminal: terminal.into(),
+                agent: None,
+            },
+            live: terminal.starts_with(|c: char| c.is_lowercase()),
+            updated: id,
+            activity: Default::default(),
+            command: None,
+            label: Default::default(),
+            status: Default::default(),
+        });
+        Sidebar {
+            updates_delayed: false,
+            playground_folded: false,
+            temporary_playground: true,
+            selected: None,
+            rows: rows.collect(),
+            archived: Vec::new(),
+            archived_workspaces: Vec::new(),
+            undo_remove: None,
+            workspaces: Vec::new(),
+            selected_workspace: None,
+        }
     }
 }

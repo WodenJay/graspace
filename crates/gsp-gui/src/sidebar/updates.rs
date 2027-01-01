@@ -1,5 +1,5 @@
 use super::{
-    Desktop,
+    Command, Desktop,
     settings_controls::{action, heading, row, toggle},
 };
 use crate::tokens::{space, type_size};
@@ -10,7 +10,7 @@ use std::time::Duration;
 impl Desktop {
     pub(super) fn show_updates(&mut self, state: Option<Updates>, cx: &mut Context<Self>) {
         self.updates = state;
-        let client = self.preferences.clone();
+        let client = self.client.clone();
         // Replacing the task after an action also discards any older snapshot in flight.
         self.update_poll = Some(cx.spawn(async move |desktop, cx| {
             loop {
@@ -117,7 +117,7 @@ impl Desktop {
             Some(UpdateStatus::Checking | UpdateStatus::Downloading { .. })
         ))
         .on_click(cx.listener(|this, _, _, cx| {
-            this.show_updates(this.preferences.check_for_updates().ok(), cx);
+            this.send(Command::CheckForUpdates, cx);
         }));
         let actions = div()
             .flex()
@@ -148,7 +148,7 @@ impl Desktop {
                     )
                     .disabled(installing)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.show_updates(this.preferences.install_update(&version).ok(), cx);
+                        this.send(Command::InstallUpdate(version.clone()), cx);
                     })),
                 )
             });
@@ -166,12 +166,7 @@ impl Desktop {
             .checked(self.updates.as_ref().is_some_and(|state| state.automatic))
             .disabled(self.updates.is_none())
             .on_click(cx.listener(|this, enabled: &bool, _, cx| {
-                let result = this.preferences.set_automatic_updates(*enabled);
-                this.save_error = result.is_err();
-                if let Ok(state) = result {
-                    this.show_updates(Some(state), cx);
-                }
-                cx.notify();
+                this.send(Command::AutomaticUpdates(*enabled), cx);
             }));
         div()
             .child(heading(colors, "Graspace"))

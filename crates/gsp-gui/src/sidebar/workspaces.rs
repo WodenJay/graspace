@@ -91,30 +91,19 @@ fn button(id: String, name: &'static str) -> component::button::Button {
 }
 
 impl Desktop {
-    pub(super) fn organize(&mut self, change: Organize) {
-        self.error = None;
-        let _ = self.commands.send(Command::Organize(change));
-    }
-
-    pub(super) fn current_item(&self) -> Option<usize> {
-        self.items.iter().position(|item| match item {
-            Item::Session(row) => self.sidebar.index() == Some(*row),
-            Item::Heading(Group::Workspace(id)) => {
-                self.sidebar.current().is_none() && self.sidebar.selected_workspace == Some(*id)
-            }
-            _ => false,
-        })
+    pub(super) fn organize(&mut self, change: Organize, cx: &mut Context<Self>) {
+        self.send(Command::Organize(change), cx);
     }
 
     pub(super) fn reveal_current(&self) {
-        if let Some(i) = self.current_item() {
+        if let Some(i) = self.sidebar.current_item() {
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
     }
 
     // Rows move when pinned; headings stay in place when renamed.
     fn focus_key(&self, i: usize) -> ElementId {
-        match self.items[i] {
+        match self.sidebar.items()[i] {
             Item::Session(row) => ("session", self.sidebar.rows[row].session.id).into(),
             _ => ("group", i).into(),
         }
@@ -130,7 +119,7 @@ impl Desktop {
     }
 
     pub(super) fn focus_session(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(i) = self.items.iter().position(
+        if let Some(i) = self.sidebar.items().iter().position(
             |item| matches!(item, Item::Session(row) if self.sidebar.rows[*row].session.id == id),
         ) {
             self.focus_item(i, w, cx);
@@ -147,11 +136,11 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
-        if self.sidebar.rename.is_some() {
+        if self.sidebar.rename().is_some() {
             return;
         }
         if key.key == "f10" && key.modifiers.shift {
-            let target = match &self.items[i] {
+            let target = match &self.sidebar.items()[i] {
                 Item::Heading(Group::Workspace(id)) if *id != gsp_core::PLAYGROUND => {
                     Target::Workspace(*id)
                 }
@@ -165,11 +154,11 @@ impl Desktop {
         } else if key.modifiers == Modifiers::default() {
             let selectable = |n: &usize| {
                 matches!(
-                    self.items[*n],
+                    self.sidebar.items()[*n],
                     Item::Session(_) | Item::Heading(Group::Workspace(_))
                 )
             };
-            let end = self.items.len();
+            let end = self.sidebar.items().len();
             let Some(next) = (match key.key.as_str() {
                 "home" => (0..end).find(selectable),
                 "end" => (0..end).rfind(selectable),
@@ -194,7 +183,7 @@ impl Desktop {
             .filter(|(target, _)| *target == self.focus_key(i))
             .map(|(_, handle)| handle);
         let colors = self.colors();
-        match &self.items[i] {
+        match &self.sidebar.items()[i] {
             Item::Session(index) => self.session_row(*index, focus, window, cx),
             Item::Empty(text) => div()
                 .h(px(34.))
@@ -272,12 +261,13 @@ impl Desktop {
                         .tooltip(move |w, cx| {
                             component::tooltip::Tooltip::new(path.clone()).build(w, cx)
                         })
-                        .on_click(cx.listener(move |this, _, _, _| {
-                            this.organize(if id == gsp_core::PLAYGROUND {
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let change = if id == gsp_core::PLAYGROUND {
                                 Organize::TogglePlayground
                             } else {
                                 Organize::SelectWorkspace(id)
-                            })
+                            };
+                            this.organize(change, cx)
                         })),
                     )
                     .child(
@@ -294,7 +284,7 @@ impl Desktop {
                         button(format!("start-{id}"), "plus")
                             .tooltip("New session")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.start(Command::Create(id, this.new_button()), cx);
+                                this.send(Command::Create(id, this.new_button()), cx);
                             })),
                     )
                     .when(id != gsp_core::PLAYGROUND, |el| {
@@ -319,12 +309,10 @@ impl Desktop {
         command: fn(std::path::PathBuf) -> Command,
         cx: &mut Context<Self>,
     ) {
-        self.error = None;
+        self.commands.dismiss_error();
         #[cfg(all(debug_assertions, feature = "ui-smoke"))]
         if std::env::var_os("GSP_SMOKE").is_some() {
-            let _ = self
-                .commands
-                .send(command(std::env::current_dir().unwrap().join("Notes")));
+            self.send(command(std::env::current_dir().unwrap().join("Notes")), cx);
             return;
         }
         let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -333,12 +321,11 @@ impl Desktop {
             multiple: false,
             prompt: None,
         });
-        let commands = self.commands.clone();
-        cx.spawn(async move |_, _| {
+        cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(mut paths))) = paths.await
                 && let Some(path) = paths.pop()
             {
-                let _ = commands.send(command(path));
+                let _ = this.update(cx, |this, cx| this.send(command(path), cx));
             }
         })
         .detach();
@@ -379,7 +366,7 @@ impl Desktop {
                     colors.muted
                 },
             ));
-        if let Some((editing, input)) = &self.sidebar.rename
+        if let Some((editing, input)) = self.sidebar.rename()
             && *editing == id
         {
             return base
@@ -435,7 +422,7 @@ impl Desktop {
                                 if !w.last_input_was_keyboard() {
                                     this.pane_focus(cx).focus(w, cx);
                                 }
-                                this.organize(Organize::Pin(id, !pinned));
+                                this.organize(Organize::Pin(id, !pinned), cx);
                             })),
                     )
                     .child(

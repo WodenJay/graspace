@@ -195,7 +195,7 @@ impl Desktop {
                                 .rounded(px(radius::ROW))
                                 .hover(move |el| el.bg(rgba(c.hover)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.start(Command::Conversation(id, key.clone()), cx)
+                                    this.send(Command::Conversation(id, key.clone()), cx)
                                 }))
                                 .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
                                 .child(

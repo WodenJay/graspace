@@ -203,17 +203,18 @@ impl Desktop {
     fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = self.colors();
         let selected = self
+            .sidebar
             .current_item()
-            .filter(|_| self.sidebar.browser.is_none())
+            .filter(|_| self.sidebar.browser().is_none())
             .map(|i| base::transition("selection", i as f32, glide(), window, cx));
         let rows = uniform_list(
             "sessions",
-            self.items.len(),
+            self.sidebar.items().len(),
             cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                 range
                     .map(|i| {
                         let index = i as f32;
-                        let y = match &this.items[i] {
+                        let y = match &this.sidebar.items()[i] {
                             super::workspaces::Item::Session(row) => base::transition(
                                 ElementId::from(("row-y", this.sidebar.rows[*row].session.id)),
                                 index,
@@ -274,7 +275,7 @@ impl Desktop {
                     .keyboard(colors)
                     .test_support()
                     .cursor_pointer()
-                    .when(self.sidebar.browser.is_some(), |el| {
+                    .when(self.sidebar.browser().is_some(), |el| {
                         el.bg(rgb(colors.selected))
                     })
                     .hover(move |el| el.bg(rgba(colors.hover)))
@@ -333,7 +334,7 @@ impl Render for Desktop {
             .font_family(crate::tokens::FONT)
             .text_color(rgb(colors.ink))
             .text_size(px(type_size::BODY));
-        if let Some(page) = &self.sidebar.settings_page {
+        if let Some(page) = self.sidebar.settings() {
             let width = super::settings::nav_width(window);
             return layer
                 .child(self.title_bar(width, window, cx))
@@ -348,16 +349,16 @@ impl Render for Desktop {
         );
         let width = self.split.width(window) * reveal;
         let fade = base::Transition::new(crate::tokens::FADE);
-        let menu = base::Presence::new("menu", self.sidebar.menu.is_some())
+        let menu = base::Presence::new("menu", self.sidebar.menu().is_some())
             .transition(fade.clone())
             .sample(window, cx);
-        let quick = base::Presence::new("quick", self.sidebar.quick.is_some())
+        let quick = base::Presence::new("quick", self.sidebar.quick().is_some())
             .transition(fade)
             .sample(window, cx);
-        if !menu.should_render() || self.sidebar.menu.is_some() {
+        if !menu.should_render() || self.sidebar.menu().is_some() {
             self.leaving_menu = None;
         }
-        if !quick.should_render() || self.sidebar.quick.is_some() {
+        if !quick.should_render() || self.sidebar.quick().is_some() {
             self.leaving_quick = None;
         }
         self.update_picker(window, cx);
@@ -386,13 +387,13 @@ impl Render for Desktop {
                 )
             })
             .when_some(
-                self.sidebar.menu.as_ref().or(self.leaving_menu.as_ref()),
-                |el, popup| el.child(popup.layer(menu.progress, self.sidebar.menu.is_some())),
+                self.sidebar.menu().or(self.leaving_menu.as_ref()),
+                |el, popup| el.child(popup.layer(menu.progress, self.sidebar.menu().is_some())),
             )
-            .when_some(self.sidebar.browser.as_ref(), |el, page| {
+            .when_some(self.sidebar.browser(), |el, page| {
                 el.child(self.sessions_page(page, window, cx))
             })
-            .when(self.sidebar.browser.is_none(), |el| {
+            .when(self.sidebar.browser().is_none(), |el| {
                 el.child(
                     div()
                         .flex_1()
@@ -427,7 +428,7 @@ impl Render for Desktop {
                                 ),
                             )
                         })
-                        .when_some(self.error.clone(), |el, message| {
+                        .when_some(self.error(), |el, message| {
                             el.child(div().px(px(space::XL)).child(message))
                         })
                         .when_some(self.pane.clone(), |el, pane| {
@@ -501,9 +502,9 @@ impl Render for Desktop {
                                                     .text_size(px(type_size::LABEL))
                                                     .child("Enter"),
                                             )
-                                            .disabled(self.pending)
+                                            .disabled(self.pending())
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.start(
+                                                this.send(
                                                     Command::Manage(Action::Resume(id), false),
                                                     cx,
                                                 )
@@ -538,14 +539,13 @@ impl Render for Desktop {
                                 .label("Undo")
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     this.pane_focus(cx).focus(w, cx);
-                                    let _ = this.commands.send(Command::Undo(id));
-                                    cx.notify();
+                                    this.send(Command::Undo(id), cx);
                                 })),
                         ),
                 )
             })
             .when_some(
-                self.sidebar.quick.as_ref().or(self.leaving_quick.as_ref()),
+                self.sidebar.quick().or(self.leaving_quick.as_ref()),
                 |el, q| {
                     el.child(self.quick_layer(
                         q,

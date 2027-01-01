@@ -24,7 +24,7 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = self.colors();
-        let settings = self.sidebar.settings_page.is_some();
+        let settings = self.sidebar.settings().is_some();
         let collapsed = self.hidden && !settings;
         let system =
             cfg!(target_os = "linux") && matches!(window.window_decorations(), Decorations::Server);
