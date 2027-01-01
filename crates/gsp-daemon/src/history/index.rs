@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::SystemTime,
 };
 
@@ -88,11 +88,17 @@ pub(super) struct Index {
 }
 
 impl Index {
-    pub fn load(cache: PathBuf) -> Self {
-        let data = fs::read(&cache)
-            .ok()
-            .and_then(|bytes| postcard::from_bytes(&bytes).ok())
-            .unwrap_or_default();
+    pub fn load(home: &Path) -> Self {
+        let cache = home.join("history-v7");
+        let read =
+            |file: &Path| -> Option<Cache> { postcard::from_bytes(&fs::read(file).ok()?).ok() };
+        let data = read(&cache).unwrap_or_else(|| {
+            // v0.3.0 listed conversations without a prompt, so read all files again.
+            // Only the old index still knows the spending of deleted ones.
+            let mut old = read(&home.join("history-v6")).unwrap_or_default();
+            old.files.clear();
+            old
+        });
         Self {
             cache,
             data,
