@@ -105,6 +105,14 @@ impl Observers {
         });
     }
 
+    pub fn locations(&self, session: &Session) -> &[std::path::PathBuf] {
+        self.terminals
+            .get(&session.terminal)
+            .and_then(|observer| observer.messages.as_ref())
+            .filter(|(kind, _)| session.agent.as_ref().is_some_and(|a| a.kind == *kind))
+            .map_or(&[], |(_, messages)| messages.locations())
+    }
+
     pub fn activity(
         &self,
         records: &Store,

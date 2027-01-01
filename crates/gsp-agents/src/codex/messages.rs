@@ -38,6 +38,12 @@ impl Messages {
 }
 
 impl crate::Messages for Messages {
+    fn locations(&self) -> &[PathBuf] {
+        self.current
+            .as_ref()
+            .map_or(&[], |t| t.preview.location.paths.as_slice())
+    }
+
     fn activity(&self, status: Status, message: Option<&str>) -> Activity {
         self.current
             .as_ref()
@@ -73,12 +79,14 @@ impl crate::Messages for Messages {
             } else {
                 return false;
             };
+            let mut preview = Preview::default();
+            preview.location.directory(&meta["cwd"]);
             self.current = Some(Thread {
                 id: id.into(),
                 path,
                 offset: 0,
                 meta,
-                preview: Preview::default(),
+                preview,
                 compressed_offset: 0,
                 partial: Vec::new(),
                 raw_user: None,
@@ -179,6 +187,9 @@ impl Thread {
     fn record(&mut self, row: &Value) -> bool {
         let payload = &row["payload"];
         match row["type"].as_str() {
+            Some("turn_context" | "session_meta") => {
+                self.preview.location.directory(&payload["cwd"])
+            }
             Some("event_msg") => match payload["type"].as_str() {
                 Some("task_started" | "turn_started") => {
                     self.raw_user = None;
@@ -201,6 +212,13 @@ impl Thread {
                             self.preview.assistant(&parts(item, "Text"));
                         }
                         Some("CommandExecution" | "FileChange") => {
+                            if item["type"] == "CommandExecution" {
+                                self.preview.location.tool("shell", item, "");
+                            } else if let Some(changes) = item["changes"].as_object() {
+                                for path in changes.keys() {
+                                    self.preview.location.file(path);
+                                }
+                            }
                             self.preview.result(item["id"].as_str().unwrap_or_default())
                         }
                         _ => {}
@@ -254,7 +272,7 @@ impl Thread {
                                 .find_map(|prefix| line.strip_prefix(prefix))
                         })
                     });
-                    json!({"path":path})
+                    json!({"path":path,"patchText":item["input"]})
                 } else {
                     item["arguments"]
                         .as_str()

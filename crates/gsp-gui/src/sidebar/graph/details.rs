@@ -85,6 +85,9 @@ impl Desktop {
                 if let Some(details) = &page.details {
                     body = body.child(muted().child(details.standing.clone()));
                 }
+                for session in page.sessions(id, row, &self.sidebar) {
+                    body = body.child(self.overview_row(session, true, cx));
+                }
             }
             Selection::Commit(hash) => {
                 body = body
@@ -127,6 +130,21 @@ impl Desktop {
                 page.files.clone(),
                 cx,
             ))
+    }
+
+    pub(in crate::sidebar) fn session_branch(
+        &self,
+        row: &gsp_core::SessionRow,
+    ) -> Option<(String, usize)> {
+        let page = self.graphs.pages.get(&row.session.workspace_id)?;
+        let Graph::Ready(repo) = &page.data else {
+            return None;
+        };
+        let tree = repo
+            .trees
+            .iter()
+            .find(|t| t.sessions.contains(&row.session.id))?;
+        self.tree_label(page, &tree.path)
     }
 
     fn tree_label(&self, page: &Page, path: &Path) -> Option<(String, usize)> {

@@ -62,6 +62,35 @@ impl Page {
         }
     }
 
+    fn sessions<'a>(
+        &self,
+        id: u64,
+        row: &layout::Row,
+        sidebar: &'a gsp_core::Sidebar,
+    ) -> Vec<&'a gsp_core::SessionRow> {
+        let Graph::Ready(repo) = &self.data else {
+            return vec![];
+        };
+        if row.label.is_none() {
+            return vec![];
+        }
+        let sessions: Vec<_> = repo
+            .trees
+            .iter()
+            .filter(|tree| match &row.key {
+                gsp_core::Selection::Tree(path) => tree.path == *path,
+                gsp_core::Selection::Commit(head) => tree.changes.is_none() && tree.head == *head,
+            })
+            .flat_map(|tree| tree.sessions.iter().copied())
+            .collect();
+        sidebar
+            .overview(id)
+            .into_iter()
+            .flat_map(|(_, rows)| rows)
+            .filter(|session| sessions.contains(&session.session.id))
+            .collect()
+    }
+
     fn select(&mut self, index: usize) {
         if self.selected != index {
             self.details = None;

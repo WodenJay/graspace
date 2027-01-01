@@ -20,6 +20,29 @@ pub use endings::{Endings, Exit};
 #[cfg(test)]
 mod tests;
 
+// Record paths may refer to deleted files. Don't access the filesystem.
+fn normalized(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    let windows = path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_start_matches(r"\\?\")
+        .to_lowercase();
+    #[cfg(windows)]
+    let path = Path::new(&windows);
+    let mut result = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                result.pop();
+            }
+            std::path::Component::CurDir => {}
+            _ => result.push(part),
+        }
+    }
+    result
+}
+
 pub struct Sessions<B = Backend> {
     backend: B,
     endings: Endings,
@@ -105,6 +128,35 @@ impl<B: Terminals> Sessions<B> {
     /// Most recently active first.
     pub fn list(&self) -> Vec<Session> {
         self.records.rows().iter().rev().cloned().collect()
+    }
+
+    // Annotate only the response, never the repository used for Git queries.
+    pub fn place_sessions(&self, workspace: u64, trees: &mut [gsp_core::Worktree]) {
+        let roots: Vec<_> = trees.iter().map(|tree| normalized(&tree.path)).collect();
+        for session in self
+            .records
+            .rows()
+            .iter()
+            .filter(|s| s.workspace_id == workspace)
+        {
+            let paths = self.observers.locations(session);
+            let index = paths
+                .iter()
+                .rev()
+                .chain([&session.workspace])
+                .find_map(|path| {
+                    let path = normalized(&session.workspace.join(path));
+                    roots
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, root)| path.starts_with(root))
+                        .max_by_key(|(_, root)| root.components().count())
+                        .map(|(i, _)| i)
+                });
+            if let Some(index) = index {
+                trees[index].sessions.push(session.id);
+            }
+        }
     }
 
     pub fn sidebar(&mut self) -> io::Result<Sidebar> {

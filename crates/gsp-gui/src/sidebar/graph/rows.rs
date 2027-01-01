@@ -1,4 +1,4 @@
-use super::super::view::Keyboard;
+use super::super::view::{Keyboard, marker, session_icon};
 use super::{Desktop, Graph, HEIGHT, PAGE, Page, WIDTH, layout::Row, paint};
 use crate::tokens::{Colors, radius, space, type_size};
 use gpui_kit::{base::A11yDisabledExt, prelude::FluentBuilder, *};
@@ -194,6 +194,22 @@ impl Desktop {
                 }
                 if row.label.is_some() && !row.tags.is_empty() {
                     item = item.child(badge(row.tags.join(", "), false, c.muted));
+                }
+                for session in page.sessions(id, row, &this.sidebar) {
+                    item = item.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "graph-session-{}",
+                                session.session.id
+                            )))
+                            .test_support()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .ml(px(space::XS))
+                            .child(session_icon(session, c))
+                            .children(marker(session.state(), c)),
+                    );
                 }
                 item.child(div().flex_1())
                     .child(

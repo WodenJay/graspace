@@ -132,10 +132,6 @@ impl Desktop {
                         .child("Nothing needs you"),
                 );
             }
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
             for (state, rows) in groups {
                 let label = match state {
                     SessionState::NeedsYou => "Needs you",
@@ -159,7 +155,10 @@ impl Desktop {
                                     .child(rows.len().to_string()),
                             ),
                     )
-                    .children(rows.into_iter().map(|row| self.overview_row(row, now, cx)));
+                    .children(
+                        rows.into_iter()
+                            .map(|row| self.overview_row(row, false, cx)),
+                    );
             }
         }
         content.when_some(history, |el, past| el.child(self.past_filter(past, cx)))
@@ -197,14 +196,18 @@ impl Desktop {
         )
     }
 
-    fn overview_row(
+    pub(super) fn overview_row(
         &self,
         row: &SessionRow,
-        now: u64,
+        in_details: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = self.colors();
         let id = row.session.id;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
         let conclusion = row.state() == SessionState::NeedsYou;
         let lines = match row.state() {
             SessionState::NeedsYou => 3.,
@@ -236,6 +239,31 @@ impl Desktop {
                     .gap(px(space::ICON_GAP))
                     .child(session_icon(row, colors))
                     .child(session_name(row, colors).flex_1().min_w_0())
+                    .when(in_details, |el| el.children(marker(row.state(), colors)))
+                    .when(!in_details, |el| {
+                        el.when_some(self.session_branch(row), |el, (name, lane)| {
+                            el.child(
+                                div()
+                                    .id(SharedString::from(format!("session-branch-{id}-{name}")))
+                                    .test_support()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(space::TIGHT))
+                                    .max_w(relative(0.35))
+                                    .min_w_0()
+                                    .text_size(px(type_size::DETAIL))
+                                    .text_color(rgb(colors.secondary))
+                                    .child(
+                                        svg()
+                                            .path("icons/git-branch.svg")
+                                            .size(px(12.))
+                                            .flex_none()
+                                            .text_color(rgb(colors.lanes[lane])),
+                                    )
+                                    .child(div().truncate().child(name)),
+                            )
+                        })
+                    })
                     .child(
                         div()
                             .flex_none()

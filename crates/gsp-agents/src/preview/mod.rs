@@ -1,3 +1,4 @@
+mod location;
 use crate::history::next_line;
 use gsp_core::Status;
 use markdown::mdast::Node;
@@ -38,6 +39,10 @@ impl<S> Messages<S> {
 }
 
 impl<S: Source> crate::Messages for Messages<S> {
+    fn locations(&self) -> &[std::path::PathBuf] {
+        &self.preview.location.paths
+    }
+
     fn activity(&self, status: gsp_core::Status, message: Option<&str>) -> gsp_core::Activity {
         self.preview.activity(status, message)
     }
@@ -73,6 +78,7 @@ impl<S: Source> crate::Messages for Messages<S> {
                 }
                 let _ = reader.skip_until(b'\n');
             }
+            self.preview.location.cwd = row.workspace.clone();
             self.current = Some((id.clone(), reader));
         }
         let since = self
@@ -103,6 +109,7 @@ impl<S: Source> crate::Messages for Messages<S> {
 
 #[derive(Default)]
 pub(crate) struct Preview {
+    pub location: location::Location,
     task: Option<String>,
     last: Option<String>,
     tools: Vec<(String, String)>,
@@ -195,6 +202,7 @@ impl Preview {
             .or_else(|| args["file_path"].as_str())
             .or_else(|| args["filePath"].as_str())
             .unwrap_or_default();
+        self.location.tool(name, args, target);
         let action =
             if let Some(command) = args["command"].as_str().or_else(|| args["cmd"].as_str()) {
                 command.to_owned()

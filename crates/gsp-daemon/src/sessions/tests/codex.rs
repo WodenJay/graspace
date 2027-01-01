@@ -86,6 +86,14 @@ fn codex_tracks_prompts_and_live_tools() {
     desk.status(&row.terminal, "idle", 1);
     desk.tick();
     assert_eq!(desk.row(row.id).activity.progress.as_deref(), Some("Three"));
+    desk.check_worktrees(row.id, other.id, |name, args| {
+        let item = if name == "edit" {
+            json!({"type":"custom_tool_call","call_id":"c","name":"apply_patch","input":format!("*** Update File: {}",args["path"].as_str().unwrap())})
+        } else {
+            json!({"type":"function_call","call_id":"c","name":if name=="bash" {"exec_command"} else {name},"arguments":args.to_string()})
+        };
+        append("response_item",item);
+    });
 }
 
 #[test]
