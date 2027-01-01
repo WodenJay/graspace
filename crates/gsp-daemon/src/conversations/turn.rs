@@ -12,6 +12,9 @@ pub type View = Arc<()>;
 pub struct Turn {
     status: Status,
     working: bool,
+    restoring: bool,
+    // Unlike the desktop read state, this survives approval and focus changes.
+    stopped_at: Option<u64>,
     // The turn this terminal has shown as done since it was last seen working.
     done: Option<u64>,
     viewed: Weak<()>,
@@ -20,7 +23,8 @@ pub struct Turn {
 pub struct Change {
     /// The agent finished a turn that was not known before.
     pub finished: bool,
-    /// What the user should hear about.
+    pub sound: bool,
+    /// Desktop notifications exclude the focused session.
     pub alert: Option<Status>,
 }
 
@@ -35,6 +39,12 @@ impl Turn {
 
     pub fn working(&mut self) {
         self.working = true;
+        self.stopped_at = None;
+        self.restoring = false;
+    }
+
+    pub fn restoring(&mut self) {
+        self.restoring = true;
     }
 
     pub fn status(&self) -> Status {
@@ -73,8 +83,20 @@ impl Turn {
         let previous = self.status;
         let finished = self.advance(records, row, state);
         let blocked = self.status == Status::Blocked && previous != Status::Blocked;
+        let mut sound = false;
+        if let Some(state) = state {
+            if self.status == Status::Working {
+                self.stopped_at = None;
+            } else if finished || blocked {
+                // A numbered turn can start and finish between observations.
+                sound = !self.restoring && self.stopped_at.is_none_or(|last| state.turn > last);
+                self.stopped_at = Some(state.turn);
+            }
+            self.restoring = false;
+        }
         Change {
             finished,
+            sound,
             alert: (!self.is_viewed() && (finished || blocked)).then_some(self.status),
         }
     }

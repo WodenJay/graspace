@@ -40,6 +40,12 @@ struct Viewed {
     attention: bool,
 }
 
+#[derive(Default)]
+pub struct Alerts {
+    pub sound: bool,
+    pub desktop: Vec<Notification>,
+}
+
 pub struct Observers {
     pub(crate) conversations: Conversations,
     terminals: HashMap<String, Observer>,
@@ -47,7 +53,7 @@ pub struct Observers {
     check_at: Option<Instant>,
     // The feeds have moved past these, so both outlive a failed check.
     due: Vec<(String, Vec<Tagged>)>,
-    notifications: Vec<Notification>,
+    notifications: Alerts,
 }
 
 impl Observers {
@@ -58,7 +64,7 @@ impl Observers {
             viewed: HashMap::new(),
             check_at: None,
             due: Vec::new(),
-            notifications: Vec::new(),
+            notifications: Alerts::default(),
         }
     }
 
@@ -130,8 +136,8 @@ impl Observers {
         (status, activity)
     }
 
-    pub fn attach(&mut self, terminal: &str, feed: Option<Feed>) {
-        let observer = Observer {
+    pub fn attach(&mut self, terminal: &str, feed: Option<Feed>, restoring: bool) {
+        let mut observer = Observer {
             feed,
             recent: 0,
             parser: Parser::default(),
@@ -140,6 +146,9 @@ impl Observers {
             tracker: Default::default(),
             query: query::Query::attached(),
         };
+        if restoring {
+            observer.tracker.turn.restoring();
+        }
         self.terminals.insert(terminal.to_owned(), observer);
     }
 
@@ -151,9 +160,9 @@ impl Observers {
         records: &mut Store,
         endings: &mut Endings,
         now: Instant,
-    ) -> io::Result<Vec<Notification>> {
+    ) -> io::Result<Alerts> {
         records.flush()?;
-        if self.notifications.is_empty() {
+        if !self.notifications.sound && self.notifications.desktop.is_empty() {
             self.check(terminals, records, endings, now)?;
             records.flush()?;
         }
@@ -214,21 +223,20 @@ impl Observers {
                     let observer = self.terminals.get_mut(&terminal).unwrap();
 
                     let messages = &mut observer.messages;
-                    self.notifications.extend(observer.tracker.check(
-                        records,
-                        &terminal,
-                        seen,
-                        &live,
-                        now,
-                        |row| {
-                            let kind = row.agent.as_ref().map(|a| a.kind);
-                            if messages.as_ref().map(|m| m.0) != kind {
-                                *messages = kind
-                                    .and_then(|k| Some((k, self.conversations.get(k)?.messages())));
-                            }
-                            messages.as_mut().is_some_and(|(_, m)| m.sent(row))
-                        },
-                    ));
+                    let (sound, desktop) =
+                        observer
+                            .tracker
+                            .check(records, &terminal, seen, &live, now, |row| {
+                                let kind = row.agent.as_ref().map(|a| a.kind);
+                                if messages.as_ref().map(|m| m.0) != kind {
+                                    *messages = kind.and_then(|k| {
+                                        Some((k, self.conversations.get(k)?.messages()))
+                                    });
+                                }
+                                messages.as_mut().is_some_and(|(_, m)| m.sent(row))
+                            });
+                    self.notifications.sound |= sound;
+                    self.notifications.desktop.extend(desktop);
                     if let Some(agent) = records.at(&terminal).and_then(|r| r.agent.as_ref()) {
                         match live.get(&terminal) {
                             None => {

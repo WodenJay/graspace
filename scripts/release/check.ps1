@@ -7,7 +7,7 @@ $files = @(
     "gsp-gui$suffix", "gsp-daemon$suffix", "herdr/herdr-core$suffix",
     'herdr/LICENSE',
     'licenses/Geist-OFL.txt', 'licenses/JetBrainsMono-OFL.txt', 'licenses/LICENSE-nerd-fonts',
-    'licenses/dependencies.txt', 'licenses/ghostty.txt'
+    'licenses/herdr-sound.txt', 'licenses/dependencies.txt', 'licenses/ghostty.txt'
 )
 if ($IsWindows) {
     foreach ($exe in 'gsp-gui.exe', 'gsp-daemon.exe') {

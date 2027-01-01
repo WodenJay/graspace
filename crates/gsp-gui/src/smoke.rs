@@ -537,6 +537,18 @@ pub async fn drive(
             "check-caption" => check_caption(handle, cx)?,
             "type" => handle.update(cx, |_, w, cx| w.input(value, cx))?,
             "key" => handle.update(cx, |_, w, cx| w.press(value, cx))?,
+            "expect-notifications" => {
+                let home = PathBuf::from(std::env::var_os("GSP_DATA_DIR").unwrap());
+                let settings = gsp_daemon::Client::connect(&home)?.settings()?;
+                let actual = format!(
+                    "{} {}",
+                    settings.notifications, settings.notification_sounds
+                );
+                ensure!(
+                    actual == value,
+                    "expected desktop and sounds {value}, got {actual}"
+                );
+            }
             "save-font" => {
                 let home = PathBuf::from(std::env::var_os("GSP_DATA_DIR").unwrap());
                 let client = gsp_daemon::Client::connect(&home)?;

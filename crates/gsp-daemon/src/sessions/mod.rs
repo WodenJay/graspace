@@ -1,12 +1,12 @@
 //! Keeps running terminals, their observers and the saved records in step.
 use crate::{
     backend::{Backend, Terminals},
-    conversations::{Observers, View},
+    conversations::{Alerts, Observers, View},
     foreground::Foreground,
     output::Output,
     records::{Records, Store, relaunch},
 };
-use gsp_core::{ListTarget, Notification, Organize, Removal, Session, SessionRow, Sidebar};
+use gsp_core::{ListTarget, Organize, Removal, Session, SessionRow, Sidebar};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -52,20 +52,23 @@ impl<B: Terminals> Sessions<B> {
         for session in self.records.rows() {
             let terminal = &session.terminal;
             if live.contains_key(terminal) {
-                self.observers
-                    .attach(terminal, self.backend.follow(terminal).ok());
+                self.observers.attach(
+                    terminal,
+                    self.backend.follow(terminal).ok(),
+                    session.agent.is_some(),
+                );
             }
         }
         Ok(())
     }
 
     /// Returns what the user should hear about.
-    pub fn observe(&mut self, now: Instant, shell: Option<&Path>) -> Vec<Notification> {
+    pub fn observe(&mut self, now: Instant, shell: Option<&Path>) -> Alerts {
         if self.retry.at.is_some_and(|at| now < at) {
-            return Vec::new();
+            return Alerts::default();
         }
         // What already happened is worth hearing about even if a later step fails.
-        let mut notifications = Vec::new();
+        let mut notifications = Alerts::default();
         self.retry = match self.check(now, shell, &mut notifications) {
             Ok(()) => Retry::default(),
             Err(_) => Retry {
@@ -80,7 +83,7 @@ impl<B: Terminals> Sessions<B> {
         &mut self,
         now: Instant,
         shell: Option<&Path>,
-        notifications: &mut Vec<Notification>,
+        notifications: &mut Alerts,
     ) -> io::Result<()> {
         self.records.expire_undo(now)?;
         self.keep_ended();

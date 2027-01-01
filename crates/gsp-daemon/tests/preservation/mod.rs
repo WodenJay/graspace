@@ -39,6 +39,7 @@ pub(super) fn current() -> io::Result<()> {
             light_theme: Theme::Light,
             new_button: NewButton::Agent(gsp_agents::DEFAULT.kind()),
             notifications: true,
+            notification_sounds: true,
         }
     );
     assert!(!client.updates()?.automatic);
@@ -175,6 +176,7 @@ fn settings(client: &Client) -> io::Result<()> {
             light_theme: Theme::GithubLight,
             new_button: NewButton::Agent(gsp_agents::DEFAULT.kind()),
             notifications: false,
+            notification_sounds: true,
         }
     );
     assert!(!client.updates()?.automatic);
