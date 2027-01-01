@@ -420,6 +420,13 @@ impl Render for Desktop {
                                 )
                             },
                         )
+                        .when(self.sidebar.updates_delayed, |el| {
+                            el.child(
+                                div().px(px(space::XL)).child(
+                                    "Session updates are delayed. Graspace will keep trying.",
+                                ),
+                            )
+                        })
                         .when_some(self.error.clone(), |el, message| {
                             el.child(div().px(px(space::XL)).child(message))
                         })

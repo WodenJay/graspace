@@ -267,6 +267,7 @@ mod tests {
             status: Default::default(),
         });
         Sidebar {
+            updates_delayed: false,
             playground_folded: false,
             temporary_playground: true,
             selected: None,

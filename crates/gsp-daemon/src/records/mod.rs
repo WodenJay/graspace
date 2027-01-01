@@ -8,16 +8,17 @@ use gsp_core::{Agent, Label, Launch, Organize, Session, SessionRow, Sidebar};
 use organization::{Completion, Organization};
 use std::{fs, io, ops::Deref, path::Path, path::PathBuf};
 
-/// Read freely, but edit only through [`Store::change`].
+/// Request edits are transactional; observations cannot be replayed.
 pub struct Store {
     path: PathBuf,
     records: Records,
+    observed: Option<Records>,
 }
 
 impl Deref for Store {
     type Target = Records;
     fn deref(&self) -> &Records {
-        &self.records
+        self.observed.as_ref().unwrap_or(&self.records)
     }
 }
 
@@ -35,7 +36,11 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Records::default(),
             Err(e) => return Err(e),
         };
-        let mut store = Self { path, records };
+        let mut store = Self {
+            path,
+            records,
+            observed: None,
+        };
         // No Undo affordance survives a daemon restart.
         if store.pending().is_some() {
             store.change(Records::expire)?;
@@ -65,19 +70,40 @@ impl Store {
         &mut self,
         edit: impl FnOnce(&mut Records) -> io::Result<T>,
     ) -> io::Result<T> {
-        let mut next = self.records.clone();
+        let mut next = (**self).clone();
         let value = edit(&mut next)?;
-        if next != self.records {
-            crate::save(&self.path, format::encode(&next)?)?;
+        self.save(&next)?;
+        self.records = next;
+        self.observed = None;
+        Ok(value)
+    }
+
+    /// The viewer, message cursor and tracker have already advanced. Keep
+    /// their changes visible to subsequent requests even if the disk is busy.
+    pub fn observe(&mut self, edit: impl FnOnce(&mut Records)) {
+        let next = self.observed.get_or_insert_with(|| self.records.clone());
+        edit(next);
+    }
+
+    pub fn flush(&mut self) -> io::Result<()> {
+        if let Some(next) = &self.observed {
+            self.save(next)?;
+            self.records = self.observed.take().unwrap();
+        }
+        Ok(())
+    }
+
+    fn save(&self, next: &Records) -> io::Result<()> {
+        if *next != self.records {
+            crate::save(&self.path, format::encode(next)?)?;
             let retained: std::collections::HashSet<_> = next.output_ids().collect();
             for old in self.records.output_ids() {
                 if !retained.contains(&old) {
                     crate::output::remove(self.path.parent().unwrap(), old);
                 }
             }
-            self.records = next;
         }
-        Ok(value)
+        Ok(())
     }
 }
 
