@@ -304,7 +304,7 @@ impl Desktop {
     ) -> impl IntoElement + use<> {
         let site = super::launch::Site::Sidebar(id);
         let buttons = self.launch_buttons();
-        let more = self.has_more_types();
+        let more = !self.other_types().is_empty();
         let key = ("workspace-actions", id);
         let state = w.use_keyed_state(key, cx, |_, cx| cx.focus_handle());
         let focus = state.read(cx).clone();

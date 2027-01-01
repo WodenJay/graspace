@@ -3,6 +3,7 @@ mod usage;
 use super::{
     Command, Desktop, WIDTH,
     dropdown::dropdown,
+    launch_choices::assign,
     settings_controls::{action, heading, picker, row, toggle},
     view::{Colors, Keyboard, line},
 };
@@ -242,7 +243,7 @@ impl Desktop {
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.installed = Self::installed_agents();
+        self.choices.refresh();
         let focus = || cx.focus_handle().tab_index(0).tab_stop(true);
         let back = focus();
         let sections = std::array::from_fn(|_| focus());
@@ -458,7 +459,6 @@ impl Desktop {
         let view = cx.entity();
         let buttons = self.launch_buttons();
         let selected = buttons.get(slot).copied();
-        let other = buttons.get(1 - slot).copied();
         let (id, menu_id) = if slot == 0 {
             ("default-session", "default-menu")
         } else {
@@ -469,21 +469,17 @@ impl Desktop {
             menu_id,
             picker(self.colors(), id, label.into(), None).disabled(selected.is_none()),
             move |mut menu, _, cx| {
-                for choice in view.read(cx).session_choices() {
+                for choice in view.read(cx).choices.all() {
                     let view = view.clone();
-                    let swap = selected.filter(|_| other == Some(choice));
+                    let shown = buttons.clone();
                     menu = menu.item(
                         PopupMenuItem::new(choice.label)
                             .checked(selected == Some(choice))
                             .on_click(move |_, _, cx| {
+                                let shown = shown.clone();
                                 view.update(cx, |this, cx| {
                                     this.change(
-                                        move |s| {
-                                            if let Some(previous) = swap {
-                                                s.new_buttons[1 - slot] = previous.kind();
-                                            }
-                                            s.new_buttons[slot] = choice.kind();
-                                        },
+                                        move |s| assign(&mut s.new_buttons, slot, choice, &shown),
                                         cx,
                                     )
                                 })

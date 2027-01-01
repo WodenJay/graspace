@@ -1,23 +1,6 @@
-use super::{Command, Desktop, menus::Target, view::agent_symbol};
+use super::{Command, Desktop, launch_choices::Choice, menus::Target};
 use gpui_kit::{component::button::Button, *};
-use gsp_core::{AgentKind, NewButton};
 use std::time::Duration;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Choice {
-    pub agent: Option<AgentKind>,
-    pub label: &'static str,
-}
-
-impl Choice {
-    pub fn kind(self) -> NewButton {
-        self.agent.map_or(NewButton::Terminal, NewButton::Agent)
-    }
-
-    pub fn icon(self) -> String {
-        self.agent.map_or_else(|| "terminal".into(), agent_symbol)
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Site {
@@ -48,52 +31,16 @@ pub(super) struct Interaction {
 }
 
 impl Desktop {
-    pub(super) fn installed_agents() -> Vec<AgentKind> {
-        gsp_agents::ALL
-            .iter()
-            .filter(|a| a.launcher().is_ok())
-            .map(|a| a.kind())
-            .collect()
-    }
-
-    pub(super) fn session_choices(&self) -> impl Iterator<Item = Choice> {
-        self.installed
-            .iter()
-            .filter_map(|&kind| {
-                Some(Choice {
-                    agent: Some(kind),
-                    label: gsp_agents::adapter(kind).ok()?.name(),
-                })
-            })
-            .chain([Choice {
-                agent: None,
-                label: "Terminal",
-            }])
-    }
-
     pub(super) fn launch_buttons(&self) -> Vec<Choice> {
-        let [first, second] = self.settings.new_buttons;
-        let saved = |kind| self.session_choices().find(|c| c.kind() == kind);
-        // A fallback must not displace an explicit second preference.
-        let second = saved(second);
-        let first = saved(first)
-            .or_else(|| self.session_choices().find(|c| Some(*c) != second))
-            .or(second)
-            .expect("Terminal is always available");
-        let second = second
-            .filter(|c| *c != first)
-            .or_else(|| self.session_choices().find(|c| *c != first));
-        let mut buttons = vec![first];
-        buttons.extend(second);
-        buttons
+        self.choices.buttons(self.settings.new_buttons)
     }
 
-    pub(super) fn has_more_types(&self) -> bool {
-        self.installed.len() > 1
+    pub(super) fn other_types(&self) -> Vec<Choice> {
+        self.choices.others(self.settings.new_buttons)
     }
 
     pub(super) fn new_session(&mut self, cx: &mut Context<Self>) {
-        self.installed = Self::installed_agents();
+        self.choices.refresh();
         let first = self.launch_buttons()[0];
         self.send(
             Command::Create(self.sidebar.start_workspace(), first.agent),
@@ -108,14 +55,10 @@ impl Desktop {
         displayed: Choice,
         cx: &mut Context<Self>,
     ) {
-        self.installed = Self::installed_agents();
-        // A newly discovered agent must not change the meaning of this click.
-        let choice = if self.session_choices().any(|c| c == displayed) {
-            displayed
-        } else {
-            let buttons = self.launch_buttons();
-            buttons.get(slot).copied().unwrap_or(buttons[0])
-        };
+        self.choices.refresh();
+        let choice = self
+            .choices
+            .clicked(slot, displayed, self.settings.new_buttons);
         self.send(Command::Create(id, choice.agent), cx);
     }
 

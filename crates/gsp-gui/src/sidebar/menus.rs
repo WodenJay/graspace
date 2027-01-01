@@ -245,9 +245,8 @@ impl Desktop {
     ) {
         let mut entries = vec![];
         if let Target::Kinds(site) = target {
-            self.installed = Self::installed_agents();
-            let buttons = self.launch_buttons();
-            for choice in self.session_choices().filter(|c| !buttons.contains(c)) {
+            self.choices.refresh();
+            for choice in self.other_types() {
                 entries.push(item(choice.label, choice.icon()).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.send(super::Command::Create(site.workspace(), choice.agent), cx);

@@ -5,6 +5,7 @@ mod drag;
 mod dropdown;
 mod first_open;
 mod launch;
+mod launch_choices;
 mod menu_actions;
 mod menus;
 mod navigation;
@@ -52,7 +53,7 @@ pub struct Desktop {
     update_poll: Option<Task<()>>,
     settings_focus: FocusHandle,
     browse_focus: FocusHandle,
-    installed: Vec<gsp_core::AgentKind>,
+    choices: launch_choices::Choices,
     launch: launch::Interaction,
     shells: Vec<PathBuf>,
     client: Client,
@@ -143,7 +144,7 @@ impl Desktop {
             update_poll: None,
             settings_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             browse_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            installed: Self::installed_agents(),
+            choices: launch_choices::Choices::detect(),
             launch: Default::default(),
             shells,
             client: client.clone(),

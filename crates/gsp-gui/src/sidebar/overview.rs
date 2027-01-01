@@ -177,7 +177,7 @@ impl Desktop {
                 .when(slot != 0 || compact, |b| b.tooltip(choice.label))
                 .on_click(cx.listener(move |this, _, _, cx| this.start_in(id, slot, choice, cx)))
             }));
-        if !self.has_more_types() {
+        if self.other_types().is_empty() {
             return group;
         }
         group.child(
