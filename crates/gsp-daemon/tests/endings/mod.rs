@@ -4,8 +4,11 @@ use std::env;
 use std::{fs, io, path::Path, thread, time::Duration};
 
 pub fn assert_output(root: &Path, id: u64, expected: &str) -> io::Result<()> {
-    let bytes = gsp_daemon::saved_output(root, id)?;
-    let mut screen = gsp_terminal::Screen::from_snapshot(&bytes).map_err(io::Error::other)?;
+    assert_snapshot(&gsp_daemon::saved_output(root, id)?, expected)
+}
+
+fn assert_snapshot(bytes: &[u8], expected: &str) -> io::Result<()> {
+    let mut screen = gsp_terminal::Screen::from_snapshot(bytes).map_err(io::Error::other)?;
     let frame = screen.frame().map_err(io::Error::other)?.unwrap();
     let text = frame
         .rows
@@ -104,7 +107,20 @@ pub fn check(binary: &Path) -> io::Result<()> {
     viewer.input(b"\x03")?;
     thread::sleep(Duration::from_millis(150));
     viewer.input(b"\x03")?;
-    wait_for(&client, |rows| !rows[0].live)?;
+    // The synthetic agent sent no message. Unix can launch /bin/sh, but the
+    // isolated PATH on Windows deliberately contains no PowerShell.
+    wait_for(&client, |rows| {
+        let row = &rows[0];
+        row.session.id == interrupted.id && row.session.agent.is_none() && row.live == cfg!(unix)
+    })?;
+    #[cfg(unix)]
+    assert_snapshot(
+        &gsp_daemon::previous_shells(root, interrupted.id)
+            .next()
+            .unwrap()?,
+        "history restored",
+    )?;
+    #[cfg(windows)]
     assert_output(root, interrupted.id, "history restored")?;
     for fullscreen in [false, true] {
         if fullscreen {
