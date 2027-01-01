@@ -1,7 +1,7 @@
 mod history;
 
-use crate::{Adapter, History, Identity, Messages, Report, Resume, Scan};
-use gsp_core::{AgentKind, Failure, Session, Status};
+use crate::{Adapter, History, Identity, Report, Resume, Scan};
+use gsp_core::{AgentKind, Failure};
 use rusqlite::{Connection, OpenFlags};
 use std::{
     env, io,
@@ -37,9 +37,7 @@ impl Adapter for OpenCode {
         &["opencode"]
     }
     fn recognizes(&self, command: &str, app: Option<&str>) -> bool {
-        command.eq_ignore_ascii_case("opencode")
-            || command.eq_ignore_ascii_case("opencode.exe")
-            || app == Some("opencode")
+        crate::command_matches(command, "opencode") || app == Some("opencode")
     }
     fn finishes_on_idle(&self) -> bool {
         true
@@ -68,7 +66,8 @@ impl Adapter for OpenCode {
         let title = field("title=")
             .and_then(|s| STANDARD.decode(s).ok())
             .and_then(|bytes| String::from_utf8(bytes).ok())
-            .filter(|s| !s.trim().is_empty());
+            .as_deref()
+            .and_then(crate::conversation_name);
         Some(Report::Activity { id, title, working })
     }
     fn history(&self, directory: Option<PathBuf>) -> Box<dyn History> {
@@ -151,6 +150,12 @@ impl Database {
             return Ok(false);
         }
         let db = Self::open(path).map_err(io::Error::other)?;
+        if !db
+            .table_exists(None, "session_v2")
+            .map_err(io::Error::other)?
+        {
+            return Ok(false);
+        }
         db.query_row(
             "SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id = ? COLLATE BINARY)",
             [id],
@@ -172,7 +177,7 @@ impl History for Database {
     fn identify(&self, _: &Path, _: &Resume) -> Option<Identity> {
         None
     }
-    fn resume<'a>(&self, _: &Path, id: &'a str) -> io::Result<Vec<&'a str>> {
+    fn resume<'a>(&self, _: &mut PathBuf, id: &'a str) -> io::Result<Vec<&'a str>> {
         if !id.starts_with("ses_") || !self.exists(id)? {
             return Err(Failure::ConversationNotFound.into());
         }
@@ -180,18 +185,6 @@ impl History for Database {
     }
     fn scan(&self, _: &[PathBuf]) -> Box<dyn Scan> {
         Box::new(self.clone())
-    }
-    fn messages(&self) -> Box<dyn Messages> {
-        Box::new(OpenCode)
-    }
-}
-
-impl Messages for OpenCode {
-    fn sent(&mut self, _: &Session) -> bool {
-        false
-    }
-    fn detail(&self, _: Status, _: Option<&str>) -> Option<String> {
-        None
     }
 }
 

@@ -1,12 +1,18 @@
 use gsp_agents::{Conversation, Event, HistoryRoots};
 use gsp_core::AgentKind;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs, path::PathBuf, time::SystemTime};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::PathBuf,
+    time::SystemTime,
+};
 
 #[derive(Serialize, Deserialize)]
 struct File {
     modified: SystemTime,
     size: u64,
+    nested: bool,
     record: Option<Conversation>,
 }
 
@@ -27,6 +33,45 @@ impl UsageRecord {
             events: std::mem::take(&mut c.events),
         }
     }
+}
+
+fn remember(usage: &mut HashMap<(AgentKind, String), UsageRecord>, c: &mut Conversation) -> bool {
+    let key = (c.kind, c.id.clone());
+    let mut current = UsageRecord::take(c);
+    if let Some(old) = usage.get_mut(&key) {
+        if old == &current
+            || (old.events.len() > current.events.len() && old.events.starts_with(&current.events))
+        {
+            return false;
+        }
+        if !current.events.starts_with(&old.events) {
+            // Anonymous counters may later be replaced by itemized responses.
+            // Never add the two representations of the same spend together.
+            if old
+                .events
+                .iter()
+                .chain(&current.events)
+                .any(|e| e.id.is_empty() && e.tokens > 0)
+            {
+                let total =
+                    |events: &[Event]| events.iter().map(|e| u128::from(e.tokens)).sum::<u128>();
+                if total(&old.events) > total(&current.events) {
+                    return false;
+                }
+            } else {
+                // Rewrites can correct a price or omit a previously billed response.
+                let ids: HashSet<_> = current.events.iter().map(|e| e.id.as_str()).collect();
+                old.events
+                    .retain(|e| !e.id.is_empty() && !ids.contains(e.id.as_str()));
+                if !old.events.is_empty() {
+                    current.events.append(&mut old.events);
+                    current.events.sort_by_key(|e| (e.timestamp, !e.turn));
+                }
+            }
+        }
+    }
+    usage.insert(key, current);
+    true
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -75,16 +120,11 @@ impl Index {
         let mut old = std::mem::take(files);
         let mut changed = false;
         for (&kind, scan) in roots {
-            if let Ok(mut records) = scan.snapshot() {
-                for record in &mut records {
-                    let key = (kind, record.id.clone());
-                    let current = UsageRecord::take(record);
-                    if usage.get(&key) != Some(&current) {
-                        usage.insert(key, current);
-                        changed = true;
-                    }
+            if let Ok(mut snapshot) = scan.snapshot() {
+                for record in snapshot.current.iter_mut().chain(&mut snapshot.usage_only) {
+                    changed |= remember(usage, record);
                 }
-                self.snapshots.insert(kind, records);
+                self.snapshots.insert(kind, snapshot.current);
             }
             scan.visit(&mut |path, modified, size, nested| {
                 let key = (kind, path);
@@ -93,7 +133,7 @@ impl Index {
                     Some(file)
                         if file.modified == modified
                             && file.size == size
-                            && file.record.as_ref().is_none_or(|r| r.subagent == nested) =>
+                            && file.nested == nested =>
                     {
                         files.insert(key, file);
                         return;
@@ -112,13 +152,14 @@ impl Index {
                 changed = true;
                 // Usage belongs to the conversation, not its file or title.
                 if let Some(c) = &mut record {
-                    usage.insert((kind, c.id.clone()), UsageRecord::take(c));
+                    remember(usage, c);
                 }
                 files.insert(
                     key,
                     File {
                         modified,
                         size,
+                        nested,
                         record,
                     },
                 );

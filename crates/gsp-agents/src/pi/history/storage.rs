@@ -257,7 +257,11 @@ mod tests {
             assert_eq!(found.contains_key("nested"), searched, "{setting}");
             assert_ne!(found.get("misplaced"), Some(&true), "{setting}");
             for id in ["one", "child", "nested", "misplaced"] {
-                assert_eq!(pi.resume(&cwd, id).is_ok(), id == "one", "{setting} {id}");
+                assert_eq!(
+                    pi.resume(&mut cwd.clone(), id).is_ok(),
+                    id == "one",
+                    "{setting} {id}"
+                );
             }
         }
     }

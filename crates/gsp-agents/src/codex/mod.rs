@@ -1,5 +1,5 @@
-use crate::{Adapter, History, Identity, Messages, Report, Resume, Scan};
-use gsp_core::{AgentKind, Failure, Session, Status};
+use crate::{Adapter, History, Identity, Report, Resume, Scan};
+use gsp_core::{AgentKind, Failure};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -34,10 +34,7 @@ impl Adapter for Codex {
         &["codex"]
     }
     fn recognizes(&self, command: &str, app: Option<&str>) -> bool {
-        let program = |name: &str| {
-            command.eq_ignore_ascii_case(name)
-                || command.eq_ignore_ascii_case(&format!("{name}.exe"))
-        };
+        let program = |name: &str| crate::command_matches(command, name);
         program("codex") || (program("node") && app == Some("codex"))
     }
     fn parse(&self, osc: &str, _: &Path) -> Option<Report> {
@@ -87,7 +84,7 @@ impl History for Home {
     #[cfg(windows)]
     fn foreground(
         &self,
-        row: &Session,
+        row: &gsp_core::Session,
         changed: bool,
         owns: &dyn Fn(u32) -> bool,
     ) -> crate::Attribution {
@@ -130,9 +127,12 @@ impl History for Home {
         identity.directory.clone_from(&resume.cwd);
         Some(identity)
     }
-    fn resume<'a>(&self, workspace: &'a Path, id: &'a str) -> io::Result<Vec<&'a str>> {
+    fn resume<'a>(&self, workspace: &'a mut PathBuf, id: &'a str) -> io::Result<Vec<&'a str>> {
         let home = self.0.as_ref().ok_or(Failure::ConversationNotFound)?;
-        rollout::lookup(home, id).ok_or(Failure::ConversationNotFound)?;
+        // The writer lock can precede the rollout, leaving a provisional workspace.
+        *workspace = rollout::lookup(home, id)
+            .ok_or(Failure::ConversationNotFound)?
+            .directory;
         let cwd = workspace.to_str().ok_or(io::ErrorKind::InvalidInput)?;
         let mut args = self.unknown()?;
         args.extend(["--cd", cwd, id]);
@@ -140,17 +140,5 @@ impl History for Home {
     }
     fn scan(&self, _: &[PathBuf]) -> Box<dyn Scan> {
         Box::new(history::Rollouts::new(self.0.as_deref()))
-    }
-    fn messages(&self) -> Box<dyn Messages> {
-        Box::new(Codex)
-    }
-}
-
-impl Messages for Codex {
-    fn sent(&mut self, _: &Session) -> bool {
-        false
-    }
-    fn detail(&self, _: Status, _: Option<&str>) -> Option<String> {
-        None
     }
 }

@@ -268,7 +268,11 @@ impl Observers {
                     .running_agent()
                     .is_none_or(|a| a.launch != gsp_core::Launch::Direct)
                 {
-                    return Some(Event::Title(None));
+                    return Some(Event::Activity {
+                        id: None,
+                        title: None,
+                        working,
+                    });
                 }
                 Some(Event::Activity { id, title, working })
             }

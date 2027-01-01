@@ -1,5 +1,5 @@
-use crate::{Adapter, History, Identity, Messages, Report, Resume, Scan};
-use gsp_core::{AgentKind, Failure, Session, Status};
+use crate::{Adapter, History, Identity, Report, Resume, Scan};
+use gsp_core::{AgentKind, Failure};
 use std::{
     env, io,
     path::{Path, PathBuf},
@@ -89,7 +89,7 @@ impl History for Projects {
     fn identify(&self, _: &Path, _: &Resume) -> Option<Identity> {
         None
     }
-    fn resume<'a>(&self, _: &Path, id: &'a str) -> io::Result<Vec<&'a str>> {
+    fn resume<'a>(&self, _: &mut PathBuf, id: &'a str) -> io::Result<Vec<&'a str>> {
         if Uuid::try_parse(id).is_err() {
             return Err(Failure::ConversationNotFound.into());
         }
@@ -106,17 +106,5 @@ impl History for Projects {
     }
     fn scan(&self, _: &[PathBuf]) -> Box<dyn Scan> {
         Box::new(self.clone())
-    }
-    fn messages(&self) -> Box<dyn Messages> {
-        Box::new(Claude)
-    }
-}
-
-impl Messages for Claude {
-    fn sent(&mut self, _: &Session) -> bool {
-        false
-    }
-    fn detail(&self, _: Status, _: Option<&str>) -> Option<String> {
-        None
     }
 }

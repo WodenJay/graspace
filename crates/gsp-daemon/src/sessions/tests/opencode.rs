@@ -45,12 +45,12 @@ fn resume_requires_an_exact_current_record_even_in_wal() {
     assert!(!file.exists());
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     let db = rusqlite::Connection::open(&file).unwrap();
-    db.execute_batch(
-        "PRAGMA journal_mode=WAL; CREATE TABLE session(id TEXT PRIMARY KEY);
-        CREATE TABLE session_v2(id TEXT PRIMARY KEY);",
-    )
-    .unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE session(id TEXT PRIMARY KEY);")
+        .unwrap();
     db.execute("INSERT INTO session VALUES (?)", [&id]).unwrap();
+    missing(&mut desk);
+    db.execute_batch("CREATE TABLE session_v2(id TEXT PRIMARY KEY);")
+        .unwrap();
     db.execute("INSERT INTO session_v2 VALUES (?)", [id.to_uppercase()])
         .unwrap();
     missing(&mut desk);
@@ -151,4 +151,12 @@ fn shell_reports_show_title_and_status_but_never_assume_a_selected_tab() {
     assert_eq!(agent.kind, KIND);
     assert_eq!(agent.conversation, None);
     assert!(desk.sessions.backend.args.borrow().is_empty());
+
+    assert_eq!(report(&mut desk, t, "idle", "").len(), 1);
+    desk.print(t, "\x1b]7501;state=working:id=ses_other:app=opencode\x07");
+    let alerts = report(&mut desk, t, "idle", "");
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].status, Status::Done);
+    assert_eq!(conversation(&desk.row(shell.id)), None);
+    assert!(desk.tick().is_empty());
 }

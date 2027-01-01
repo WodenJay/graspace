@@ -96,6 +96,13 @@ pub fn reported(row: &gsp_core::Session, state: Option<&str>) -> gsp_core::Statu
         })
 }
 
+pub fn command_matches(program: &str, name: &str) -> bool {
+    program.eq_ignore_ascii_case(name)
+        || program.split_once('.').is_some_and(|(stem, extension)| {
+            stem.eq_ignore_ascii_case(name) && extension.eq_ignore_ascii_case("exe")
+        })
+}
+
 pub trait Adapter {
     fn finishes_on_idle(&self) -> bool {
         false
@@ -105,18 +112,17 @@ pub trait Adapter {
     }
     fn stop_keys(&self) -> &'static [&'static [u8]];
     fn paste_image(&self) -> Option<&'static [u8]>;
-    /// Recognizes an interactive process even before it reports a conversation.
     fn recognizes(&self, _command: &str, _app: Option<&str>) -> bool {
         false
     }
-    /// An out-of-band listing, refreshed after terminal output.
+    /// Query on output rather than spawning a CLI on every idle tick.
     fn query(&self) -> Option<&'static [&'static str]> {
         None
     }
     fn identities(&self, _: &[u8]) -> Vec<(u32, Identity)> {
         Vec::new()
     }
-    /// The launcher followed by any programs its shim needs from the login shell.
+    /// Desktop launches may lack PATH entries needed by a launcher or its shim.
     fn required_commands(&self) -> &'static [&'static str];
     fn history(&self, directory: Option<PathBuf>) -> Box<dyn History>;
     fn kind(&self) -> gsp_core::AgentKind;

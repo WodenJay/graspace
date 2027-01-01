@@ -1,23 +1,25 @@
 use super::{Database, OpenCode};
-use crate::{Adapter, Conversation, Event, Scan, conversation_name, local, pricing::Tokens};
+use crate::{
+    Adapter, Conversation, Event, Scan, Snapshot, conversation_name, local, pricing::Tokens,
+};
 use rusqlite::{Connection, Result};
 use serde::Deserialize;
 use std::{collections::HashMap, io, path::PathBuf};
 
 impl Scan for Database {
-    fn snapshot(&self) -> io::Result<Vec<Conversation>> {
+    fn snapshot(&self) -> io::Result<Snapshot> {
         let Some(path) = &self.0 else {
-            return Ok(vec![]);
+            return Ok(Snapshot::default());
         };
         if !path.try_exists()? {
-            return Ok(vec![]);
+            return Ok(Snapshot::default());
         }
         let mut db = Self::open(path).map_err(io::Error::other)?;
         let tx = db.transaction().map_err(io::Error::other)?;
         let mut records = read(&tx).map_err(io::Error::other)?;
         drop(tx);
         // Sort only the small usage records, not entire message bodies in SQLite.
-        for record in &mut records {
+        for record in records.current.iter_mut().chain(&mut records.usage_only) {
             record
                 .events
                 .sort_by_key(|event| (event.timestamp, !event.turn));
@@ -26,7 +28,7 @@ impl Scan for Database {
     }
 }
 
-fn read(db: &Connection) -> Result<Vec<Conversation>> {
+fn read(db: &Connection) -> Result<Snapshot> {
     let mut records = HashMap::new();
     let current = db.table_exists(None, "session_v2")?;
     if current {
@@ -62,8 +64,8 @@ fn read(db: &Connection) -> Result<Vec<Conversation>> {
         }
     }
     // Migration keeps the old tables even after a user deletes an imported session.
+    let mut legacy = HashMap::new();
     if db.table_exists(None, "session")? && !(current && migrated(db)?) {
-        let mut legacy = HashMap::new();
         sessions(db, "session", &mut legacy)?;
         legacy.retain(|id, _| !records.contains_key(id));
         if !legacy.is_empty() && db.table_exists(None, "message")? {
@@ -73,12 +75,12 @@ fn read(db: &Connection) -> Result<Vec<Conversation>> {
                 "SELECT session_id,id,time_created,'legacy',data FROM message",
             )?;
         }
-        records.extend(legacy);
     }
-    Ok(records
-        .into_values()
-        .filter(|c| local(&c.directory))
-        .collect())
+    // --session cannot resume a conversation that exists only in the legacy table.
+    Ok(Snapshot {
+        current: records.into_values().collect(),
+        usage_only: legacy.into_values().collect(),
+    })
 }
 
 fn messages(db: &Connection, records: &mut HashMap<String, Conversation>, sql: &str) -> Result<()> {
@@ -212,6 +214,9 @@ fn sessions(
         #[cfg(windows)]
         let directory = directory.replace('/', "\\");
         let directory = PathBuf::from(directory);
+        if !local(&directory) {
+            continue;
+        }
         let title = row
             .get::<_, Option<String>>(2)?
             .as_deref()

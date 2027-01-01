@@ -55,10 +55,10 @@ pub(super) fn check() -> io::Result<()> {
     let client = connect(cwd)?;
     let ws = client.add_workspace(cwd)?;
     let first = folders(&client, 1)?;
-    assert_eq!((first[0].count, first[0].last_used), (3, 5000));
+    assert_eq!((first[0].count, first[0].last_used), (2, 5000));
     let rows = client.conversations(ws.id)?.unwrap();
-    assert_eq!(rows.len(), 3);
-    assert_eq!(rows[2].title, "Untitled");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].id, "ses_fork");
     let usage = super::totals(&client)?;
     assert!(
         usage
@@ -87,6 +87,7 @@ pub(super) fn check() -> io::Result<()> {
         CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT);
         INSERT INTO kv VALUES ('migration.v1-v2','{"phase":"completed"}');
         DELETE FROM session_v2 WHERE id='ses_main';
+        DELETE FROM session_message WHERE id='b';
         INSERT INTO session_message VALUES
           ('late','ses_fork','assistant',3500,'{"model":{"id":"claude-sonnet-4-6"},"tokens":{"input":1000}}'),
           ('unknown','ses_fork','assistant',3600,'{"model":{"id":"unknown"},"tokens":{"output":17}}');

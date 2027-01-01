@@ -40,8 +40,7 @@ impl crate::History for Conversations {
         })
     }
 
-    /// The arguments that resume a conversation.
-    fn resume<'a>(&self, workspace: &Path, id: &'a str) -> std::io::Result<Vec<&'a str>> {
+    fn resume<'a>(&self, workspace: &mut PathBuf, id: &'a str) -> std::io::Result<Vec<&'a str>> {
         if !super::resume::valid(id) || self.open(workspace, id).is_none() {
             return Err(gsp_core::Failure::ConversationNotFound.into());
         }

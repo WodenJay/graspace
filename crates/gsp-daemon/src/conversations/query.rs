@@ -44,11 +44,7 @@ impl Query {
             .command
             .as_deref()
             .and_then(|name| std::path::Path::new(name).file_name()?.to_str());
-        let matches = |command: &str| {
-            name.is_some_and(|s| {
-                s.eq_ignore_ascii_case(command) || s.eq_ignore_ascii_case(&format!("{command}.exe"))
-            })
-        };
+        let matches = |command: &str| name.is_some_and(|s| gsp_agents::command_matches(s, command));
         let recognized = gsp_agents::ALL
             .iter()
             .copied()

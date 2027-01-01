@@ -97,7 +97,7 @@ pub enum Attribution {
 }
 
 pub trait History: Send + Sync {
-    /// Reconcile process-owned state. `changed` indicates new terminal output.
+    /// Some agents can hold a writer lock before they produce any output.
     fn foreground(&self, _: &Session, _: bool, _: &dyn Fn(u32) -> bool) -> Attribution {
         Attribution::Unknown
     }
@@ -108,16 +108,24 @@ pub trait History: Send + Sync {
         Ok(vec![])
     }
     fn identify(&self, workspace: &Path, resume: &Resume) -> Option<Identity>;
-    fn resume<'a>(&self, workspace: &'a Path, id: &'a str) -> io::Result<Vec<&'a str>>;
+    fn resume<'a>(&self, workspace: &'a mut PathBuf, id: &'a str) -> io::Result<Vec<&'a str>>;
     fn scan(&self, directories: &[PathBuf]) -> Box<dyn Scan>;
-    fn messages(&self) -> Box<dyn Messages>;
+    fn messages(&self) -> Box<dyn Messages> {
+        Box::new(())
+    }
+}
+
+#[derive(Default)]
+pub struct Snapshot {
+    pub current: Vec<Conversation>,
+    pub usage_only: Vec<Conversation>,
 }
 
 pub trait Scan {
     /// A database publishes a complete snapshot, not one record per file.
     /// An error leaves the last successful snapshot in place.
-    fn snapshot(&self) -> io::Result<Vec<Conversation>> {
-        Ok(Vec::new())
+    fn snapshot(&self) -> io::Result<Snapshot> {
+        Ok(Snapshot::default())
     }
     fn visit(&self, _: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {}
     fn read(&self, _: &Path, _: bool) -> io::Result<Option<Conversation>> {
@@ -131,6 +139,15 @@ pub trait Scan {
 pub trait Messages {
     fn sent(&mut self, row: &Session) -> bool;
     fn detail(&self, status: Status, message: Option<&str>) -> Option<String>;
+}
+
+impl Messages for () {
+    fn sent(&mut self, _: &Session) -> bool {
+        false
+    }
+    fn detail(&self, _: Status, _: Option<&str>) -> Option<String> {
+        None
+    }
 }
 
 pub type HistoryRoots = HashMap<AgentKind, Box<dyn Scan>>;
@@ -174,7 +191,7 @@ impl Conversations {
             }
             args
         } else if let Some(id) = &agent.conversation {
-            history.resume(&session.workspace, id)?
+            history.resume(&mut session.workspace, id)?
         } else {
             history.unknown()?
         };

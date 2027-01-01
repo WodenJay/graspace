@@ -145,6 +145,11 @@ fn usage() -> io::Result<()> {
     fs::write(&path, grown(0.125))?;
     check(185, 1.875)?;
     fs::remove_file(&path)?;
+    check(185, 1.875)?;
+    // An older backup, then a partial rewrite, cannot erase already billed usage.
+    fs::write(&path, &original)?;
+    check(185, 1.875)?;
+    fs::write(&path, header("one", &cwd).to_string())?;
     check(185, 1.875)
 }
 

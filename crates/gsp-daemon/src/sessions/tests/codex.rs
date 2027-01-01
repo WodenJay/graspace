@@ -149,14 +149,18 @@ fn resume_uses_the_picked_conversations_directory_and_refuses_a_missing_rollout(
         .unwrap();
     let cwd = desk.home.path().join("other project");
     fs::create_dir(&cwd).unwrap();
-    let path = rollout(&desk, A, &cwd);
     #[cfg(windows)]
     let _held = {
         desk.set(&row.terminal, |t| {
             t.foreground_pid = Some(std::process::id())
         });
-        writer(&desk, A)
+        let held = writer(&desk, A);
+        desk.tick();
+        assert_eq!(conversation(&desk.row(row.id)), Some(A));
+        held
     };
+    let path = rollout(&desk, A, &cwd);
+    desk.print(&row.terminal, "redraw");
     #[cfg(unix)]
     desk.report(
         &row.terminal,
