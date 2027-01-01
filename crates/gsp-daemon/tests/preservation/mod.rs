@@ -20,16 +20,10 @@ pub(super) fn current() -> io::Result<()> {
     let client = connect(root)?;
     assert_eq!(
         client.settings()?,
-        Settings {
-            shell: None,
-            font: "Synthetic".into(),
-            font_size: 17,
-            color_mode: ColorMode::System,
-            dark_theme: Theme::Dark,
-            light_theme: Theme::Light,
-            new_button: NewButton::Agent(gsp_agents::DEFAULT.kind()),
-            notifications: true,
-        }
+        synthetic_settings([
+            NewButton::Agent(gsp_agents::DEFAULT.kind()),
+            NewButton::Terminal
+        ])
     );
     assert!(!client.updates()?.automatic);
     let rows = history::totals(&client)?;
@@ -38,6 +32,40 @@ pub(super) fn current() -> io::Result<()> {
     assert!(rows.iter().any(|r| r.model == "present" && r.tokens == 21));
     assert_eq!(saved_output(root, 3)?, b"before");
     client.quit_all()
+}
+
+fn synthetic_settings(new_buttons: [NewButton; 2]) -> Settings {
+    Settings {
+        shell: None,
+        font: "Synthetic".into(),
+        font_size: 17,
+        color_mode: ColorMode::System,
+        dark_theme: Theme::Dark,
+        light_theme: Theme::Light,
+        new_buttons,
+        notifications: true,
+    }
+}
+
+pub(super) fn previous_settings() -> io::Result<()> {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/preservation");
+    for (name, first) in [
+        ("settings-1", NewButton::Agent(gsp_agents::DEFAULT.kind())),
+        ("settings-1-terminal", NewButton::Terminal),
+        ("settings-1-unset", NewButton::Unset),
+    ] {
+        let home = Home::new()?;
+        fs::copy(samples.join(name), home.path().join("settings"))?;
+        let _daemon = start(home.path(), &env::current_exe()?)?;
+        let client = connect(home.path())?;
+        assert_eq!(
+            client.settings()?,
+            synthetic_settings([first, NewButton::Unset]),
+            "{name}"
+        );
+        client.quit_all()?;
+    }
+    Ok(())
 }
 
 pub(super) fn check() -> io::Result<()> {
@@ -163,7 +191,10 @@ fn settings(client: &Client) -> io::Result<()> {
             color_mode: ColorMode::Dark,
             dark_theme: Theme::Nord,
             light_theme: Theme::GithubLight,
-            new_button: NewButton::Agent(gsp_agents::DEFAULT.kind()),
+            new_buttons: [
+                NewButton::Agent(gsp_agents::DEFAULT.kind()),
+                NewButton::Unset
+            ],
             notifications: false,
         }
     );

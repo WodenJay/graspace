@@ -75,7 +75,8 @@ impl Client {
     }
 }
 
-const FORMAT: &[u8] = b"GSP-settings-1:";
+const FORMAT: &[u8] = b"GSP-settings-2:";
+const SINGLE_BUTTON: &[u8] = b"GSP-settings-1:";
 
 pub fn load(home: &Path) -> io::Result<Settings> {
     Ok(crate::storage::load(&home.join("settings"), |bytes| {
@@ -86,7 +87,7 @@ pub fn load(home: &Path) -> io::Result<Settings> {
         }
         let value = match bytes.strip_prefix(FORMAT) {
             Some(payload) => crate::storage::decode(payload)?,
-            None => legacy(bytes)?,
+            None => legacy(bytes.strip_prefix(SINGLE_BUTTON).unwrap_or(bytes))?,
         };
         // A configured shell can have been uninstalled since the last run.
         if !valid(&value) {
@@ -97,7 +98,7 @@ pub fn load(home: &Path) -> io::Result<Settings> {
     .unwrap_or_default())
 }
 
-// v0.3.0 stored positional enum indices, without a header.
+// Format 1 added a header to v0.3.0's positional payload without changing it.
 fn legacy(bytes: &[u8]) -> io::Result<Settings> {
     use gsp_core::{AgentKind, ColorMode, NewButton, Theme};
     #[derive(serde::Deserialize)]
@@ -148,11 +149,14 @@ fn legacy(bytes: &[u8]) -> io::Result<Settings> {
         },
         dark_theme: theme(dark)?,
         light_theme: theme(light)?,
-        new_button: match button {
-            Button::Unset => NewButton::Unset,
-            Button::Agent(kind) => NewButton::Agent(AgentKind(kind)),
-            Button::Terminal => NewButton::Terminal,
-        },
+        new_buttons: [
+            match button {
+                Button::Unset => NewButton::Unset,
+                Button::Agent(kind) => NewButton::Agent(AgentKind(kind)),
+                Button::Terminal => NewButton::Terminal,
+            },
+            NewButton::Unset,
+        ],
     })
 }
 

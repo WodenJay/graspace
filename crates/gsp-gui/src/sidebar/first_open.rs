@@ -196,7 +196,7 @@ impl Desktop {
             },
             false,
         )
-        .on_click(cx.listener(|this, _, w, cx| this.new_session(w, cx)));
+        .on_click(cx.listener(|this, _, _, cx| this.new_session(cx)));
         let controls = div()
             .flex()
             .gap(px(space::SM))

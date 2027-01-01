@@ -1,7 +1,7 @@
 mod usage;
 
 use super::{
-    Command, Desktop, Kind, WIDTH,
+    Command, Desktop, WIDTH,
     dropdown::dropdown,
     settings_controls::{action, heading, picker, row, toggle},
     view::{Colors, Keyboard, line},
@@ -9,7 +9,7 @@ use super::{
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     base::A11yDisabledExt,
-    component::{WindowExt, menu::PopupMenuItem},
+    component::{Disableable, WindowExt, menu::PopupMenuItem},
     prelude::FluentBuilder,
     *,
 };
@@ -438,35 +438,39 @@ impl Desktop {
         ))
     }
 
-    pub(super) fn save_default(
-        &mut self,
-        agent: Option<gsp_core::AgentKind>,
-        cx: &mut Context<Self>,
-    ) {
-        self.change(
-            move |s| s.new_button = agent.map_or(Kind::Terminal, Kind::Agent),
-            cx,
-        );
-    }
-
-    fn default_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn session_picker(&self, slot: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
-        let selected = self.new_button();
-        let label = self
-            .session_choices()
-            .find(|(agent, _)| agent.map_or(Kind::Terminal, Kind::Agent) == selected)
-            .map_or("Choose on first use", |(_, label)| label);
+        let buttons = self.launch_buttons();
+        let selected = buttons.get(slot).copied();
+        let other = buttons.get(1 - slot).copied();
+        let (id, menu_id) = if slot == 0 {
+            ("default-session", "default-menu")
+        } else {
+            ("second-session", "second-menu")
+        };
+        let label = selected.map_or("—", |choice| choice.label);
         dropdown(
-            "default-menu",
-            picker(self.colors(), "default-session", label.into(), None),
+            menu_id,
+            picker(self.colors(), id, label.into(), None).disabled(selected.is_none()),
             move |mut menu, _, cx| {
-                for (agent, label) in view.read(cx).session_choices() {
+                for choice in view.read(cx).session_choices() {
                     let view = view.clone();
+                    let swap = selected.filter(|_| other == Some(choice));
                     menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(selected == agent.map_or(Kind::Terminal, Kind::Agent))
+                        PopupMenuItem::new(choice.label)
+                            .checked(selected == Some(choice))
                             .on_click(move |_, _, cx| {
-                                view.update(cx, |this, cx| this.save_default(agent, cx))
+                                view.update(cx, |this, cx| {
+                                    this.change(
+                                        move |s| {
+                                            if let Some(previous) = swap {
+                                                s.new_buttons[1 - slot] = previous.kind();
+                                            }
+                                            s.new_buttons[slot] = choice.kind();
+                                        },
+                                        cx,
+                                    )
+                                })
                             }),
                     );
                 }
@@ -490,9 +494,15 @@ impl Desktop {
             .child(heading(colors, "Sessions"))
             .child(row(
                 colors,
-                "Default session",
-                "What the + button opens",
-                self.default_picker(cx),
+                "First choice",
+                div(),
+                self.session_picker(0, cx),
+            ))
+            .child(row(
+                colors,
+                "Second choice",
+                div(),
+                self.session_picker(1, cx),
             ))
             .child(row(
                 colors,

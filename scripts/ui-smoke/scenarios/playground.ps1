@@ -8,7 +8,7 @@ Invoke-Window @(
 )
 Invoke-Window @(
     'wait graspace-playground', 'capture restored', 'key ctrl-shift-p', 'type Playground', 'settle', 'key enter', 'settle', 'capture unfolded', 'hover pin-1',
-    'click kinds-0', 'settle', 'key end', 'key enter', 'wait PS >',
+    'hover start-0', 'settle', 'click second-0', 'wait PS >',
     'type Split-Path -Leaf $pwd', 'key enter', 'wait Notes', 'capture custom',
     'type exit', 'key enter', 'wait Session ended', 'capture terminal'
 )

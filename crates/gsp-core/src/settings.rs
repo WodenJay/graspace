@@ -73,7 +73,7 @@ pub struct Settings {
     pub color_mode: ColorMode,
     pub dark_theme: Theme,
     pub light_theme: Theme,
-    pub new_button: NewButton,
+    pub new_buttons: [NewButton; 2],
     pub notifications: bool,
 }
 
@@ -113,7 +113,7 @@ impl Default for Settings {
             color_mode: ColorMode::System,
             dark_theme: Theme::Dark,
             light_theme: Theme::Light,
-            new_button: NewButton::Unset,
+            new_buttons: [NewButton::Unset; 2],
             notifications: true,
         }
     }

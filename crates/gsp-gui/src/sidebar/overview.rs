@@ -68,7 +68,7 @@ impl Desktop {
                                 .child(path.clone()),
                         ),
                 )
-                .when(!empty, |el| el.child(self.start_button(id, cx)))
+                .when(!empty, |el| el.child(self.start_button(id, compact, cx)))
                 .child(
                     Button::new("overview-more")
                         .ghost()
@@ -125,7 +125,11 @@ impl Desktop {
                                 .child(format!("Sessions you start here work in {path}")),
                         )
                     })
-                    .child(div().mt(px(space::LG)).child(self.start_button(id, cx))),
+                    .child(
+                        div()
+                            .mt(px(space::LG))
+                            .child(self.start_button(id, compact, cx)),
+                    ),
             );
         } else if !groups.is_empty() {
             if groups[0].0 == SessionState::Idle {
@@ -171,35 +175,37 @@ impl Desktop {
             .when_some(history, |el, past| el.child(self.past_filter(past, cx)))
     }
 
-    fn start_button(&self, id: u64, cx: &mut Context<Self>) -> ButtonGroup {
-        ButtonGroup::new("overview-new")
+    fn start_button(&self, id: u64, compact: bool, cx: &mut Context<Self>) -> ButtonGroup {
+        let buttons = self.launch_buttons();
+        let group = ButtonGroup::new("overview-new")
             .flex_none()
             .primary()
             .disabled(self.pending())
-            .child(
-                Button::new("overview-start")
-                    .rounded(px(radius::CONTROL))
-                    .icon(component::Icon::default().path("icons/plus.svg"))
-                    .label(match self.new_button() {
-                        super::Kind::Agent(_) | super::Kind::Unset => "New session",
-                        super::Kind::Terminal => "New terminal",
-                    })
-                    .on_click(cx.listener(|this, _, w, cx| this.new_session(w, cx))),
-            )
-            .child(
+            .children(buttons.into_iter().enumerate().map(|(slot, choice)| {
+                Button::new(if slot == 0 {
+                    "overview-start"
+                } else {
+                    "overview-second"
+                })
+                .rounded(px(radius::CONTROL))
+                .icon(component::Icon::default().path(format!("icons/{}.svg", choice.icon())))
+                .accessibility_label(choice.label)
+                .when(slot == 0 && !compact, |b| b.label(choice.label))
+                .when(slot != 0 || compact, |b| b.tooltip(choice.label))
+                .on_click(cx.listener(move |this, _, _, cx| this.start_in(id, slot, choice, cx)))
+            }));
+        if !self.has_more_types() {
+            return group;
+        }
+        group.child(
+            self.more_types(
                 Button::new("overview-kinds")
                     .rounded(px(radius::CONTROL))
-                    .icon(component::Icon::default().path("icons/chevron-down.svg"))
-                    .tooltip("Choose session type")
-                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                        this.open_menu(
-                            Target::Kinds(id),
-                            e.position() + point(px(0.), px(18.)),
-                            w,
-                            cx,
-                        )
-                    })),
-            )
+                    .icon(component::Icon::default().path("icons/chevron-down.svg")),
+                super::launch::Site::Overview(id),
+                cx,
+            ),
+        )
     }
 
     fn overview_row(

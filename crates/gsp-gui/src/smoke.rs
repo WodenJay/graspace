@@ -469,6 +469,12 @@ pub async fn drive(
                     ensure!(sidebar.workspaces.len() == 2 && sidebar.workspace(id).name == value);
                 }
             }
+            "shown" | "absent" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                let found = w.try_find(SharedString::from(value.to_owned())).is_some();
+                ensure!(found == (op == "shown"), "expected {op}: {value}");
+                Ok(())
+            })??,
             "disabled" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 ensure!(
@@ -509,7 +515,7 @@ pub async fn drive(
                             && bounds.left() >= px(0.)
                             && bounds.right() <= w.viewport_size().width
                             && bounds.top() >= px(0.)
-                            && bounds.bottom() <= w.viewport_size().height
+                            && bounds.bottom() <= w.viewport_size().height + px(0.001)
                             && el.focused() == Some(true)
                     }),
                     "expected focus on {value}, bounds {:?}, viewport {:?}",

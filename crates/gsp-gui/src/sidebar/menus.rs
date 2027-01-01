@@ -1,5 +1,9 @@
-use super::{Action, Desktop, ListTarget, Page};
+use super::{
+    Action, Desktop, ListTarget, Page,
+    launch::{Site, Surface},
+};
 use crate::tokens::{radius, space, type_size};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     component::{
         Icon, WindowExt,
@@ -21,8 +25,7 @@ pub(crate) fn init(cx: &mut App) {
 pub(super) enum Target {
     Session(u64),
     Workspace(u64),
-    Kinds(u64),
-    Default(u64),
+    Kinds(Site),
 }
 
 impl Target {
@@ -30,7 +33,7 @@ impl Target {
         match self {
             Self::Session(id) => Some(ListTarget::Session(id)),
             Self::Workspace(id) => Some(ListTarget::Workspace(id)),
-            Self::Kinds(_) | Self::Default(_) => None,
+            Self::Kinds(_) => None,
         }
     }
 }
@@ -42,16 +45,40 @@ pub(super) struct Menu {
     restore: Option<FocusHandle>,
 }
 impl Menu {
-    pub(super) fn layer(&self, opacity: f32, open: bool) -> impl IntoElement + use<> {
+    pub(super) fn launch_site(&self) -> Option<Site> {
+        if let Target::Kinds(site) = self.target {
+            Some(site)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn layer(
+        &self,
+        opacity: f32,
+        open: bool,
+        cx: &Context<Desktop>,
+    ) -> impl IntoElement + use<> {
         deferred(
             anchored()
                 .position(self.position)
                 .snap_to_window_with_margin(px(6.))
                 .child(
                     div()
+                        .id("list-menu")
+                        .test_support()
                         .key_context("ListMenu")
                         .opacity(opacity)
                         .child(self.popup.clone())
+                        // PopupMenu occludes its ancestors. Track its surface above it
+                        // without intercepting clicks on the items.
+                        .when_some(self.launch_site().filter(|_| open), |el, site| {
+                            el.child(div().id("menu-surface").absolute().inset_0().on_hover(
+                                cx.listener(move |this, inside: &bool, w, cx| {
+                                    this.menu_hover(site, Surface::Popup, *inside, w, cx);
+                                }),
+                            ))
+                        })
                         .children((!open).then(|| div().absolute().inset_0().occlude())),
                 ),
         )
@@ -202,6 +229,17 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_menu(target, position, true, w, cx);
+    }
+
+    pub(super) fn show_menu(
+        &mut self,
+        target: Target,
+        position: Point<Pixels>,
+        focus_menu: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut entries = vec![];
         match target {
             Target::Session(id) => {
@@ -233,20 +271,19 @@ impl Desktop {
                     ),
                 );
             }
-            Target::Kinds(id) | Target::Default(id) => {
-                if matches!(target, Target::Kinds(_)) {
-                    self.installed = Self::installed_agents();
+            Target::Kinds(site) => {
+                self.installed = Self::installed_agents();
+                let buttons = self.launch_buttons();
+                for choice in self.session_choices().filter(|c| !buttons.contains(c)) {
+                    entries.push(item(choice.label, choice.icon()).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.send(super::Command::Create(site.workspace(), choice.agent), cx);
+                        },
+                    )));
                 }
-                for (kind, label) in self.session_choices() {
-                    let icon = kind.map_or_else(|| "terminal".into(), super::view::agent_symbol);
-                    entries.push(
-                        item(label, icon).on_click(cx.listener(move |this, _, _, cx| {
-                            if matches!(target, Target::Default(_)) {
-                                this.save_default(kind, cx);
-                            }
-                            this.send(super::Command::Create(id, kind), cx);
-                        })),
-                    );
+                if entries.is_empty() {
+                    cx.notify();
+                    return;
                 }
             }
         }
@@ -267,11 +304,6 @@ impl Desktop {
             )
         });
         let popup = PopupMenu::build(w, cx, move |menu, _, _| {
-            let menu = if matches!(target, Target::Default(_)) {
-                menu.label("Default for new sessions")
-            } else {
-                menu
-            };
             let menu = entries.into_iter().fold(
                 menu.action_context(focus).min_w(px(210.)).scrollable(true),
                 PopupMenu::item,
@@ -292,7 +324,9 @@ impl Desktop {
             }
         })
         .detach();
-        popup.focus_handle(cx).focus(w, cx);
+        if focus_menu {
+            popup.focus_handle(cx).focus(w, cx);
+        }
         self.sidebar.open_menu(Menu {
             target,
             position,
@@ -302,12 +336,28 @@ impl Desktop {
         cx.notify();
     }
 
+    pub(super) fn dismiss_kinds(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.leaving_menu = self.sidebar.close_menu();
+        if let Some(menu) = &self.leaving_menu
+            && menu.popup.focus_handle(cx).contains_focused(w, cx)
+        {
+            self.restore_focus(&menu.restore, w, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn menu_key(&mut self, key: &Keystroke, w: &mut Window, cx: &mut Context<Self>) {
         if key.modifiers != Modifiers::default() {
             return;
         }
         if let Some(menu) = self.sidebar.menu() {
             let target = menu.target;
+            if matches!(target, Target::Kinds(_)) && key.key == "escape" {
+                self.dismiss_kinds(w, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
             match (&target, key.key.as_str()) {
                 (Target::Session(_), "p")
                 | (Target::Session(_) | Target::Workspace(_), "r" | "a" | "d") => (),
@@ -329,7 +379,7 @@ impl Desktop {
                 }
                 Target::Session(id) => self.rename(id, w, cx),
                 Target::Workspace(id) => self.rename_workspace(id, w, cx),
-                Target::Kinds(_) | Target::Default(_) => return,
+                Target::Kinds(_) => return,
             }
         } else if key.key == "escape"
             && let Some(id) = self.sidebar.close_rename()

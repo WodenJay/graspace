@@ -1,3 +1,4 @@
+$null = New-Item -ItemType File "$fixture/claude.exe"
 $null = New-Item -ItemType Directory "$fixture/Graspace/Notes"
 # The fixture launches only a profile-free shell. Exercise the pinned core's real status wire.
 function Report($title, $state, $message) {
@@ -14,8 +15,9 @@ Invoke-Window @(
     'click overview-kinds'
     'settle'
     'capture kinds'
-    'key home'
-    'key enter'
+    'key escape'
+    'settle'
+    'click overview-start'
     'wait PS >'
     'type Split-Path -Leaf $pwd'
     'key enter'
@@ -43,6 +45,8 @@ Invoke-Window @(
     'capture active'
     'click overview-session-2'
     'wait Notes'
+    'hover start-2'
+    'settle'
     'click kinds-2'
     'key end'
     'key enter'

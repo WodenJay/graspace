@@ -132,6 +132,10 @@ fn main() -> io::Result<()> {
         ("history", Box::new(history::check)),
         ("preservation", Box::new(preservation::check)),
         ("current", Box::new(preservation::current)),
+        (
+            "previous_settings",
+            Box::new(preservation::previous_settings),
+        ),
         ("remove_agent", Box::new(remove_agent)),
     ];
     if let Some(file) = env::var_os("GSP_TEST_HERDR") {
@@ -222,10 +226,13 @@ fn lifecycle() -> io::Result<()> {
     assert!(client.sessions()?.is_empty());
     let mut settings = client.settings()?;
     assert_eq!(settings.color_mode, gsp_core::ColorMode::System);
-    assert_eq!(settings.new_button, gsp_core::NewButton::Unset);
+    assert_eq!(settings.new_buttons, [gsp_core::NewButton::Unset; 2]);
     assert!(settings.notifications);
     settings.notifications = false;
-    settings.new_button = gsp_core::NewButton::Terminal;
+    settings.new_buttons = [
+        gsp_core::NewButton::Terminal,
+        gsp_core::NewButton::Agent(gsp_agents::DEFAULT.kind()),
+    ];
     settings.light_theme = gsp_core::Theme::CodeLight;
     settings.dark_theme = gsp_core::Theme::OneDark;
     settings.font_size = 18;
