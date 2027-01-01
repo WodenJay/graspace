@@ -57,6 +57,7 @@ Invoke-Window @(
     Tab @(
         'general'
         'appearance'
+        'editor'
         'usage'
         'updates'
         'default-session'
@@ -77,6 +78,7 @@ Invoke-Window @(
     'key enter'
     'settle'
     Tab @(
+        'editor'
         'usage'
         'updates'
         'theme-system'
@@ -87,6 +89,20 @@ Invoke-Window @(
         'font'
         'smaller'
         'larger'
+    )
+    'click editor'
+    'settle'
+    Tab @(
+        'usage'
+        'updates'
+        'editor-font'
+        'editor-smaller'
+        'editor-larger'
+        'wrap-off'
+        'wrap-on'
+        'save-off'
+        'save-focus'
+        'save-delay'
     )
     'click updates'
     'settle'
