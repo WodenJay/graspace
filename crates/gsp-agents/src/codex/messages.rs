@@ -1,4 +1,7 @@
-use super::{history, rollout};
+use super::{
+    history,
+    rollout::{self, Rollout},
+};
 use crate::{
     history::Said,
     preview::{Preview, TAIL},
@@ -6,9 +9,11 @@ use crate::{
 use gsp_core::{Activity, Session, Status};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 pub(super) struct Messages {
@@ -17,9 +22,27 @@ pub(super) struct Messages {
     current: Option<Thread>,
 }
 
+/// Where Codex creates files now. Unchanged as long as there is no new one.
+#[derive(PartialEq)]
+struct Today {
+    dir: PathBuf,
+    modified: Option<SystemTime>,
+}
+
+impl Today {
+    fn new(home: &Path) -> Self {
+        let date = jiff::Zoned::now().strftime("%Y/%m/%d").to_string();
+        let dir = home.join("sessions").join(date);
+        let modified = dir.metadata().and_then(|meta| meta.modified()).ok();
+        Self { dir, modified }
+    }
+}
+
 struct Thread {
     id: String,
     path: PathBuf,
+    /// When this was last known to be the thread's newest file.
+    checked: Option<Today>,
     offset: u64,
     meta: Value,
     preview: Preview,
@@ -65,32 +88,20 @@ impl crate::Messages for Messages {
         if self.current.as_ref().is_some_and(|t| t.id != id) {
             self.current = None;
         }
-        let initial = self.current.is_none();
+        let Some(home) = self.home.as_ref() else {
+            return false;
+        };
+        let newer = self.current.as_mut().and_then(|t| t.newer(home));
+        let initial = self.current.is_none() || newer.is_some();
         if initial {
-            let Some(home) = self.home.as_ref() else {
-                return false;
-            };
-            let (path, meta) = if let Some(mut file) = rollout::locate(home, id) {
+            let (path, meta) = if let Some(mut file) = newer.or_else(|| rollout::locate(home, id)) {
                 (file.path, file.meta["payload"].take())
             } else if let Some(path) = rollout::bare(home, id) {
                 (path, Value::Null)
             } else {
                 return false;
             };
-            let mut preview = Preview::default();
-            preview.location.directory(&meta["cwd"]);
-            self.current = Some(Thread {
-                id: id.into(),
-                path,
-                offset: 0,
-                meta,
-                preview,
-                compressed_offset: 0,
-                partial: Vec::new(),
-                raw_user: None,
-                display_user: false,
-                display_agent: false,
-            });
+            self.current = Some(Thread::new(id, path, meta));
         }
         let thread = self.current.as_mut().unwrap();
         let since = self.since.as_millisecond();
@@ -103,6 +114,49 @@ impl crate::Messages for Messages {
 }
 
 impl Thread {
+    fn new(id: &str, path: PathBuf, meta: Value) -> Self {
+        let mut preview = Preview::default();
+        preview.location.directory(&meta["cwd"]);
+        Self {
+            id: id.into(),
+            path,
+            checked: None,
+            offset: 0,
+            meta,
+            preview,
+            compressed_offset: 0,
+            partial: Vec::new(),
+            raw_user: None,
+            display_user: false,
+            display_agent: false,
+        }
+    }
+
+    /// The file an edit of an earlier prompt continued this thread in.
+    fn newer(&mut self, home: &Path) -> Option<Rollout> {
+        let today = Today::new(home);
+        if self.checked.as_ref() == Some(&today) {
+            return None;
+        }
+        let mut files = BTreeMap::new();
+        let mut add = |_, revision, entry: std::fs::DirEntry| {
+            files.insert(revision, entry.path());
+        };
+        if self.checked.as_ref().is_some_and(|t| t.dir == today.dir) {
+            rollout::collect(&today.dir, 0, Some(&self.id), &mut add);
+        } else {
+            rollout::walk(home, Some(&self.id), &mut add);
+        }
+        if let Some((revision, path)) = files.pop_last()
+            && Some(revision) > rollout::revision(&self.path)
+        {
+            // Look again if Codex has not written its header yet.
+            return Rollout::open(&path).ok()?;
+        }
+        self.checked = Some(today);
+        None
+    }
+
     fn refresh(&mut self, initial: bool, since: i64) -> io::Result<bool> {
         if rollout::superseded(&self.path) {
             self.path.set_extension("");

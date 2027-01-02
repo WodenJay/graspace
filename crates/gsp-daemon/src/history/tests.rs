@@ -88,6 +88,54 @@ fn claude_workflow_agents_count_toward_spending_only() {
     assert_eq!(spent(), (40, 3.75, 1));
 }
 
+#[test]
+fn usage_stored_from_one_file_of_an_edited_conversation_is_corrected() {
+    const ID: &str = "01a2cfa8-21ff-76f0-b8a5-18b2aafaab5b";
+    const EDIT: &str = "01b00000-0000-7000-8000-000000000001";
+    let row = |ordinal: u64, kind: &str, payload: Value| json!({"timestamp":"2026-12-01T11:00:00Z","ordinal":ordinal,"type":kind,"payload":payload});
+    let total = |ordinal, tokens: u64| {
+        let info = json!({"total_token_usage":{"input_tokens":tokens,"output_tokens":0}});
+        let count = json!({"type":"token_count","info":info});
+        row(ordinal, "event_msg", count)
+    };
+    for original_first in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let dir = home.join("sessions/2026/12/01");
+        fs::create_dir_all(&dir).unwrap();
+        let write = |name: String, rows: [Value; 3]| {
+            let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+            fs::write(dir.join(format!("rollout-2026-12-01T{name}.jsonl")), text).unwrap();
+        };
+        let original = || {
+            let meta = row(0, "session_meta", json!({"id":ID,"cwd":home}));
+            let rows = [meta, total(1, 1000), total(2, 9000)];
+            write(format!("11-00-00-{ID}"), rows);
+        };
+        let edited = |last| {
+            let base = json!({"thread_id":ID,"end_ordinal_exclusive":2,"end_byte_offset":1});
+            let meta = json!({"id":ID,"cwd":home,"history_base":base});
+            let rows = [row(2, "session_meta", meta), total(3, 1200), total(4, last)];
+            write(format!("12-00-00-{ID}_{EDIT}"), rows);
+        };
+        let codex = Conversations::in_agent_directory(home.to_owned());
+        let spent = || spent(home, &codex.roots(Vec::new()));
+        // Only one file was ever counted, as before both were read.
+        if original_first {
+            original();
+            assert_eq!(spent().0, 9000);
+            edited(1500);
+        } else {
+            edited(1500);
+            assert_eq!(spent().0, 300);
+            original();
+        }
+        assert_eq!(spent(), (9500, 0., 1));
+        edited(1700);
+        assert_eq!(spent(), (9700, 0., 1));
+    }
+}
+
 fn event(id: &str, turn: bool, tokens: u64) -> Event {
     Event {
         id: id.into(),

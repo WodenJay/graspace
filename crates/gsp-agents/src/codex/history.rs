@@ -1,12 +1,12 @@
 use super::{
     Codex,
-    rollout::{self, Rollout},
+    rollout::{self, Base, Rollout},
+    usage::{Counts, Usage},
 };
 use crate::{Adapter, Conversation, Transcripts, next_line};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
-    fs,
+    collections::{BTreeMap, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::{Path, PathBuf},
@@ -15,77 +15,65 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Rollouts {
-    files: HashMap<String, (SystemTime, PathBuf, u64)>,
+    /// Each thread's files by revision, oldest first.
+    threads: HashMap<String, BTreeMap<String, File>>,
     names: HashMap<String, String>,
+}
+
+struct File {
+    path: PathBuf,
+    modified: SystemTime,
+    size: u64,
+}
+
+/// What a later file of the same thread can continue.
+struct Past {
+    totals: Vec<(u64, Counts)>,
+    title: Option<(u64, String)>,
 }
 
 impl Rollouts {
     pub(super) fn new(root: Option<&Path>) -> Self {
         let mut scan = Self::default();
         if let Some(root) = root {
-            scan.collect(&root.join("archived_sessions"), 0);
-            scan.collect(&root.join("sessions"), 3);
+            rollout::walk(root, None, &mut |id, revision, entry| {
+                if let Ok(meta) = entry.metadata()
+                    && let Ok(modified) = meta.modified()
+                {
+                    let file = File {
+                        path: entry.path(),
+                        modified,
+                        size: meta.len(),
+                    };
+                    let files = scan.threads.entry(id).or_default();
+                    if files
+                        .get(&revision)
+                        .is_none_or(|old| (file.modified, &file.path) > (old.modified, &old.path))
+                    {
+                        files.insert(revision, file);
+                    }
+                }
+            });
             scan.names.extend(rollout::names(root));
         }
         scan
     }
 
-    fn collect(&mut self, dir: &Path, depth: usize) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            if depth > 0 && meta.is_dir() {
-                self.collect(&entry.path(), depth - 1);
-            } else if depth == 0
-                && meta.is_file()
-                && let Some(id) = rollout::thread_id(&entry.path())
-                && let Ok(time) = meta.modified()
-            {
-                let path = entry.path();
-                if rollout::superseded(&path) {
-                    continue;
-                }
-                if self
-                    .files
-                    .get(&id)
-                    .is_none_or(|(old, file, _)| (time, &path) > (*old, file))
-                {
-                    self.files.insert(id, (time, path, meta.len()));
-                }
-            }
-        }
-    }
-}
-
-impl Transcripts for Rollouts {
-    fn rules(&self) -> u8 {
-        2
-    }
-
-    fn visit(&self, add: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {
-        for (id, (time, path, size)) in &self.files {
-            // A rename updates the index, not the rollout. Only invalidate that thread.
-            let mut fingerprint = DefaultHasher::new();
-            (size, self.names.get(id)).hash(&mut fingerprint);
-            add(path.clone(), *time, fingerprint.finish(), false);
-        }
-    }
-
-    fn read(&self, path: &Path, _: bool) -> io::Result<Option<Conversation>> {
-        let Some(Rollout {
-            mut identity,
+    /// Reads one file, and adds it to the thread's earlier ones.
+    fn append(
+        &self,
+        file: Rollout,
+        thread: Option<Conversation>,
+        files: &mut HashMap<String, Past>,
+    ) -> io::Result<Option<Conversation>> {
+        let Rollout {
+            path,
+            identity,
             meta,
             mut reader,
-            ..
-        }) = Rollout::open(path)?
-        else {
-            return Ok(None);
-        };
-        identity.title = self.names.get(&identity.id).cloned();
+        } = file;
         let Some(started) = timestamp(&meta) else {
-            return Ok(None);
+            return Ok(thread);
         };
         let payload = &meta["payload"];
         let subagent = payload["source"].get("subagent").is_some()
@@ -93,7 +81,17 @@ impl Transcripts for Rollouts {
                 payload["thread_source"].as_str(),
                 Some("subagent" | "guardian_review")
             );
-        let mut usage = super::usage::Usage::new(payload);
+        // A fork continues another thread's file, which is not among these.
+        let base = Base::of(payload).and_then(|base| Some((files.get(base.rollout)?, base.end)));
+        let total = base.and_then(|(past, end)| {
+            let (_, total) = past.totals.iter().rfind(|(ordinal, _)| *ordinal < end)?;
+            Some(*total)
+        });
+        let mut title = base.and_then(|(past, end)| {
+            let title = past.title.as_ref();
+            title.filter(|(ordinal, _)| *ordinal < end).cloned()
+        });
+        let mut usage = Usage::new(payload, total);
         let mut last_used = started;
         let mut line = Vec::new();
         while next_line(&mut reader, &mut line)? > 0 {
@@ -104,23 +102,71 @@ impl Transcripts for Rollouts {
                 last_used = last_used.max(time);
                 usage.observe(&row, time);
             }
-            if identity.title.is_none() {
-                identity.title = rollout::title(payload, &row);
+            if title.is_none() {
+                title = rollout::title(payload, &row).map(|text| (rollout::ordinal(&row), text));
             }
         }
+        let name = self.names.get(&identity.id).cloned();
+        let prompt = title.as_ref().map(|(_, text)| text.clone());
+        if let Some(rollout) = rollout::rollout_id(&path) {
+            let totals = usage.totals();
+            files.insert(rollout, Past { totals, title });
+        }
         let (events, injected, itemized) = usage.finish();
-        Ok(Some(Conversation {
+        let mut thread = thread.unwrap_or_else(|| Conversation {
             kind: Codex.kind(),
             id: identity.id,
-            directory: identity.directory,
+            directory: PathBuf::new(),
             started,
             last_used,
             subagent,
-            title: identity.title.unwrap_or_else(|| "Untitled".into()),
-            events,
-            injected,
-            itemized,
-        }))
+            title: String::new(),
+            events: Vec::new(),
+            injected: Vec::new(),
+            itemized: Vec::new(),
+        });
+        thread.directory = identity.directory;
+        thread.last_used = thread.last_used.max(last_used);
+        thread.title = name.or(prompt).unwrap_or_else(|| "Untitled".into());
+        // The part that an edit abandoned was spent too.
+        thread.events.extend(events);
+        thread.injected.extend(injected);
+        thread.itemized.extend(itemized);
+        Ok(Some(thread))
+    }
+}
+
+impl Transcripts for Rollouts {
+    fn rules(&self) -> u8 {
+        2
+    }
+
+    fn visit(&self, add: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {
+        for (id, files) in &self.threads {
+            let Some(newest) = files.values().next_back() else {
+                continue;
+            };
+            let mut fingerprint = DefaultHasher::new();
+            for file in files.values() {
+                file.size.hash(&mut fingerprint);
+            }
+            // A rename updates the index, not the rollout. Only invalidate that thread.
+            self.names.get(id).hash(&mut fingerprint);
+            let path = newest.path.clone();
+            add(path, newest.modified, fingerprint.finish(), false);
+        }
+    }
+
+    fn read(&self, path: &Path, _: bool) -> io::Result<Option<Conversation>> {
+        let files = rollout::thread_id(path).and_then(|id| self.threads.get(&id));
+        let mut thread = None;
+        let mut past = HashMap::new();
+        for file in files.into_iter().flat_map(BTreeMap::values) {
+            if let Some(file) = Rollout::open(&file.path)? {
+                thread = self.append(file, thread, &mut past)?;
+            }
+        }
+        Ok(thread)
     }
 
     fn resumable(&self, _: &Path, record: &Conversation) -> bool {
@@ -143,6 +189,7 @@ mod tests {
     use super::*;
     use crate::Resume;
     use serde_json::json;
+    use std::fs;
 
     const ID: &str = "01a2cfa8-21ff-76f0-b8a5-18b2aafaab5b";
 
@@ -162,19 +209,24 @@ mod tests {
     }
     impl Fixture {
         fn new(rows: &[Value]) -> Self {
-            let home = tempfile::tempdir().unwrap();
-            let dir = home.path().join("sessions/2026/12/01");
+            let fixture = Self {
+                home: tempfile::tempdir().unwrap(),
+                turns: Default::default(),
+            };
+            fixture.write("sessions/2026/12/01", &format!("11-00-00-{ID}"), rows);
+            fixture
+        }
+
+        fn write(&self, dir: &str, name: &str, rows: &[Value]) {
+            let dir = self.home.path().join(dir);
             fs::create_dir_all(&dir).unwrap();
             let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
-            fs::write(
-                dir.join(format!("rollout-2026-12-01T11-00-00-{ID}.jsonl")),
-                text,
-            )
-            .unwrap();
-            Self {
-                home,
-                turns: Default::default(),
-            }
+            fs::write(dir.join(format!("rollout-2026-12-01T{name}.jsonl")), text).unwrap();
+        }
+
+        fn tokens(&self) -> u64 {
+            let listed = crate::history::listed(self.home.path(), Codex.kind());
+            listed[0].events.iter().map(|event| event.tokens).sum()
         }
 
         /// The title history lists, which live lookup must also report.
@@ -189,6 +241,7 @@ mod tests {
                 .history(Some(self.home.path().to_owned()))
                 .identify(self.home.path(), &resume)
                 .unwrap();
+            assert_eq!(listed.len(), 1);
             assert_eq!(live.title.as_ref(), Some(&listed[0].title));
             self.turns.set(listed[0].events.len());
             listed[0].title.clone()
@@ -258,9 +311,7 @@ mod tests {
     }
 
     fn tokens(rows: &[Value]) -> u64 {
-        let fixture = Fixture::new(rows);
-        let listed = crate::history::listed(fixture.home.path(), Codex.kind());
-        listed[0].events.iter().map(|event| event.tokens).sum()
+        Fixture::new(rows).tokens()
     }
 
     #[test]
@@ -296,5 +347,86 @@ mod tests {
             total(4000, 40),
         ];
         assert_eq!(tokens(&rows), 4040);
+    }
+
+    /// Numbers the rows as Codex does, from where the file leaves its base.
+    fn numbered(base: Option<(&str, u64)>, rows: &[Value]) -> Vec<Value> {
+        let mut rows = rows.to_vec();
+        if let Some((rollout, end)) = base {
+            rows[0]["payload"]["history_base"] =
+                json!({"thread_id":rollout,"end_ordinal_exclusive":end,"end_byte_offset":1});
+        }
+        for (row, ordinal) in rows.iter_mut().zip(base.map_or(0, |(_, end)| end)..) {
+            row["ordinal"] = json!(ordinal);
+        }
+        rows
+    }
+
+    const EDIT: &str = "01b00000-0000-7000-8000-000000000001";
+
+    #[test]
+    fn an_edited_thread_counts_every_file_and_keeps_its_name() {
+        let again = "01b00000-0000-7000-8000-000000000002";
+        let fixture = Fixture::new(&numbered(
+            None,
+            &[
+                header(),
+                prompt("Review code"),
+                total(1000, 10),
+                prompt("Abandoned"),
+                response("a", 2000, counts(3000, 20)),
+                total(3000, 20),
+            ],
+        ));
+        assert_eq!(fixture.tokens(), 3020);
+        // Codex continues from the total at the edited prompt.
+        let rows = [
+            header(),
+            prompt("Edited"),
+            total(1500, 20),
+            response("b", 300, counts(1300, 20)),
+            total(1800, 30),
+        ];
+        let rows = numbered(Some((ID, 3)), &rows);
+        let day = "sessions/2026/12/02";
+        // The clock can go back in between.
+        fixture.write(day, &format!("10-00-00-{ID}_{EDIT}"), &rows);
+        assert_eq!(fixture.tokens(), 3020 + 510 + 310);
+        assert_eq!(fixture.title(), "Review code");
+        // Another edit can go back to before the last one.
+        let rows = numbered(Some((ID, 3)), &[header(), total(1100, 10)]);
+        fixture.write(day, &format!("12-00-00-{ID}_{again}"), &rows);
+        assert_eq!(fixture.tokens(), 3020 + 510 + 310 + 100);
+        assert_eq!(fixture.title(), "Review code");
+        let history = Codex.history(Some(fixture.home.path().to_owned()));
+        let used = history.has_user_message(fixture.home.path(), Some(ID));
+        assert_eq!(used, Some(true));
+    }
+
+    #[test]
+    fn a_thread_whose_first_prompt_was_edited_is_named_after_the_new_one() {
+        let fixture = Fixture::new(&numbered(
+            None,
+            &[header(), prompt("Typo"), total(1000, 10)],
+        ));
+        let rows = numbered(None, &[header(), prompt("Fixed"), total(500, 10)]);
+        fixture.write("archived_sessions", &format!("12-00-00-{ID}_{EDIT}"), &rows);
+        assert_eq!(fixture.title(), "Fixed");
+        assert_eq!(fixture.tokens(), 1010 + 510);
+    }
+
+    #[test]
+    fn a_fork_is_a_separate_conversation() {
+        let parent = [header(), prompt("Parent"), total(1000, 10)];
+        let fixture = Fixture::new(&numbered(None, &parent));
+        let mut meta = header();
+        meta["payload"]["id"] = json!(EDIT);
+        meta["payload"]["forked_from_id"] = json!(ID);
+        let rows = numbered(Some((ID, 3)), &[meta, prompt("Child"), total(1500, 20)]);
+        fixture.write("sessions/2026/12/01", &format!("12-00-00-{EDIT}"), &rows);
+        let mut listed = crate::history::listed(fixture.home.path(), Codex.kind());
+        listed.sort_by(|a, b| a.title.cmp(&b.title));
+        let titles: Vec<_> = listed.iter().map(|c| (&*c.id, &*c.title)).collect();
+        assert_eq!(titles, [(EDIT, "Child"), (ID, "Parent")]);
     }
 }
