@@ -63,7 +63,7 @@ impl Git {
             }
             if code == "??" || unborn {
                 if metadata.is_ok() {
-                    counts.added += lines(&file, self)?.unwrap_or_default();
+                    counts.added += known(lines(&file, self))?.unwrap_or_default();
                 }
             } else {
                 tracked = true;
@@ -136,6 +136,14 @@ pub(super) fn untracked(root: &Path, name: &str, git: &Git) -> io::Result<Option
         return Ok(None);
     }
     Ok(lines(&root.join(name), git)?.map(|n| (n, 0)))
+}
+
+/// One unreadable file must not hide the rest, but the deadline still applies to all of them.
+pub(super) fn known<T>(count: io::Result<Option<T>>) -> io::Result<Option<T>> {
+    match count {
+        Err(error) if error.kind() != io::ErrorKind::TimedOut => Ok(None),
+        count => count,
+    }
 }
 
 pub(super) fn open_untracked(root: &Path, name: &str) -> io::Result<fs::File> {

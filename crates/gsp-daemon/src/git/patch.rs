@@ -1,4 +1,7 @@
-use super::{changes::open_untracked, command::Git};
+use super::{
+    changes::{open_untracked, untracked},
+    command::Git,
+};
 use gsp_core::{Diff, FileChange, Repository, Selection};
 use std::{
     io::{self, BufRead, BufReader, Read},
@@ -46,7 +49,8 @@ impl Git {
                         if names.split_terminator('\0').next() != Some(&file.path) {
                             return Err(io::ErrorKind::InvalidInput.into());
                         }
-                        if file.lines.is_none() {
+                        // The count is also missing when the file could not be read.
+                        if file.lines.is_none() && untracked(root, &file.path, self)?.is_none() {
                             return Ok(binary());
                         }
                         return self.preview(open_untracked(root, &file.path)?, true);

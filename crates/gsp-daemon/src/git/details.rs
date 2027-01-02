@@ -1,4 +1,7 @@
-use super::{changes::untracked, command::Git};
+use super::{
+    changes::{known, untracked},
+    command::Git,
+};
 use gsp_core::{Details, FileChange, Repository, Selection};
 use std::{collections::HashSet, io, path::Path};
 
@@ -26,7 +29,7 @@ impl Git {
                         path: name.into(),
                         status: 'A',
                         group: "Untracked".into(),
-                        lines: untracked(root, name, self)?,
+                        lines: known(untracked(root, name, self))?,
                     });
                 }
             }
