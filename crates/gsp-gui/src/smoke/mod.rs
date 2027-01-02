@@ -380,6 +380,7 @@ pub async fn drive(
         window.render_frame(cx);
     })?;
     let mut header = None;
+    let mut height = None;
     let mut remembered = None;
     let mut held_button = MouseButton::Left;
     for step in steps {
@@ -512,6 +513,23 @@ pub async fn drive(
                     ensure!(
                         header == Some(bounds),
                         "Overview moved: {header:?} to {bounds:?}"
+                    );
+                }
+                Ok(())
+            })??,
+            "remember-height" | "same-height" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                let current = w
+                    .find(SharedString::from(value.to_owned()))
+                    .bounds()
+                    .size
+                    .height;
+                if op == "remember-height" {
+                    height = Some(current);
+                } else {
+                    ensure!(
+                        height == Some(current),
+                        "{value} height: {current:?}, expected {height:?}"
                     );
                 }
                 Ok(())
