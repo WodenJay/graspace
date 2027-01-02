@@ -2,6 +2,7 @@
 #[cfg(unix)]
 mod capture;
 mod late;
+#[cfg(any(unix, test))]
 use gsp_agents::environment::Variables;
 pub(crate) use late::Late;
 use std::{
@@ -29,14 +30,16 @@ pub fn login_ready() -> (&'static str, &'static str) {
     (READY, if incomplete { "0" } else { "1" })
 }
 
-/// What a window tells the daemon about its environment: the exports it read, or None
-/// if that failed. Launches that never read the login shell have nothing to tell.
-pub(crate) fn offer() -> Option<Option<Variables>> {
-    if INCOMPLETE.load(Ordering::Relaxed) {
-        Some(None)
+/// Only desktop launches participate. A failed read asks the daemon to retry.
+pub(crate) fn offer() -> Option<super::Request> {
+    let exports = if INCOMPLETE.load(Ordering::Relaxed) {
+        None
+    } else if env::var_os(READY)? == "1" {
+        Some(env::vars_os().collect())
     } else {
-        (env::var_os(READY)? == "1").then(|| Some(env::vars_os().collect()))
-    }
+        return None;
+    };
+    Some(super::Request::LoginEnvironment(exports))
 }
 
 pub(crate) fn late() -> Late {

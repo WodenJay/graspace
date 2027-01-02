@@ -153,7 +153,7 @@ impl Client {
         let Some(offer) = login::offer() else {
             return Ok(None);
         };
-        match self.request(Request::LoginEnvironment(offer))? {
+        match self.request(offer)? {
             Reply::LoginPath(path) => Ok(path),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
