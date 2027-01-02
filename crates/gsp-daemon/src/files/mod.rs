@@ -318,10 +318,23 @@ fn open(path: PathBuf) -> io::Result<FileContent> {
     if bytes.len() as u64 > LIMIT {
         return Ok(FileContent::TooLarge);
     }
-    if image::guess_format(&bytes).is_ok() {
+    if is_image(&bytes) {
         return Ok(FileContent::Image(bytes));
     }
     Ok(text::decode(bytes))
+}
+
+// Signatures like "P1", "BM" and "GIF89a" are also ordinary text.
+fn is_image(bytes: &[u8]) -> bool {
+    match image::guess_format(bytes) {
+        // P1 to P3 images are text themselves, so only decoding tells them apart.
+        Ok(format @ image::ImageFormat::Pnm) => {
+            image::load_from_memory_with_format(bytes, format).is_ok()
+        }
+        // The binary formats have zero bytes in their size fields. Text has none.
+        Ok(_) => bytes.contains(&0),
+        Err(_) => false,
+    }
 }
 
 const LIMIT: u64 = 10 * 1024 * 1024;
