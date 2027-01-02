@@ -180,6 +180,8 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>, home: &Path) -> i
             }
             Query::List(loc) => {
                 let result = resolve(loc.clone(), &trees).and_then(|dir| {
+                    // Git reports physical paths even when the workspace is a directory link.
+                    let dir = dunce::canonicalize(dir)?;
                     let Some(choices) = trees.get(&loc.0) else {
                         let git = Git(Instant::now() + Duration::from_secs(3));
                         let marks = git

@@ -35,6 +35,15 @@ fn terminal_paths() -> io::Result<()> {
     graph::git(root, &["add", "Experiments"]);
     graph::git(root, &["commit", "-m", "nested"]);
     fs::write(root.join("icon"), "from tree")?;
+    fs::write(root.join(".gitignore"), "cache\n")?;
+    fs::write(root.join("cache"), "")?;
+    files.trees(id)?;
+    let rows = files.list(id, Path::new(""))?;
+    assert!(rows.iter().any(|r| r.name == "cache" && r.ignored));
+    assert!(
+        rows.iter()
+            .any(|r| r.name == "icon" && r.status == Some(gsp_core::FileStatus::New))
+    );
     let link = client.terminal_path(session.id, "icon:2:3")?.unwrap();
     assert_eq!(link.workspace, id);
     assert_eq!(link.path, Path::new("icon"));
