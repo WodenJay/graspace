@@ -6,6 +6,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
+    time::Duration,
 };
 
 impl Files {
@@ -127,7 +128,30 @@ pub(super) fn replace(
         tmp.persist_noclobber(target)?;
         return Ok(None);
     }
-    let file = fs::File::open(&target)?;
+    let tmp = tmp.into_temp_path();
+    let mut attempts = 0;
+    loop {
+        match commit(&path, &target, &tmp, expected) {
+            Err(e) if busy(&e) && attempts < 20 => attempts += 1,
+            result => return result,
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Another program, such as antivirus, holds the file for a moment. Both files are untouched.
+fn busy(error: &io::Error) -> bool {
+    // ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_REMOVE_REPLACED
+    cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 1175))
+}
+
+fn commit(
+    path: &Path,
+    target: &Path,
+    tmp: &Path,
+    expected: Revision,
+) -> io::Result<Option<Revision>> {
+    let file = fs::File::open(target)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > LIMIT || meta.permissions().readonly() {
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -147,11 +171,11 @@ pub(super) fn replace(
     }
     #[cfg(unix)]
     {
-        tmp.as_file().set_permissions(meta.permissions())?;
-        tmp.persist(target)?;
+        fs::set_permissions(tmp, meta.permissions())?;
+        fs::rename(tmp, target)?;
     }
     #[cfg(windows)]
-    commit_windows(tmp, &target)?;
+    commit_windows(tmp, target)?;
     Ok(None)
 }
 
@@ -176,12 +200,11 @@ fn linked(file: &fs::File) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
-fn commit_windows(tmp: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
+fn commit_windows(tmp: &Path, target: &Path) -> io::Result<()> {
     use super::wide;
     use std::ptr::null;
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
-    let tmp = tmp.into_temp_path();
-    let (to, from) = (wide(target), wide(&tmp));
+    let (to, from) = (wide(target), wide(tmp));
     // ReplaceFile preserves the destination ACL, unlike MoveFileEx.
     // SAFETY: both paths are live, NUL-terminated UTF-16 buffers.
     if unsafe { ReplaceFileW(to.as_ptr(), from.as_ptr(), null(), 0, null(), null()) } == 0 {

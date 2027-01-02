@@ -99,6 +99,36 @@ fn terminal_paths() -> io::Result<()> {
     client.quit_all()
 }
 
+// Antivirus and indexers briefly open files without allowing their removal.
+#[cfg(windows)]
+fn busy_file(files: &mut gsp_daemon::Files, id: u64, root: &Path) -> io::Result<()> {
+    use std::{io::Write, os::windows::fs::OpenOptionsExt};
+    let path = Path::new("busy.txt");
+    for external in [None, Some("agent")] {
+        fs::write(root.join(path), "original")?;
+        let FileContent::Text(doc) = files.open(id, path)? else {
+            panic!("expected text")
+        };
+        let mut reader = fs::OpenOptions::new()
+            .write(true)
+            .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
+            .open(root.join(path))?;
+        let saved = std::thread::scope(|scope| {
+            let holder = scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                external.map_or(Ok(()), |text| reader.write_all(text.as_bytes()))
+            });
+            let saved = files.save(id, path, &doc, "mine", doc.revision);
+            holder.join().unwrap().and(saved)
+        })?;
+        // A retry must not overwrite what the other program wrote meanwhile.
+        assert_eq!(matches!(saved, Save::Changed(_)), external.is_some());
+        let expected = external.map_or("mine", |_| "agentnal");
+        assert_eq!(fs::read_to_string(root.join(path))?, expected);
+    }
+    fs::remove_file(root.join(path))
+}
+
 pub fn check() -> io::Result<()> {
     terminal_paths()?;
     let home = Home::new()?;
@@ -254,6 +284,8 @@ pub fn check() -> io::Result<()> {
     assert!(!root.join(path).exists());
     files.save(id, path, &original, "restored", original.revision)?;
     assert_eq!(fs::read(root.join(path))?, b"restored");
+    #[cfg(windows)]
+    busy_file(&mut files, id, &root)?;
 
     let nested = Path::new("feature/src/a.ts");
     fs::create_dir_all(root.join("feature/src"))?;
