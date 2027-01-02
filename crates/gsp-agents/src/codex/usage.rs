@@ -10,6 +10,10 @@ pub(super) struct Usage<'a> {
     model: Option<String>,
     turn: Option<String>,
     previous: Option<Counts>,
+    /// Whether no snapshot has confirmed the total this file started from.
+    continued: bool,
+    /// Every running total and its ordinal, for a file that continues this one.
+    totals: Vec<(u64, Counts)>,
     itemized: Vec<i64>,
     /// Responses recorded since the last snapshot.
     responses: Vec<Counts>,
@@ -17,7 +21,7 @@ pub(super) struct Usage<'a> {
 }
 
 #[derive(Default, Clone, Copy)]
-struct Counts {
+pub(super) struct Counts {
     input: u64,
     output: u64,
     cached: u64,
@@ -69,11 +73,20 @@ impl Counts {
 }
 
 impl<'a> Usage<'a> {
-    pub fn new(meta: &'a Value) -> Self {
+    /// `base` is the running total where this file leaves the one it continues.
+    pub fn new(meta: &'a Value, base: Option<Counts>) -> Self {
+        let continued = !meta["history_base"].is_null();
+        // Codex starts from the total in the referenced history.
+        let previous = if continued {
+            base
+        } else {
+            Some(Counts::default())
+        };
         Self {
             meta,
-            // Referenced history may seed the first snapshot with the parent's usage.
-            previous: meta["history_base"].is_null().then(Counts::default),
+            previous,
+            continued,
+            totals: previous.map(|total| (0, total)).into_iter().collect(),
             model: None,
             turn: None,
             events: Vec::new(),
@@ -101,12 +114,14 @@ impl<'a> Usage<'a> {
                 let Some(next) = Counts::parse(&p["info"]["total_token_usage"]) else {
                     return;
                 };
-                let Some(old) = self.previous else {
-                    self.previous = Some(next);
-                    self.responses.clear();
-                    return;
-                };
-                let Some(mut delta) = next.minus(old) else {
+                self.totals.push((rollout::ordinal(row), next));
+                let unconfirmed = std::mem::take(&mut self.continued);
+                let Some(mut delta) = self.previous.and_then(|old| next.minus(old)) else {
+                    // Without the total it started from, only later use is known.
+                    if unconfirmed {
+                        self.previous = Some(next);
+                        self.responses.clear();
+                    }
                     return;
                 };
                 self.previous = Some(next);
@@ -163,6 +178,10 @@ impl<'a> Usage<'a> {
             },
         }
         self.events.push(event);
+    }
+
+    pub fn totals(&mut self) -> Vec<(u64, Counts)> {
+        std::mem::take(&mut self.totals)
     }
 
     /// The events, the injected messages and the snapshots that responses cover.

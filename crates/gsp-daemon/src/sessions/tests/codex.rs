@@ -97,6 +97,55 @@ fn codex_tracks_prompts_and_live_tools() {
 }
 
 #[test]
+fn codex_follows_an_edited_conversation_into_its_new_file() {
+    let mut desk = Desk::new();
+    let row = desk
+        .sessions
+        .create(desk.workspace.id, Some(CODEX), None)
+        .unwrap();
+    let cwd = desk.workspace.directory.clone();
+    rollout(&desk, A, &cwd);
+    #[cfg(windows)]
+    let _writer = writer(&desk, A);
+    #[cfg(windows)]
+    desk.set(&row.terminal, |t| {
+        t.foreground_pid = Some(std::process::id())
+    });
+    #[cfg(unix)]
+    desk.report(
+        &row.terminal,
+        &Wire::new(&cwd, &["/bin/codex", "resume", A]),
+    );
+    desk.status(&row.terminal, "working", 1);
+    for _ in 0..2 {
+        desk.tick();
+        let task = desk.row(row.id).activity.task;
+        assert_eq!(task.as_deref(), Some("Trace the retry"));
+    }
+    let now = jiff::Zoned::now();
+    let dir = desk.home.path().join("adapter/sessions");
+    let dir = dir.join(now.strftime("%Y/%m/%d").to_string());
+    fs::create_dir_all(&dir).unwrap();
+    let time = now.strftime("%Y-%m-%dT%H-%M-%S");
+    let mut file = fs::File::create(dir.join(format!("rollout-{time}-{A}_{B}.jsonl"))).unwrap();
+    // Codex creates the file before it writes the header.
+    desk.tick();
+    let base = json!({"thread_id":A,"end_ordinal_exclusive":1,"end_byte_offset":1});
+    for entry in [
+        json!({"type":"session_meta","payload":{"id":A,"cwd":cwd,"history_base":base}}),
+        json!({"type":"event_msg","payload":{"type":"user_message","message":"Trace the hang"}}),
+        json!({"type":"event_msg","payload":{"type":"agent_message","message":"Checking."}}),
+    ] {
+        writeln!(file, "{entry}").unwrap();
+    }
+    desk.tick();
+    let live = desk.row(row.id).activity;
+    assert_eq!(live.task.as_deref(), Some("Trace the hang"));
+    assert_eq!(live.progress.as_deref(), Some("Checking."));
+    assert_eq!(desk.rows().len(), 1);
+}
+
+#[test]
 fn codex_reads_paginated_and_raw_rollouts_plain_or_compressed() {
     for compressed in [true, false] {
         let mut desk = Desk::new();
