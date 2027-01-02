@@ -252,6 +252,43 @@ pub fn check() -> io::Result<()> {
     assert!(!root.join(path).exists());
     files.save(id, path, &original, "restored", original.revision)?;
     assert_eq!(fs::read(root.join(path))?, b"restored");
+
+    let nested = Path::new("feature/src/a.ts");
+    fs::create_dir_all(root.join("feature/src"))?;
+    fs::write(root.join(nested), "original")?;
+    let FileContent::Text(doc) = files.open(id, nested)? else {
+        panic!("expected text")
+    };
+    fs::remove_dir_all(root.join("feature"))?;
+    assert!(files.auto_save(id, nested, &doc, "automatic").is_err());
+    assert!(files.save(id, nested, &doc, "stale", actual).is_err());
+    assert!(!root.join("feature").exists());
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| other.save(id, nested, &doc, "first", doc.revision));
+        let second = files.save(id, nested, &doc, "second", doc.revision);
+        (first.join().unwrap(), second)
+    });
+    let winner = match (first?, second?) {
+        (Save::Saved(_), Save::Changed(_)) => "first",
+        (Save::Changed(_), Save::Saved(_)) => "second",
+        _ => panic!("expected one successful restoration and one conflict"),
+    };
+    assert_eq!(fs::read_to_string(root.join(nested))?, winner);
+    fs::remove_dir_all(root.join("feature"))?;
+
+    let outside = Home::new()?;
+    link_directory(outside.path(), &root.join("feature"))?;
+    assert!(
+        files
+            .save(id, nested, &doc, "outside", doc.revision)
+            .is_err()
+    );
+    assert!(!outside.path().join("src").exists());
+    #[cfg(windows)]
+    fs::remove_dir(root.join("feature"))?;
+    #[cfg(unix)]
+    fs::remove_file(root.join("feature"))?;
+
     assert!(
         files
             .save(id, Path::new("Alias"), &original, "bad", actual)
@@ -430,6 +467,13 @@ pub fn check() -> io::Result<()> {
         Some(gsp_core::FileStatus::Changed)
     );
     run(&["worktree", "remove", "--force", "../other"]);
+    // Even a connection with a cached tree must not recreate its root.
+    assert!(
+        files
+            .save(nested, &alternate, &doc, "stale", doc.revision)
+            .is_err()
+    );
+    assert!(!other.exists());
     assert_eq!(files.trees(nested)?.len(), 2);
     assert!(files.open(nested, &other.join("Z/only")).is_err());
     drop(files);

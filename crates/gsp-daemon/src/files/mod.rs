@@ -171,8 +171,8 @@ pub(super) fn serve(mut stream: Stream, workspaces: Vec<Workspace>, home: &Path)
             Query::Save(loc, expected, bytes, recreate) => write(
                 &mut stream,
                 places
-                    .file(loc)
-                    .and_then(|path| save::replace(path, expected, bytes, recreate))
+                    .file_with_root(loc)
+                    .and_then(|(path, root)| save::replace(path, root, expected, bytes, recreate))
                     .map_err(Failure::from),
             )?,
             Query::Create(loc, name, folder) => write(
