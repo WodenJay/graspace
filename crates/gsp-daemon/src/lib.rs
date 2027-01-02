@@ -16,6 +16,7 @@ pub use files::{
     tabs::{OpenTab, Tabs},
 };
 mod history;
+mod places;
 mod records;
 mod sessions;
 mod settings;
@@ -426,7 +427,7 @@ pub fn serve(
             let origin = sessions.path_origin(id);
             thread::spawn(move || {
                 let link = origin.and_then(|(session, paths)| {
-                    terminal_path::resolve(session, paths, roots, &word)
+                    terminal_path::resolve(&session, &paths, roots, &word)
                 });
                 let response = Response::Ok(Reply::TerminalPath(link));
                 let _ = send(&mut stream, postcard::to_stdvec(&response).unwrap());

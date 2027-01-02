@@ -4,10 +4,15 @@ mod save;
 mod search;
 pub(crate) mod tabs;
 mod text;
-use super::{Client, Stream, git::Git, receive, send};
+use super::{
+    Client, Stream,
+    git::Git,
+    places::{Location, Places},
+    receive, send,
+};
 use gsp_core::{
-    Failure, FileContent, FileEntry, FileStatus, FileTree, Reply, Request, Response, Revision,
-    Workspace,
+    Failure, FileContent, FileEntry, FileStatus, FileTree, Place, Reply, Request, Response,
+    Revision, Workspace,
 };
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -15,7 +20,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     io::{self, Read, Seek, Write},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -29,7 +34,6 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
 }
 
-type Location = (u64, PathBuf);
 #[derive(Serialize, Deserialize)]
 enum Query {
     Trees(u64),
@@ -90,7 +94,7 @@ impl Files {
         let result: Result<T, Failure> = postcard::from_bytes(&bytes).map_err(io::Error::other)?;
         Ok(result?)
     }
-    /// Register the returned directories for absolute list, open and watch requests.
+    /// Reads the Workspace's Worktrees again.
     pub fn trees(&mut self, id: u64) -> io::Result<Vec<FileTree>> {
         self.ask(Query::Trees(id))
     }
@@ -105,7 +109,7 @@ impl Files {
         self.ask(Query::Watch(paths))
     }
     /// A connection keeps one snapshot for the lifetime of Quick Search.
-    pub fn find(&mut self, scope: &[search::Scope], query: &str) -> io::Result<Vec<search::Hit>> {
+    pub fn find(&mut self, scope: &[search::Scope], query: &str) -> io::Result<Vec<Place>> {
         self.ask(Query::Find(scope.to_vec(), query.to_owned()))
     }
     pub fn changed(&mut self) -> io::Result<bool> {
@@ -113,46 +117,11 @@ impl Files {
     }
 }
 
-pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>, home: &Path) -> io::Result<()> {
+pub(super) fn serve(mut stream: Stream, workspaces: Vec<Workspace>, home: &Path) -> io::Result<()> {
     write(&mut stream, Response::Ok(Reply::Files))?;
-    let mut trees = HashMap::<u64, Vec<FileTree>>::new();
+    let mut places = Places::new(workspaces);
     let mut index = search::Index::default();
     let mut statuses = HashMap::new();
-    let resolve =
-        |(id, path): Location, trees: &HashMap<u64, Vec<FileTree>>| -> io::Result<PathBuf> {
-            let root = roots
-                .iter()
-                .find(|r| r.id == id)
-                .ok_or(io::ErrorKind::NotFound)?;
-            let (base, path) = if path.is_absolute() {
-                trees
-                    .get(&id)
-                    .into_iter()
-                    .flatten()
-                    .find_map(|t| {
-                        path.strip_prefix(&t.directory)
-                            .ok()
-                            .map(|p| (&t.directory, p))
-                    })
-                    .ok_or(io::ErrorKind::InvalidInput)?
-            } else {
-                (&root.directory, path.as_path())
-            };
-            if path
-                .components()
-                .any(|c| !matches!(c, Component::Normal(name) if name != ".git"))
-            {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-            Ok(base.join(path))
-        };
-    let file_path = |loc: Location, trees: &_| {
-        if loc.0 == gsp_core::EXTERNAL_FILE && loc.1.is_absolute() {
-            Ok(loc.1)
-        } else {
-            resolve(loc, trees)
-        }
-    };
     let dirty = Arc::new(AtomicBool::new(false));
     let mut watches;
     let mut retry = Instant::now();
@@ -164,37 +133,26 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>, home: &Path) -> i
             Query::Find(scope, query) => {
                 write(
                     &mut stream,
-                    Ok::<_, Failure>(index.find(&roots, scope, &query)),
+                    Ok::<_, Failure>(index.find(places.workspaces(), scope, &query)),
                 )?;
             }
             Query::Trees(id) => {
                 statuses.clear();
-                trees.remove(&id);
-                let result = resolve((id, PathBuf::new()), &trees)
-                    .and_then(|dir| Git(Instant::now() + Duration::from_secs(3)).file_trees(&dir))
-                    .inspect(|entries| {
-                        trees.insert(id, entries.clone());
-                    })
-                    .map_err(Failure::from);
-                write(&mut stream, result)?;
+                write(&mut stream, places.reload(id).map_err(Failure::from))?;
             }
             Query::List(loc) => {
-                let result = resolve(loc.clone(), &trees).and_then(|dir| {
+                let result = places.resolve(loc.clone()).and_then(|dir| {
                     // Git reports physical paths even when the workspace is a directory link.
                     let dir = dunce::canonicalize(dir)?;
-                    let Some(choices) = trees.get(&loc.0) else {
+                    if !places.is_loaded(loc.0) {
                         let git = Git(Instant::now() + Duration::from_secs(3));
                         let marks = git
                             .run(&dir, &["rev-parse", "--show-toplevel"])
                             .ok()
                             .map(|top| read_marks(Path::new(top.trim_end())));
                         return list(dir, marks.as_ref());
-                    };
-                    let root = choices
-                        .iter()
-                        .filter(|t| dir.starts_with(&t.directory))
-                        .max_by_key(|t| t.directory.components().count());
-                    let marks = root.map(|t| {
+                    }
+                    let marks = places.worktree(loc.0, &dir).map(|t| {
                         &*statuses
                             .entry(t.path.clone())
                             .or_insert_with(|| read_marks(&t.path))
@@ -204,7 +162,7 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>, home: &Path) -> i
                 write(&mut stream, result.map_err(Failure::from))?;
             }
             Query::Open(loc) => {
-                let result = file_path(loc, &trees).and_then(open).map_err(Failure::from);
+                let result = places.file(loc).and_then(open).map_err(Failure::from);
                 transmit(
                     &mut stream,
                     &postcard::to_stdvec(&result).map_err(io::Error::other)?,
@@ -212,19 +170,22 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>, home: &Path) -> i
             }
             Query::Save(loc, expected, bytes, recreate) => write(
                 &mut stream,
-                file_path(loc, &trees)
+                places
+                    .file(loc)
                     .and_then(|path| save::replace(path, expected, bytes, recreate))
                     .map_err(Failure::from),
             )?,
             Query::Create(loc, name, folder) => write(
                 &mut stream,
-                resolve(loc, &trees)
+                places
+                    .resolve(loc)
                     .and_then(|dir| manage::create(dir, &name, folder))
                     .map_err(Failure::from),
             )?,
             Query::Move(loc, name, to) => write(
                 &mut stream,
-                resolve(loc, &trees)
+                places
+                    .resolve(loc)
                     .and_then(|dir| manage::move_entry(dir, &name, to))
                     .map_err(Failure::from),
             )?,
@@ -238,10 +199,7 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>, home: &Path) -> i
                     })
                     .ok();
                 let mut complete = true;
-                for path in paths
-                    .into_iter()
-                    .filter_map(|loc| file_path(loc, &trees).ok())
-                {
+                for path in paths.into_iter().filter_map(|loc| places.file(loc).ok()) {
                     if let Some(w) = &mut watches {
                         complete &= w.watch(&path, RecursiveMode::NonRecursive).is_ok();
                     }
@@ -249,7 +207,7 @@ pub(super) fn serve(mut stream: Stream, roots: Vec<Workspace>, home: &Path) -> i
                 // Shallow watches miss new checkouts and writes inside collapsed folders.
                 retry = Instant::now()
                     + Duration::from_secs(
-                        if trees.values().all(Vec::is_empty) && complete && watches.is_some() {
+                        if !places.has_worktrees() && complete && watches.is_some() {
                             60
                         } else {
                             2

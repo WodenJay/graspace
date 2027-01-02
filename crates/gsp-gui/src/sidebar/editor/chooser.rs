@@ -1,18 +1,24 @@
-use super::{Browser, Desktop, FileTree, Key, Tab, selected};
+use super::{Browser, Desktop, FileTree, Key};
 use crate::tokens::{space, type_size};
 use gpui_kit::{
     component::menu::{PopupMenu, PopupMenuItem},
     prelude::FluentBuilder,
     *,
 };
+use gsp_core::Place;
 
 impl Browser {
     pub(super) fn tree(&self, id: u64) -> Option<&FileTree> {
-        selected(self.trees.get(&id)?, self.choices.get(&id))
+        FileTree::choose(self.trees.get(&id)?, self.choices.get(&id))
     }
 
-    pub(super) fn matches(&self, tab: &Tab, key: &Key) -> bool {
-        tab.key == *key && self.tree(key.0).map(|t| &t.path) == tab.tree.as_ref().map(|t| &t.path)
+    /// The place of a row in the tree, which shows one checkout per Workspace.
+    pub(super) fn place(&self, (workspace, path): &Key) -> Place {
+        Place {
+            workspace: *workspace,
+            tree: self.tree(*workspace).cloned(),
+            path: path.clone(),
+        }
     }
 }
 

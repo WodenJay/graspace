@@ -1,6 +1,7 @@
-use super::{Desktop, FileContent, Preview, Tab, location};
+use super::{Desktop, FileContent, Preview, Tab};
 use crate::sidebar::Command;
 use gpui_kit::*;
+use gsp_core::Place;
 use gsp_daemon::{OpenTab, Tabs};
 use std::time::Duration;
 
@@ -13,20 +14,12 @@ impl Desktop {
                 .workspaces
                 .iter()
                 .find(|r| r.id == saved.workspace);
-            let base = root.map(|r| match &saved.tree {
-                Some(tree) if !tree.own => &tree.directory,
-                _ => &r.directory,
-            });
-            let relative = base
-                .and_then(|dir| saved.path.strip_prefix(dir).ok())
-                .filter(|path| path.file_name().is_some());
-            let (key, tree) = match relative {
-                Some(path) => ((saved.workspace, path.to_owned()), saved.tree),
-                None => ((gsp_core::EXTERNAL_FILE, saved.path), None),
+            let place = match root {
+                Some(root) => Place::new(root.id, &root.directory, saved.tree, saved.path),
+                None => Place::external(saved.path),
             };
             let mut tab = Tab {
-                key,
-                tree,
+                place,
                 preview: saved.preview,
                 content: None,
                 edits: Default::default(),
@@ -71,10 +64,6 @@ impl Desktop {
             .tabs
             .iter()
             .map(|tab| {
-                let (workspace, mut path) = location(&tab.key, tab.tree.as_ref());
-                if !path.is_absolute() {
-                    path = self.editor.directories[&workspace].join(path);
-                }
                 let draft = match (&tab.content, &tab.edits.original) {
                     (Some(Preview::Text(state)), Some(doc)) if tab.edits.dirty => {
                         Some((doc.as_ref().clone(), state.read(cx).value().to_string()))
@@ -82,9 +71,9 @@ impl Desktop {
                     _ => None,
                 };
                 OpenTab {
-                    workspace,
-                    path,
-                    tree: tab.tree.clone(),
+                    workspace: tab.place.workspace,
+                    path: self.editor.absolute(&tab.place),
+                    tree: tab.place.tree.clone(),
                     preview: tab.preview,
                     draft,
                 }

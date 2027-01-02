@@ -1,4 +1,4 @@
-use super::{Desktop, Key, location};
+use super::{Desktop, Key};
 use crate::{
     sidebar::{menus::item, view::text_field},
     tokens::space,
@@ -11,6 +11,7 @@ use gpui_kit::{
     },
     *,
 };
+use gsp_core::Place;
 
 pub(super) struct Naming {
     pub index: usize,
@@ -24,15 +25,6 @@ enum Change {
     Create(String, bool),
     Rename(String),
     Delete,
-}
-
-impl super::Tab {
-    pub(super) fn under(&self, key: &Key) -> bool {
-        self.key.0 == key.0
-            && location(&self.key, self.tree.as_ref())
-                .1
-                .starts_with(&key.1)
-    }
 }
 
 impl Desktop {
@@ -51,11 +43,12 @@ impl Desktop {
         entries.push(PopupMenuItem::separator());
         if entry {
             let row = &self.editor.rows[self.editor.selected];
-            let (id, path) = row.key.clone();
+            let path = row.key.1.clone();
             let folder = row.folder;
             let key = row.key.clone();
-            let source = location(&key, self.editor.tree(id));
-            let absolute = self.sidebar.workspace(id).directory.join(&source.1);
+            let place = self.editor.place(&key);
+            let source = place.request();
+            let absolute = self.editor.absolute(&place);
             entries.push(
                 item("Rename", "pencil").on_click(cx.listener(move |this, _, w, cx| {
                     if this
@@ -244,7 +237,7 @@ impl Desktop {
             .editor
             .tabs
             .iter()
-            .any(|t| t.under(&source) && t.edits.dirty)
+            .any(|t| t.place.is_under(&source) && t.edits.dirty)
         {
             self.submit(source, Change::Delete, w, cx);
             return;
@@ -284,11 +277,11 @@ impl Desktop {
 
     fn submit(&mut self, old: Key, change: Change, w: &mut Window, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        let tree = self.editor.tree(old.0).cloned();
+        let place = self.editor.place(&old);
         let source = if matches!(change, Change::Delete) {
             old.clone()
         } else {
-            location(&old, tree.as_ref())
+            place.request()
         };
         let (id, path) = source.clone();
         let moving = !matches!(change, Change::Create(..));
@@ -298,7 +291,7 @@ impl Desktop {
                     .editor
                     .tabs
                     .iter()
-                    .any(|t| t.under(&source) && t.edits.saving)
+                    .any(|t| t.place.is_under(&source) && t.edits.saving)
             {
                 w.open_alert_dialog(cx, |d, _, _| {
                     d.title("File busy")
@@ -323,9 +316,6 @@ impl Desktop {
                 .background_executor()
                 .spawn(async move {
                     let mut files = client.files()?;
-                    if path.is_absolute() {
-                        files.trees(id)?;
-                    }
                     match &change {
                         Change::Create(name, folder) => files.create(id, &path, name, *folder),
                         Change::Rename(name) => files.rename(id, &path, name),
@@ -341,16 +331,15 @@ impl Desktop {
                 }
                 match result {
                     Ok(Change::Create(name, false)) => {
-                        return this.open_editor_file(id, tree, old.1.join(name), w, cx);
+                        let path = old.1.join(name);
+                        return this.open_editor_file(Place { path, ..place }, w, cx);
                     }
                     Ok(Change::Create(name, true)) => browser.reveal = Some((id, old.1.join(name))),
                     Ok(Change::Rename(name)) => {
                         let dest = old.1.with_file_name(name);
-                        let retarget = |key: &mut Key| {
-                            if key.0 == id
-                                && let Ok(rest) = key.1.strip_prefix(&old.1)
-                            {
-                                key.1 = if rest.as_os_str().is_empty() {
+                        let retarget = |path: &mut std::path::PathBuf| {
+                            if let Ok(rest) = path.strip_prefix(&old.1) {
+                                *path = if rest.as_os_str().is_empty() {
                                     dest.clone()
                                 } else {
                                     dest.join(rest)
@@ -358,15 +347,17 @@ impl Desktop {
                             }
                         };
                         for t in &mut browser.tabs {
-                            if t.under(&source) {
-                                retarget(&mut t.key);
+                            if t.place.is_under(&source) {
+                                retarget(&mut t.place.path);
                             }
                         }
                         browser.expanded = browser
                             .expanded
                             .drain()
                             .map(|mut key| {
-                                retarget(&mut key);
+                                if key.0 == id {
+                                    retarget(&mut key.1);
+                                }
                                 key
                             })
                             .collect();

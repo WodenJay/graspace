@@ -15,7 +15,7 @@ impl Browser {
 
 impl Tab {
     pub(super) fn caption(&self) -> String {
-        let path = &self.key.1;
+        let path = &self.place.path;
         if path.is_absolute() {
             path.display().to_string()
         } else {
@@ -88,35 +88,32 @@ impl Desktop {
     }
 
     fn tab_parent(&self, tab: &Tab) -> PathBuf {
-        if tab.key.1.is_absolute() {
-            return tab.key.1.parent().unwrap().to_owned();
-        }
-        tab.tree
-            .as_ref()
-            .map(|t| &t.directory)
-            .unwrap_or_else(|| &self.sidebar.workspace(tab.key.0).directory)
-            .join(&tab.key.1)
-            .parent()
-            .unwrap()
-            .to_owned()
+        let path = self.editor.absolute(&tab.place);
+        path.parent().unwrap().to_owned()
     }
 
     fn tab_label(&self, tab: &Tab) -> String {
-        let file = tab.key.1.file_name().unwrap_or_default();
+        let file = tab.place.path.file_name().unwrap_or_default();
         let name = file.to_string_lossy();
         let mut peers = self
             .editor
             .tabs
             .iter()
-            .filter(|other| !std::ptr::eq(*other, tab) && other.key.1.file_name() == Some(file))
+            .filter(|other| {
+                !std::ptr::eq(*other, tab) && other.place.path.file_name() == Some(file)
+            })
             .peekable();
         if peers.peek().is_none() {
             return name.into_owned();
         }
-        if let Some(tree) = &tab.tree
-            && peers
-                .clone()
-                .all(|other| other.tree.as_ref().is_none_or(|t| t.name != tree.name))
+        if let Some(tree) = &tab.place.tree
+            && peers.clone().all(|other| {
+                other
+                    .place
+                    .tree
+                    .as_ref()
+                    .is_none_or(|t| t.name != tree.name)
+            })
         {
             return format!("{name} — {}", tree.name);
         }
@@ -153,7 +150,7 @@ impl Desktop {
                         component::tooltip::Tooltip::new(caption.clone()).build(w, cx)
                     })
                     .group("file-tab")
-                    .max_w(px(if tab.tree.is_some() { 390. } else { 300. }))
+                    .max_w(px(if tab.place.tree.is_some() { 390. } else { 300. }))
                     .h_full()
                     .flex_none()
                     .flex()
@@ -178,11 +175,17 @@ impl Desktop {
                         )
                     })
                     .when(!active, |el| el.hover(move |s| s.bg(rgba(colors.hover))))
-                    .child(self.entry_icon(
-                        &tab.key.1.file_name().unwrap_or_default().to_string_lossy(),
-                        false,
-                        false,
-                    ))
+                    .child(
+                        self.entry_icon(
+                            &tab.place
+                                .path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy(),
+                            false,
+                            false,
+                        ),
+                    )
                     .child(
                         div()
                             .min_w_0()

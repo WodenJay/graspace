@@ -1,7 +1,7 @@
 use super::{Duration, FileTree, Git, Instant, Path, PathBuf, Workspace, fs};
+use gsp_core::Place;
 
 pub type Scope = (u64, Option<PathBuf>);
-pub type Hit = (u64, Option<FileTree>, PathBuf);
 
 #[derive(Default)]
 pub(super) struct Index {
@@ -23,10 +23,7 @@ impl Index {
             let Ok(trees) = git.file_trees(&root.directory) else {
                 continue;
             };
-            let tree = trees
-                .iter()
-                .find(|t| Some(&t.path) == choice.as_ref())
-                .or_else(|| trees.iter().find(|t| t.own));
+            let tree = FileTree::choose(&trees, choice.as_ref());
             let dir = tree.map_or(&root.directory, |t| &t.directory);
             let index = self.roots.len();
             self.roots.push((*id, tree.cloned(), dir.clone()));
@@ -56,7 +53,12 @@ impl Index {
         }
     }
 
-    pub(super) fn find(&mut self, roots: &[Workspace], scope: Vec<Scope>, query: &str) -> Vec<Hit> {
+    pub(super) fn find(
+        &mut self,
+        roots: &[Workspace],
+        scope: Vec<Scope>,
+        query: &str,
+    ) -> Vec<Place> {
         if self.scope != scope {
             self.load(roots, scope);
         }
@@ -82,11 +84,13 @@ impl Index {
         matches
             .into_iter()
             .filter_map(|(_, _, _, index, path)| {
-                let (id, tree, dir) = &self.roots[*index];
+                let (workspace, tree, dir) = &self.roots[*index];
                 // The index also lists deleted files and submodules.
-                dir.join(path)
-                    .is_file()
-                    .then(|| (*id, tree.clone(), path.into()))
+                dir.join(path).is_file().then(|| Place {
+                    workspace: *workspace,
+                    tree: tree.clone(),
+                    path: path.into(),
+                })
             })
             .take(50)
             .collect()

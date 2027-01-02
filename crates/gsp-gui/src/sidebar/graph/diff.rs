@@ -205,11 +205,13 @@ impl Desktop {
                             .as_ref()
                             .and_then(|s| s.read(cx).top_visible_line(DiffSide::Modified))
                             .map_or(1, |pos| pos.line());
-                        let (id, tree, path) = match path.strip_prefix(&tree.directory) {
-                            Ok(relative) => (id, Some(tree.clone()), relative.to_owned()),
-                            Err(_) => (gsp_core::EXTERNAL_FILE, None, path.clone()),
-                        };
-                        this.jump_to_file(id, tree, path, Some((line, 1)), w, cx);
+                        let place = gsp_core::Place::new(
+                            id,
+                            &tree.directory,
+                            Some(tree.clone()),
+                            path.clone(),
+                        );
+                        this.jump_to_file(place, Some((line, 1)), w, cx);
                     })),
             );
         }

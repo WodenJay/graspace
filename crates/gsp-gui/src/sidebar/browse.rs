@@ -35,7 +35,7 @@ pub(super) struct Quick {
 struct FileSearch {
     reader: Option<gsp_daemon::Files>,
     task: Option<Task<()>>,
-    hits: Vec<(u64, Option<gsp_core::FileTree>, std::path::PathBuf)>,
+    hits: Vec<gsp_core::Place>,
     selected: usize,
     failed: bool,
 }
@@ -297,7 +297,7 @@ impl Desktop {
     }
 
     fn open_hit(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, tree, path)) = self
+        let Some(place) = self
             .sidebar
             .quick()
             .and_then(|q| q.files.as_ref())
@@ -307,8 +307,12 @@ impl Desktop {
             return;
         };
         self.close_quick(w, cx);
-        if self.sidebar.active_workspaces().any(|ws| ws.id == id) {
-            self.open_editor_file(id, tree, path, w, cx);
+        if self
+            .sidebar
+            .active_workspaces()
+            .any(|ws| ws.id == place.workspace)
+        {
+            self.open_editor_file(place, w, cx);
         }
     }
 
@@ -410,7 +414,8 @@ impl Desktop {
                         .child(message),
                 );
             }
-            for (i, (id, _, path)) in files.hits.iter().enumerate() {
+            for (i, place) in files.hits.iter().enumerate() {
+                let (id, path) = (&place.workspace, &place.path);
                 let Some(workspace) = self.sidebar.active_workspaces().find(|ws| ws.id == *id)
                 else {
                     continue;

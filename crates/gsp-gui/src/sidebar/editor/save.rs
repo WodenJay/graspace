@@ -1,4 +1,4 @@
-use super::{Desktop, Preview, location};
+use super::{Desktop, Preview};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
@@ -114,7 +114,7 @@ impl Desktop {
             .editor
             .moving
             .as_ref()
-            .is_some_and(|key| self.editor.tabs[i].under(key))
+            .is_some_and(|key| self.editor.tabs[i].place.is_under(key))
         {
             return;
         }
@@ -134,14 +134,12 @@ impl Desktop {
         tab.edits.saving = true;
         let text = state.read(cx).value();
         let editor = state.clone();
-        let mut key = location(&tab.key, tab.tree.as_ref());
+        let mut place = tab.place.clone();
         // The Playground may move before the background connection is opened.
-        if key.0 == gsp_core::PLAYGROUND {
-            key = (
-                gsp_core::EXTERNAL_FILE,
-                self.editor.directories[&key.0].join(key.1),
-            );
+        if place.workspace == gsp_core::PLAYGROUND {
+            place.detach(&self.editor.directories[&place.workspace]);
         }
+        let key = place.request();
         let client = self.client.clone();
         let (automatic, close, expected) = match intent {
             Intent::Automatic => (true, false, original.revision),
@@ -154,9 +152,6 @@ impl Desktop {
                 .background_executor()
                 .spawn(async move {
                     let result = client.files().and_then(|mut files| {
-                        if key.0 != gsp_core::EXTERNAL_FILE && key.1.is_absolute() {
-                            files.trees(key.0)?;
-                        }
                         if automatic {
                             files.auto_save(key.0, &key.1, &original, &text)
                         } else {
@@ -233,7 +228,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let tab = &self.editor.tabs[i];
-        let key = location(&tab.key, tab.tree.as_ref());
+        let key = tab.place.request();
         let name = key.1.file_name().unwrap_or_default().to_string_lossy();
         let (title, message, discard, confirm) = if overwrite.is_some() {
             (
@@ -270,7 +265,7 @@ impl Desktop {
                             .editor
                             .tabs
                             .iter()
-                            .position(|t| location(&t.key, t.tree.as_ref()) == key)
+                            .position(|t| t.place.request() == key)
                         else {
                             return;
                         };

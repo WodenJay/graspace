@@ -1,4 +1,4 @@
-use super::{Browser, Desktop, Preview, location};
+use super::{Browser, Desktop, Preview};
 use crate::pane::{FileLink, Pane};
 use gpui_kit::*;
 use std::time::Duration;
@@ -6,15 +6,13 @@ use std::time::Duration;
 impl Desktop {
     pub(in crate::sidebar) fn jump_to_file(
         &mut self,
-        id: u64,
-        tree: Option<gsp_core::FileTree>,
-        path: std::path::PathBuf,
+        place: gsp_core::Place,
         position: Option<(usize, usize)>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.editor.jump = Some((location(&(id, path.clone()), tree.as_ref()), position));
-        self.open_editor_file(id, tree, path, w, cx);
+        self.editor.jump = Some((place.clone(), position));
+        self.open_editor_file(place, w, cx);
     }
 
     pub(in crate::sidebar) fn terminal_link(
@@ -59,7 +57,7 @@ impl Desktop {
                         }
                     });
                 } else {
-                    this.jump_to_file(file.workspace, file.tree, file.path, file.position, w, cx);
+                    this.jump_to_file(file.place, file.position, w, cx);
                 }
             });
         });
@@ -77,13 +75,13 @@ impl Desktop {
 
 impl Browser {
     pub(super) fn finish_jump(&mut self, w: &mut Window, cx: &mut Context<Desktop>) {
-        let Some((key, position)) = self.jump.take() else {
+        let Some((place, position)) = self.jump.take() else {
             return;
         };
         if !self.active
             || self
                 .current()
-                .is_none_or(|t| location(&t.key, t.tree.as_ref()) != key)
+                .is_none_or(|t| t.place.request() != place.request())
         {
             return;
         }

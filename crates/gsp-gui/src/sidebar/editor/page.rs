@@ -60,8 +60,8 @@ impl Tab {
                     return;
                 }
                 let language = self
-                    .key
-                    .1
+                    .place
+                    .path
                     .extension()
                     .unwrap_or_default()
                     .to_string_lossy()
@@ -216,7 +216,7 @@ impl Desktop {
                     )
                     .gap(px(space::SM))
                     .when_some(
-                        self.editor.current().and_then(|t| t.tree.as_ref()),
+                        self.editor.current().and_then(|t| t.place.tree.as_ref()),
                         |el, tree| {
                             el.child(self.branch_icon(tree)).child(
                                 div()

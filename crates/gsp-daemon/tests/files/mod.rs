@@ -28,8 +28,8 @@ fn terminal_paths() -> io::Result<()> {
     let mut files = client.files()?;
     let session = client.create(nested)?;
     let link = client.terminal_path(session.id, "icon")?.unwrap();
-    assert_eq!(link.workspace, nested);
-    assert_eq!(link.path, Path::new("icon"));
+    assert_eq!(link.place.workspace, nested);
+    assert_eq!(link.place.path, Path::new("icon"));
 
     graph::git(root, &["init"]);
     graph::git(root, &["add", "Experiments"]);
@@ -45,12 +45,12 @@ fn terminal_paths() -> io::Result<()> {
             .any(|r| r.name == "icon" && r.status == Some(gsp_core::FileStatus::New))
     );
     let link = client.terminal_path(session.id, "icon:2:3")?.unwrap();
-    assert_eq!(link.workspace, id);
-    assert_eq!(link.path, Path::new("icon"));
+    assert_eq!(link.place.workspace, id);
+    assert_eq!(link.place.path, Path::new("icon"));
     assert_eq!(link.position, Some((2, 3)));
     fs::remove_file(root.join("icon"))?;
     let link = client.terminal_path(session.id, "icon:8")?.unwrap();
-    assert_eq!(link.workspace, nested);
+    assert_eq!(link.place.workspace, nested);
     assert_eq!(link.position, Some((8, 1)));
     assert!(client.terminal_path(session.id, "Experiments")?.is_none());
     assert!(client.terminal_path(session.id, "missing")?.is_none());
@@ -63,14 +63,14 @@ fn terminal_paths() -> io::Result<()> {
     let link = client
         .terminal_path(session.id, other.join("Experiments/icon").to_str().unwrap())?
         .unwrap();
-    assert_eq!(link.tree.unwrap().path, other);
+    assert_eq!(link.place.tree.unwrap().path, other);
     let external = dunce::canonicalize(outside.path())?.join("文.txt");
     fs::write(&external, "external")?;
     let link = client
         .terminal_path(session.id, external.to_str().unwrap())?
         .unwrap();
     assert!(
-        matches!(files.open(link.workspace, &link.path)?, FileContent::Text(doc) if doc.normalized() == "external")
+        matches!(files.open(link.place.workspace, &link.place.path)?, FileContent::Text(doc) if doc.normalized() == "external")
     );
 
     client.quit_all()
@@ -260,7 +260,10 @@ pub fn check() -> io::Result<()> {
     let scope = [(id, None)];
     let found = files.find(&scope, "IC")?;
     assert_eq!(
-        found.iter().map(|hit| hit.2.as_path()).collect::<Vec<_>>(),
+        found
+            .iter()
+            .map(|hit| hit.path.as_path())
+            .collect::<Vec<_>>(),
         [
             Path::new("Z/icon"),
             Path::new("Z/iconic.txt"),
@@ -269,7 +272,7 @@ pub fn check() -> io::Result<()> {
     );
     assert!(files.find(&scope, "cache")?.is_empty());
     assert_eq!(
-        files.find(&scope, "Z/iconic")?[0].2,
+        files.find(&scope, "Z/iconic")?[0].path,
         Path::new("Z/iconic.txt")
     );
     drop(files);
@@ -283,7 +286,6 @@ pub fn check() -> io::Result<()> {
     fs::write(other.join("Z/only"), "other tree")?;
     let nested = client.add_workspace(&root.join("Z"))?.id;
     let mut files = client.files()?;
-    assert!(files.open(nested, &other.join("Z/only")).is_err());
     let trees = files.trees(nested)?;
     assert_eq!(trees.len(), 3);
     assert_eq!(
@@ -303,8 +305,16 @@ pub fn check() -> io::Result<()> {
     assert_eq!(
         results,
         [
-            (nested, Some(selected.clone()), "only".into()),
-            (plain_id, None, "only.txt".into())
+            gsp_core::Place {
+                workspace: nested,
+                tree: Some(selected.clone()),
+                path: "only".into(),
+            },
+            gsp_core::Place {
+                workspace: plain_id,
+                tree: None,
+                path: "only.txt".into(),
+            }
         ]
     );
     let detached_tree = trees.iter().find(|t| t.path == detached).unwrap();

@@ -10,7 +10,7 @@ mod tree;
 use super::Desktop;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{component::input::EditorState, *};
-use gsp_core::{FileContent, FileStatus, FileTree};
+use gsp_core::{FileContent, FileStatus, FileTree, Place};
 use gsp_daemon::Files;
 pub(super) use page::syntax;
 use std::{
@@ -52,8 +52,7 @@ enum Preview {
 }
 
 struct Tab {
-    key: Key,
-    tree: Option<FileTree>,
+    place: Place,
     preview: bool,
     content: Option<Preview>,
     edits: Edits,
@@ -94,7 +93,7 @@ pub(super) struct Browser {
     tab_width: Pixels,
     reader: Option<Task<()>>,
     checkpoint: Option<Task<()>>,
-    jump: Option<(Key, Option<(usize, usize)>)>,
+    jump: Option<(Place, Option<(usize, usize)>)>,
 }
 
 impl Browser {
@@ -161,6 +160,14 @@ impl Browser {
         self.active && !self.tabs.is_empty()
     }
 
+    fn absolute(&self, place: &Place) -> PathBuf {
+        let path = place.request().1;
+        match self.directories.get(&place.workspace) {
+            Some(root) => root.join(path),
+            None => path,
+        }
+    }
+
     fn current(&self) -> Option<&Tab> {
         self.tabs.get(self.current)
     }
@@ -174,33 +181,6 @@ impl Browser {
             Some(Preview::Text(state)) => state.focus_handle(cx),
             _ => self.focus.clone(),
         }
-    }
-}
-
-fn selected<'a>(trees: &'a [FileTree], choice: Option<&PathBuf>) -> Option<&'a FileTree> {
-    trees
-        .iter()
-        .find(|t| Some(&t.path) == choice)
-        .or_else(|| trees.iter().find(|t| t.own))
-}
-
-fn location((id, path): &Key, tree: Option<&FileTree>) -> Key {
-    (
-        *id,
-        match tree {
-            Some(t) if !t.own => t.directory.join(path),
-            _ => path.clone(),
-        },
-    )
-}
-
-impl Tab {
-    fn detach(&mut self, root: &std::path::Path) {
-        self.key = (
-            gsp_core::EXTERNAL_FILE,
-            root.join(location(&self.key, self.tree.as_ref()).1),
-        );
-        self.tree = None;
     }
 }
 
@@ -248,13 +228,11 @@ impl Request {
                 .entry(*id)
                 .or_insert_with(|| files.trees(*id).unwrap_or_default());
         }
-        let resolve = |key: &Key| {
-            location(
-                key,
-                trees
-                    .get(&key.0)
-                    .and_then(|v| selected(v, self.choices.get(&key.0))),
-            )
+        let resolve = |(id, path): &Key| {
+            let tree = trees
+                .get(id)
+                .and_then(|trees| FileTree::choose(trees, self.choices.get(id)));
+            (*id, FileTree::request(tree, path))
         };
         let mut paths: HashSet<Key> = self
             .expanded
@@ -322,9 +300,7 @@ impl Request {
 impl Desktop {
     pub(super) fn open_editor_file(
         &mut self,
-        id: u64,
-        tree: Option<FileTree>,
-        path: PathBuf,
+        place: Place,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -333,21 +309,20 @@ impl Desktop {
             self.toggle(w, cx);
         }
         let browser = &mut self.editor;
-        if let Some(t) = &tree {
+        let id = place.workspace;
+        if let Some(t) = &place.tree {
             browser.choices.insert(id, t.path.clone());
         } else {
             browser.choices.remove(&id);
         }
-        let key = (id, path);
-        if id != gsp_core::EXTERNAL_FILE {
+        if !place.is_external() {
+            let key = (id, place.path.clone());
             browser
                 .expanded
                 .extend(key.1.ancestors().skip(1).map(|p| (id, p.to_owned())));
-            browser.reveal = Some(key.clone());
+            browser.reveal = Some(key);
         }
-        if let Some(i) = browser.tabs.iter().position(|t| {
-            t.key == key && t.tree.as_ref().map(|t| &t.path) == tree.as_ref().map(|t| &t.path)
-        }) {
+        if let Some(i) = browser.tabs.iter().position(|t| t.place.is(&place)) {
             browser.tabs[i].preview = false;
             browser.current = i;
         } else {
@@ -355,8 +330,7 @@ impl Desktop {
             browser.tabs.insert(
                 i,
                 Tab {
-                    key,
-                    tree,
+                    place,
                     preview: false,
                     content: None,
                     edits: Default::default(),
@@ -413,8 +387,13 @@ impl Desktop {
         if self.editor.roots != roots || self.editor.directories != directories {
             for (id, old) in &self.editor.directories {
                 if directories.get(id) != Some(old) {
-                    for tab in self.editor.tabs.iter_mut().filter(|tab| tab.key.0 == *id) {
-                        tab.detach(old);
+                    for tab in self
+                        .editor
+                        .tabs
+                        .iter_mut()
+                        .filter(|tab| tab.place.workspace == *id)
+                    {
+                        tab.place.detach(old);
                     }
                     self.editor.choices.remove(id);
                 }
@@ -452,11 +431,7 @@ impl Desktop {
             roots: browser.roots.clone(),
             expanded: browser.expanded.clone(),
             choices: browser.choices.clone(),
-            open: browser
-                .tabs
-                .iter()
-                .map(|t| location(&t.key, t.tree.as_ref()))
-                .collect(),
+            open: browser.tabs.iter().map(|t| t.place.request()).collect(),
         };
         // Replacing this task cancels publication of any older response.
         self.editor.reader = Some(cx.spawn_in(w, async move |this, cx| {
@@ -497,24 +472,9 @@ impl Desktop {
                                     );
                                 }
                                 browser.choices.clone_from(&req.choices);
-                                for tab in &mut browser.tabs {
-                                    if let Some(tree) =
-                                        trees.get(&tab.key.0).into_iter().flatten().find(|t| {
-                                            tab.tree
-                                                .as_ref()
-                                                .map_or(t.own, |prev| t.path == prev.path)
-                                        })
-                                    {
-                                        // The checkout may have gained or lost the workspace subfolder.
-                                        if tab
-                                            .tree
-                                            .as_ref()
-                                            .is_some_and(|old| old.directory != tree.directory)
-                                        {
-                                            tab.detach(&browser.directories[&tab.key.0]);
-                                        } else {
-                                            tab.tree = Some(tree.clone());
-                                        }
+                                for Tab { place, .. } in &mut browser.tabs {
+                                    if let Some(trees) = trees.get(&place.workspace) {
+                                        place.follow(trees, &browser.directories[&place.workspace]);
                                     }
                                 }
                                 browser.trees = trees;

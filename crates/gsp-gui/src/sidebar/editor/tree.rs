@@ -186,7 +186,7 @@ impl Desktop {
             .when(
                 browser
                     .current()
-                    .is_some_and(|tab| browser.matches(tab, key)),
+                    .is_some_and(|tab| tab.place.is(&browser.place(key))),
                 |el| el.bg(rgb(colors.selected)),
             )
             .when(focused && w.last_input_was_keyboard(), |el| {
@@ -255,14 +255,13 @@ impl Desktop {
         } else if let Some(i) = browser
             .tabs
             .iter()
-            .position(|t| browser.matches(t, &row.key))
+            .position(|t| t.place.is(&browser.place(&row.key)))
         {
             self.select_tab(i, keep, w, cx);
             return;
         } else {
             let tab = Tab {
-                key: row.key.clone(),
-                tree: browser.tree(row.key.0).cloned(),
+                place: browser.place(&row.key),
                 preview: !keep,
                 content: None,
                 edits: Default::default(),

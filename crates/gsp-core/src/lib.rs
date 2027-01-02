@@ -1,8 +1,10 @@
 mod failure;
+mod place;
 mod settings;
 mod themes;
 mod workspaces;
 pub use failure::Failure;
+pub use place::{EXTERNAL_FILE, Place};
 use serde::{Deserialize, Serialize};
 pub use settings::{AutoSave, ColorMode, NewButton, Settings, Theme};
 use std::path::PathBuf;
@@ -320,14 +322,9 @@ pub enum Reply {
     TerminalPath(Option<TerminalPath>),
 }
 
-/// Absolute editor locations outside the workspace list have no workspace id.
-pub const EXTERNAL_FILE: u64 = u64::MAX;
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TerminalPath {
-    pub workspace: u64,
-    pub tree: Option<FileTree>,
-    pub path: PathBuf,
+    pub place: Place,
     pub position: Option<(usize, usize)>,
 }
 

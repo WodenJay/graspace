@@ -1,4 +1,5 @@
 use super::command::Git;
+use crate::places::innermost;
 use gsp_core::{Branch, Commit, Graph, Repository, Worktree};
 use std::{
     collections::HashMap,
@@ -58,14 +59,10 @@ impl Git {
         base: Option<&Branch>,
     ) -> io::Result<Vec<gsp_core::FileTree>> {
         let dir = dunce::canonicalize(dir)?;
-        let Some(own) = trees
-            .iter()
-            .filter(|t| dir.starts_with(&t.path))
-            .max_by_key(|t| t.path.components().count())
-        else {
+        let Some(own) = innermost(&dir, trees.iter().map(|t| &t.path)) else {
             return Ok(Vec::new());
         };
-        let suffix = dir.strip_prefix(&own.path).unwrap();
+        let suffix = dir.strip_prefix(&trees[own].path).unwrap();
         Ok(trees
             .iter()
             .map(|tree| {
