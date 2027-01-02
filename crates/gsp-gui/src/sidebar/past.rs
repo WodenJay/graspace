@@ -171,6 +171,13 @@ impl Desktop {
                 let first = index == 1 || date(&past.rows[past.hits[index - 2]], &today).0 != label;
                 let c = this.colors();
                 let key = (row.kind, row.id.clone());
+                let elsewhere = this.sidebar.rows.iter().any(|other| {
+                    other.live
+                        && other.session.workspace_id != id
+                        && other.session.agent.as_ref().is_some_and(|agent| {
+                            agent.kind == row.kind && agent.conversation.as_ref() == Some(&row.id)
+                        })
+                });
                 let item =
                     div()
                         .w_full()
@@ -218,7 +225,11 @@ impl Desktop {
                                         .flex_none()
                                         .text_size(px(type_size::DETAIL))
                                         .text_color(rgb(c.secondary))
-                                        .child(stamp),
+                                        .child(if elsewhere {
+                                            "Open in another workspace".to_owned()
+                                        } else {
+                                            stamp
+                                        }),
                                 )
                                 .a11y_disabled(false),
                         );
