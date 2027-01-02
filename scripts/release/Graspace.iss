@@ -191,20 +191,26 @@ begin
   if Failed then Result := 1 else Result := 0;
 end;
 
-// The daemon exits with 1 when something from this folder is still running. Any other
-// failure means the installation is damaged, which must not prevent its removal.
-function Stopped: Boolean;
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Status: Integer;
 begin
-  Result := not Exec(ExpandConstant('{app}\{#Version}\gsp-daemon.exe'), '--stop', ExpandConstant('{%USERPROFILE}'),
-                     SW_HIDE, ewWaitUntilTerminated, Status) or (Status <> 1);
-end;
-
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-begin
   if CurUninstallStep <> usUninstall then Exit;
-  while not Stopped do
-    if UninstallSilent or (MsgBox('Graspace is still running. Quit it, then try again.', mbError,
-                                  MB_RETRYCANCEL) <> IDRETRY) then Abort;
+  while True do begin
+    if Exec(ExpandConstant('{app}\{#Version}\gsp-daemon.exe'), '--stop', ExpandConstant('{%USERPROFILE}'),
+            SW_HIDE, ewWaitUntilTerminated, Status) then begin
+      if Status = 0 then Exit;
+      if Status = 1 then begin
+        if UninstallSilent then Abort;
+        if MsgBox('Graspace is still running. Quit it, then try again.', mbError,
+                  MB_RETRYCANCEL) <> IDRETRY then Abort;
+        Continue;
+      end;
+    end;
+    // A missing or damaged helper cannot verify shutdown.
+    if UninstallSilent then Abort;
+    if MsgBox('Could not stop Graspace. Quit Graspace before continuing. Have you quit it?',
+              mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Abort;
+    Exit;
+  end;
 end;

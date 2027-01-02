@@ -81,7 +81,16 @@ function Test-Uninstall($setup, $options) {
         Test-Core $core
         & "$PSScriptRoot/check.ps1" "$app\$($tag.Substring(1))" -Installed
         $env:GSP_TEST_UNINSTALLER = "$app\unins000.exe"
-        Test-Fresh "$app\$($tag.Substring(1))\gsp-daemon.exe"
+        $daemon = "$app\$($tag.Substring(1))\gsp-daemon.exe"
+        Move-Item $daemon "$daemon.bak"
+        try {
+            $blocked = $false
+            try { Invoke-Setup $env:GSP_TEST_UNINSTALLER } catch { $blocked = $true }
+            if (!$blocked -or !(Test-Path $core)) { throw 'Uninstalled without a working stop helper' }
+        } finally {
+            Move-Item "$daemon.bak" $daemon
+        }
+        Test-Fresh $daemon
     } finally {
         Remove-Item Env:GSP_TEST_UNINSTALLER -ErrorAction SilentlyContinue
         if (Test-Path "$app\unins000.exe") { Invoke-Setup "$app\unins000.exe" }
