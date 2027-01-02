@@ -37,6 +37,7 @@ pub mod type_size {
     pub const BRAND: f32 = 14.;
     pub const TITLE: f32 = 24.;
     pub const DETAIL: f32 = 12.5;
+    pub const CONTROL: f32 = 13.;
     pub const BODY: f32 = 13.5;
 }
 pub const FADE: Duration = Duration::from_millis(130);

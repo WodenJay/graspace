@@ -55,7 +55,13 @@ pub(super) fn set_theme(theme: Theme, cx: &mut App) {
         ui.success = rgb(colors.ready).into();
         ui.input = ui.border;
         ui.caret = ui.foreground;
-        ui.muted = ui.accent;
+        // The diff paints its hunk headers over muted and tints changed rows
+        // with 12% of the status colors.
+        ui.muted = ui.background;
+        if theme == Theme::Dark {
+            ui.danger.a = 0.76;
+            ui.success.a = 0.93;
+        }
         ui.button = ui.popover;
         ui.button_foreground = ui.foreground;
         ui.button_hover = ui.accent;
@@ -103,7 +109,7 @@ impl Section {
 const SECTIONS: [(Section, &str, &str); 5] = [
     (Section::General, "general", "sliders-horizontal"),
     (Section::Appearance, "appearance", "palette"),
-    (Section::Editor, "editor", "pencil"),
+    (Section::Editor, "editor", "square-pen"),
     (Section::Usage, "usage", "chart-column"),
     (Section::Updates, "updates", "refresh-cw"),
 ];
@@ -802,11 +808,21 @@ impl Desktop {
                 button::{Button, ButtonVariants},
             };
             let resize = move |size: u8| size.saturating_add_signed(delta).clamp(8, 32);
-            Button::new(id)
-                .ghost()
-                .size(px(if editor { 32. } else { 26. }))
-                .rounded_full()
-                .icon(component::Icon::default().path(format!("icons/{symbol}.svg")))
+            let path = format!("icons/{symbol}.svg");
+            let button = Button::new(id).ghost().rounded_full();
+            let button = if editor {
+                button.w(px(34.)).h(px(28.)).child(
+                    svg()
+                        .path(path)
+                        .size(px(space::ICON_GAP))
+                        .text_color(rgb(self.colors().secondary)),
+                )
+            } else {
+                button
+                    .size(px(26.))
+                    .icon(component::Icon::default().path(path))
+            };
+            button
                 .accessibility_label(label)
                 .disabled(resize(current) == current)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -825,7 +841,13 @@ impl Desktop {
         };
         group(self.colors())
             .child(step(smaller, "minus", "Decrease font size", -1))
-            .child(div().w(px(35.)).text_center().child(current.to_string()))
+            .child(
+                div()
+                    .w(px(35.))
+                    .when(editor, |el| el.text_color(rgb(self.colors().secondary)))
+                    .text_center()
+                    .child(current.to_string()),
+            )
             .child(step(larger, "plus", "Increase font size", 1))
     }
 
@@ -877,6 +899,7 @@ impl Desktop {
             picker(self.colors(), id, selected.clone(), None).when(editor, |el| {
                 el.h(px(32.))
                     .w(px(246.))
+                    .font_weight(FontWeight::MEDIUM)
                     .px(px(space::XS))
                     .text_size(px(type_size::BODY))
                     .bg(rgb(self.colors().surface))

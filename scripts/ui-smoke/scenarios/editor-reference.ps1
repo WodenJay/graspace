@@ -6,8 +6,8 @@ Write-Host "`e[94m>`e[0m 把 settings 按名字保存,菜单动作只描述一�
 Write-Host "`e[38;2;73;206;141m●`e[0m 我先看 settings/mod.rs 和 menus.rs 现在怎么写。`n"
 Write-Host "`e[38;2;73;206;141m●`e[0m Read(crates/gsp-daemon/src/settings/mod.rs)"
 Write-Host "`e[38;2;73;206;141m●`e[0m Update(crates/gsp-gui/src/sidebar/menus.rs)"
-Write-Host "`e[90m  └  Updated with 24 additions and 61 removals`e[0m`n"
-Write-Host "`e[96m∗ Working… (2m 14s)`e[0m`n"
+Write-Host "`e[90m  └   Updated with 24 additions and 61 removals`e[0m`n"
+Write-Host "`e[96m✻ Working… (2m 14s)`e[0m`n"
 Write-Host "`e[90m───────────────────────────────────────────`e[0m"
 '@ | Set-Content "$fixture/session.ps1"
 

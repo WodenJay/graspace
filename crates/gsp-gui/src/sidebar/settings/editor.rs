@@ -27,9 +27,9 @@ impl Desktop {
                 .ghost()
                 .rounded_full()
                 .h(px(28.))
-                .px(px(space::ICON_GAP))
-                .text_size(px(type_size::DETAIL))
-                .label(label)
+                .px(px(space::MD))
+                .accessibility_label(label)
+                .child(div().text_size(px(type_size::CONTROL)).child(label))
                 .text_color(rgb(if selected {
                     colors.ink
                 } else {
@@ -51,7 +51,7 @@ impl Desktop {
                         .child(option("wrap-on", "On", wrap, |s| s.word_wrap = true)),
                 ),
             )
-            .child(heading(colors, "Files").mt(px(space::LG + space::XS)))
+            .child(heading(colors, "Files"))
             .child(
                 line("Auto save", true).child(
                     group(colors)

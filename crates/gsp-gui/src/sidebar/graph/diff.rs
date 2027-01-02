@@ -219,7 +219,7 @@ impl Desktop {
             .border_1()
             .border_color(rgb(c.edge))
             .rounded(px(radius::ROW))
-            .pt(px(space::LG))
+            .pt(px(space::LG + space::TIGHT))
             .flex()
             .flex_col()
             .flex_1()
@@ -240,6 +240,7 @@ impl Desktop {
                 code = code.child(
                     component::diff::Diff::new(state)
                         .header_visible(false)
+                        .border_0()
                         .font_family(self.settings.editor_font.clone())
                         .text_size(size)
                         .line_height(relative(1.6))

@@ -159,11 +159,12 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .pl(px(space::ACTION_GAP))
-                    .pr(px(space::COMPACT))
+                    .pr(px(space::SM))
                     .gap(px(space::SM))
                     .border_r_1()
+                    .when(!active, |el| el.border_b_1())
                     .border_color(rgb(colors.edge))
-                    .text_size(px(type_size::BODY))
+                    .text_size(px(type_size::CONTROL))
                     .text_color(rgb(if active { colors.ink } else { colors.muted }))
                     .when(active, |el| {
                         el.bg(rgba(colors.hover)).child(
