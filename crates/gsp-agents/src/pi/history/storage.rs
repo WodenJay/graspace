@@ -183,7 +183,7 @@ impl HistoryRoots {
 mod tests {
     use super::*;
     use crate::History;
-    use crate::Scan;
+    use crate::Transcripts;
     use serde_json::json;
     use std::collections::BTreeMap;
 

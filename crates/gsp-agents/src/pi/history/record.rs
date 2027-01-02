@@ -64,7 +64,7 @@ pub(super) fn header(reader: &mut impl BufRead) -> io::Result<Option<Header>> {
 
 pub(super) fn scan(
     mut reader: impl BufRead,
-    mut visit: impl FnMut(Entry<'_>, bool),
+    mut visit: impl FnMut(Entry<'_>, Option<Said<&str>>),
 ) -> io::Result<Option<String>> {
     let mut line = Vec::new();
     let mut name = None;
@@ -82,14 +82,11 @@ pub(super) fn scan(
             .as_ref()
             .is_some_and(|m| m.role.as_deref() == Some("user"));
         let row = user.then(|| serde_json::from_slice(&line).ok()).flatten();
-        let turn = match row.as_ref().and_then(super::said) {
-            Some(Said::Prompt(text)) => {
-                first = first.or_else(|| super::conversation_name(text));
-                true
-            }
-            _ => false,
-        };
-        visit(entry, turn);
+        let said = row.as_ref().and_then(super::said);
+        if let Some(Said::Prompt(text)) = said {
+            first = first.or_else(|| super::conversation_name(text));
+        }
+        visit(entry, said);
     }
     Ok(name.or(first))
 }
@@ -130,8 +127,9 @@ fn parse(mut reader: impl BufRead, subagent: bool) -> io::Result<Option<Conversa
         subagent,
         title: String::new(),
         events: Vec::new(),
+        injected: Vec::new(),
     };
-    record.title = scan(reader, |entry, turn| {
+    record.title = scan(reader, |entry, said| {
         let Ok(time) = entry.timestamp.unwrap_or_default().parse::<Timestamp>() else {
             return;
         };
@@ -139,6 +137,16 @@ fn parse(mut reader: impl BufRead, subagent: bool) -> io::Result<Option<Conversa
         record.last_used = record.last_used.max(timestamp);
         let message = entry.message.unwrap_or_default();
         let usage = message.usage.or(entry.usage);
+        // Short entry IDs are only unique together with their original time.
+        let id = entry
+            .id
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("{timestamp}:{id}"))
+            .unwrap_or_default();
+        let turn = matches!(said, Some(Said::Prompt(_)));
+        if let Some(Said::Injected) = said {
+            record.injected.push((id.clone(), timestamp));
+        }
         if !turn && usage.is_none() {
             return;
         }
@@ -153,12 +161,7 @@ fn parse(mut reader: impl BufRead, subagent: bool) -> io::Result<Option<Conversa
             long_write: 0,
         };
         record.events.push(Event {
-            // Short entry IDs are only unique together with their original time.
-            id: entry
-                .id
-                .filter(|id| !id.is_empty())
-                .map(|id| format!("{timestamp}:{id}"))
-                .unwrap_or_default(),
+            id,
             timestamp,
             turn,
             cost: usage

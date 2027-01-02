@@ -23,22 +23,13 @@ pub(crate) fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::i
     }
 }
 
-pub(crate) fn prompt_text(content: &serde_json::Value) -> Option<&str> {
-    content.as_str().or_else(|| {
-        content
-            .as_array()?
-            .iter()
-            .find(|part| part["type"] == "text")?["text"]
-            .as_str()
-    })
-}
-
 /// Who wrote a message sent as the user.
 pub(crate) enum Said<T> {
     /// Empty for a prompt without text, such as an image.
     Prompt(T),
     /// The agent itself, for example to report on a background task.
     Injected,
+    /// Its content is missing or unreadable, so nothing says that it went unused.
     Unknown,
 }
 
@@ -75,6 +66,10 @@ pub struct Conversation {
     pub subagent: bool,
     pub title: String,
     pub events: Vec<Event>,
+    /// The id and time of each record that is not a prompt, though earlier
+    /// rules could have counted it as a turn.
+    #[serde(skip)]
+    pub injected: Vec<(String, i64)>,
 }
 
 // Adapters supply an agent-wide identity shared by copies and forks.
@@ -107,9 +102,7 @@ pub enum Attribution {
 
 pub trait History: Send + Sync {
     /// None if the conversation or its message history cannot be verified.
-    fn has_user_message(&self, _workspace: &Path, _id: Option<&str>) -> Option<bool> {
-        None
-    }
+    fn has_user_message(&self, workspace: &Path, id: Option<&str>) -> Option<bool>;
     /// Some agents can hold a writer lock before they produce any output.
     fn foreground(&self, _: &Session, _: bool, _: &dyn Fn(u32) -> bool) -> Attribution {
         Attribution::Unknown
@@ -122,10 +115,8 @@ pub trait History: Send + Sync {
     }
     fn identify(&self, workspace: &Path, resume: &Resume) -> Option<Identity>;
     fn resume<'a>(&self, workspace: &'a mut PathBuf, id: &'a str) -> io::Result<Vec<&'a str>>;
-    fn scan(&self, directories: &[PathBuf]) -> Box<dyn Scan>;
-    fn messages(&self) -> Box<dyn Messages> {
-        Box::new(())
-    }
+    fn scan(&self, directories: &[PathBuf]) -> Scan;
+    fn messages(&self) -> Box<dyn Messages>;
 }
 
 #[derive(Default)]
@@ -134,39 +125,31 @@ pub struct Snapshot {
     pub usage_only: Vec<Conversation>,
 }
 
-pub trait Scan {
-    /// A database publishes a complete snapshot, not one record per file.
-    /// An error leaves the last successful snapshot in place.
-    fn snapshot(&self) -> io::Result<Snapshot> {
-        Ok(Snapshot::default())
-    }
-    fn visit(&self, _: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {}
-    fn read(&self, _: &Path, _: bool) -> io::Result<Option<Conversation>> {
-        Ok(None)
-    }
-    fn resumable(&self, _: &Path, _: &Conversation) -> bool {
-        false
-    }
+/// How an agent's conversations are listed depends on how it stores them.
+pub enum Scan {
+    /// One file per conversation, read again only after a change.
+    Files(Box<dyn Transcripts>),
+    /// Always read whole. An error leaves the last successful snapshot in place.
+    Database(Box<dyn Fn() -> io::Result<Snapshot>>),
+}
+
+pub trait Transcripts {
+    /// Raise this when unchanged files would read differently, such as after a
+    /// correction to what counts as a prompt. They are then read again.
+    fn rules(&self) -> u8;
+    /// Passes each file's path, time, fingerprint and whether a subagent wrote it.
+    fn visit(&self, add: &mut dyn FnMut(PathBuf, SystemTime, u64, bool));
+    fn read(&self, path: &Path, nested: bool) -> io::Result<Option<Conversation>>;
+    fn resumable(&self, path: &Path, record: &Conversation) -> bool;
 }
 
 pub trait Messages {
-    fn locations(&self) -> &[PathBuf] {
-        &[]
-    }
+    fn locations(&self) -> &[PathBuf];
     fn sent(&mut self, row: &Session) -> bool;
     fn activity(&self, status: Status, message: Option<&str>) -> gsp_core::Activity;
 }
 
-impl Messages for () {
-    fn sent(&mut self, _: &Session) -> bool {
-        false
-    }
-    fn activity(&self, _: Status, _: Option<&str>) -> gsp_core::Activity {
-        Default::default()
-    }
-}
-
-pub type HistoryRoots = HashMap<AgentKind, Box<dyn Scan>>;
+pub type HistoryRoots = HashMap<AgentKind, Scan>;
 
 #[derive(Clone)]
 pub struct Conversations(Arc<HashMap<AgentKind, Box<dyn History>>>);
@@ -238,7 +221,10 @@ impl Conversations {
 #[cfg(test)]
 pub(crate) fn listed(directory: &Path, kind: AgentKind) -> Vec<Conversation> {
     let roots = Conversations::in_agent_directory(directory.to_owned()).roots(Vec::new());
-    let scan = &roots[&kind];
+    let scan = match &roots[&kind] {
+        Scan::Files(scan) => scan,
+        Scan::Database(read) => return read().unwrap().current,
+    };
     let mut found = Vec::new();
     scan.visit(&mut |path, _, _, nested| {
         found.extend(

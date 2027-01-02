@@ -2,7 +2,7 @@ use super::{
     Codex,
     rollout::{self, Rollout},
 };
-use crate::{Adapter, Conversation, Scan, next_line};
+use crate::{Adapter, Conversation, Transcripts, next_line};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -59,7 +59,11 @@ impl Rollouts {
     }
 }
 
-impl Scan for Rollouts {
+impl Transcripts for Rollouts {
+    fn rules(&self) -> u8 {
+        1
+    }
+
     fn visit(&self, add: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {
         for (id, (time, path, size)) in &self.files {
             // A rename updates the index, not the rollout. Only invalidate that thread.
@@ -104,6 +108,7 @@ impl Scan for Rollouts {
                 identity.title = rollout::title(payload, &row);
             }
         }
+        let (events, injected) = usage.finish();
         Ok(Some(Conversation {
             kind: Codex.kind(),
             id: identity.id,
@@ -112,7 +117,8 @@ impl Scan for Rollouts {
             last_used,
             subagent,
             title: identity.title.unwrap_or_else(|| "Untitled".into()),
-            events: usage.finish(),
+            events,
+            injected,
         }))
     }
 

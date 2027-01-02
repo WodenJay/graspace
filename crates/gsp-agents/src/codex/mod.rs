@@ -201,7 +201,7 @@ impl History for Home {
         args.extend(["--cd", cwd, id]);
         Ok(args)
     }
-    fn scan(&self, _: &[PathBuf]) -> Box<dyn Scan> {
-        Box::new(history::Rollouts::new(self.0.as_deref()))
+    fn scan(&self, _: &[PathBuf]) -> Scan {
+        Scan::Files(Box::new(history::Rollouts::new(self.0.as_deref())))
     }
 }

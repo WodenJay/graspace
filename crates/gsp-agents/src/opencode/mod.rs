@@ -7,6 +7,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::{
     env, io,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 use uuid::Uuid;
 
@@ -118,6 +119,7 @@ impl Adapter for OpenCode {
             directory
                 .map(|dir| dir.join("opencode.db"))
                 .or_else(database_path),
+            Default::default(),
         ))
     }
 }
@@ -174,7 +176,7 @@ fn config(input: &str) -> io::Result<serde_json::Value> {
 }
 
 #[derive(Clone)]
-struct Database(Option<PathBuf>);
+struct Database(Option<PathBuf>, Arc<Mutex<history::Seen>>);
 
 impl Database {
     fn open(path: &Path) -> rusqlite::Result<Connection> {
@@ -252,8 +254,9 @@ impl History for Database {
         }
         Ok(vec!["--session", id])
     }
-    fn scan(&self, _: &[PathBuf]) -> Box<dyn Scan> {
-        Box::new(self.clone())
+    fn scan(&self, _: &[PathBuf]) -> Scan {
+        let database = self.clone();
+        Scan::Database(Box::new(move || database.snapshot()))
     }
 }
 

@@ -158,7 +158,7 @@ impl History for Projects {
         }
         Err(Failure::ConversationNotFound.into())
     }
-    fn scan(&self, _: &[PathBuf]) -> Box<dyn Scan> {
-        Box::new(self.clone())
+    fn scan(&self, _: &[PathBuf]) -> Scan {
+        Scan::Files(Box::new(self.clone()))
     }
 }

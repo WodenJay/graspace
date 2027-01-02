@@ -1,14 +1,14 @@
 use super::{Database, OpenCode, messages::said};
 use crate::{
-    Adapter, Conversation, Event, Scan, Snapshot, conversation_name, history::Said, local,
+    Adapter, Conversation, Event, Snapshot, conversation_name, history::Said, local,
     pricing::Tokens,
 };
 use rusqlite::{Connection, Result};
 use serde::Deserialize;
 use std::{collections::HashMap, io, path::PathBuf};
 
-impl Scan for Database {
-    fn snapshot(&self) -> io::Result<Snapshot> {
+impl Database {
+    pub(super) fn snapshot(&self) -> io::Result<Snapshot> {
         let Some(path) = &self.0 else {
             return Ok(Snapshot::default());
         };
@@ -17,7 +17,7 @@ impl Scan for Database {
         }
         let mut db = Self::open(path).map_err(io::Error::other)?;
         let tx = db.transaction().map_err(io::Error::other)?;
-        let mut records = read(&tx).map_err(io::Error::other)?;
+        let mut records = read(&tx, &mut self.1.lock().unwrap()).map_err(io::Error::other)?;
         drop(tx);
         // Sort only the small usage records, not entire message bodies in SQLite.
         for record in records.current.iter_mut().chain(&mut records.usage_only) {
@@ -29,7 +29,11 @@ impl Scan for Database {
     }
 }
 
-fn read(db: &Connection) -> Result<Snapshot> {
+/// Whether each message was injected. Messages can embed whole files, and the
+/// database is listed every few seconds while a window shows history.
+pub(super) type Seen = HashMap<String, bool>;
+
+fn read(db: &Connection, seen: &mut Seen) -> Result<Snapshot> {
     let mut records = HashMap::new();
     let current = db.table_exists(None, "session_v2")?;
     if current {
@@ -44,7 +48,7 @@ fn read(db: &Connection) -> Result<Snapshot> {
             )?;
             let mut sql = String::from(
                 "SELECT m.session_id,m.id,m.time_created,m.type,
-                        m.data
+                        CASE WHEN m.type='assistant' THEN m.data ELSE '{}' END
                  FROM session_message m WHERE m.type IN ('user','assistant')",
             );
             if fork {
@@ -53,12 +57,13 @@ fn read(db: &Connection) -> Result<Snapshot> {
                                  AND (s.fork_session_id IS NULL OR m.time_created >= s.time_created))"
                 );
             }
-            messages(db, &mut records, &sql)?;
+            messages(db, &mut records, seen, &sql)?;
         }
         if db.table_exists(None, "event")? {
             messages(
                 db,
                 &mut records,
+                seen,
                 "SELECT aggregate_id,id,created,'event',data FROM event
                  WHERE type='session.usage.recorded.1'",
             )?;
@@ -73,6 +78,7 @@ fn read(db: &Connection) -> Result<Snapshot> {
             messages(
                 db,
                 &mut legacy,
+                seen,
                 "SELECT session_id,id,time_created,'legacy',data FROM message",
             )?;
         }
@@ -84,7 +90,12 @@ fn read(db: &Connection) -> Result<Snapshot> {
     })
 }
 
-fn messages(db: &Connection, records: &mut HashMap<String, Conversation>, sql: &str) -> Result<()> {
+fn messages(
+    db: &Connection,
+    records: &mut HashMap<String, Conversation>,
+    seen: &mut Seen,
+    sql: &str,
+) -> Result<()> {
     let parts = db.table_exists(None, "part")?;
     let mut stmt = db.prepare(sql)?;
     let mut rows = stmt.query([])?;
@@ -110,11 +121,32 @@ fn messages(db: &Connection, records: &mut HashMap<String, Conversation>, sql: &
         }
         let turn = role == "user";
         if turn {
-            let data = serde_json::from_slice(row.get_ref(4)?.as_bytes()?).unwrap_or_default();
-            let parts = (kind == "legacy" && parts)
-                .then(|| Ok::<_, rusqlite::Error>((row.get_ref(0)?.as_str()?, id.as_str())))
-                .transpose()?;
-            if let Said::Injected = said(db, &data, parts)? {
+            let injected = match seen.get(&id) {
+                Some(injected) => *injected,
+                None => {
+                    let said = if kind == "legacy" {
+                        let data = serde_json::from_slice(row.get_ref(4)?.as_bytes()?);
+                        let session = row.get_ref(0)?.as_str()?;
+                        let parts = parts.then_some((session, id.as_str()));
+                        said(db, &data.unwrap_or_default(), parts)?
+                    } else {
+                        let data: Vec<u8> = db
+                            .prepare_cached(
+                                "SELECT CAST(data AS BLOB) FROM session_message WHERE id=?",
+                            )?
+                            .query_row([&id], |row| row.get(0))?;
+                        said(db, &serde_json::from_slice(&data).unwrap_or_default(), None)?
+                    };
+                    let injected = matches!(said, Said::Injected);
+                    // OpenCode may still be writing the rest of an unknown one.
+                    if !matches!(said, Said::Unknown) {
+                        seen.insert(id.clone(), injected);
+                    }
+                    injected
+                }
+            };
+            if injected {
+                record.injected.push((id, row.get(2)?));
                 continue;
             }
         }
@@ -244,6 +276,7 @@ fn sessions(
                 started: row.get(4)?,
                 last_used: row.get(5)?,
                 events: vec![],
+                injected: vec![],
             },
         );
     }
@@ -292,16 +325,22 @@ mod tests {
             .unwrap();
         }
         let history = OpenCode.history(Some(home.path().to_owned()));
-        let found = history.scan(&[]).snapshot().unwrap();
-        let turns = |id: &str| {
-            let mut records = found.current.iter().chain(&found.usage_only);
-            let record = records.find(|record| record.id == id).unwrap();
-            let turns = record.events.iter().filter(|event| event.turn);
-            turns.map(|event| event.id.as_str()).collect::<Vec<_>>()
+        let crate::Scan::Database(snapshot) = history.scan(&[]) else {
+            panic!("expected a database");
         };
-        assert_eq!(turns("ses_new"), ["a"]);
-        assert!(turns("ses_only").is_empty());
-        assert_eq!(turns("ses_old"), ["d", "f"]);
+        // A message is read only once, so the second listing must agree.
+        for _ in 0..2 {
+            let found = snapshot().unwrap();
+            let turns = |id: &str| {
+                let mut records = found.current.iter().chain(&found.usage_only);
+                let record = records.find(|record| record.id == id).unwrap();
+                let turns = record.events.iter().filter(|event| event.turn);
+                turns.map(|event| event.id.as_str()).collect::<Vec<_>>()
+            };
+            assert_eq!(turns("ses_new"), ["a"]);
+            assert!(turns("ses_only").is_empty());
+            assert_eq!(turns("ses_old"), ["d", "f"]);
+        }
         for id in ["ses_new", "ses_old"] {
             let live = crate::history::live(home.path(), OpenCode.kind(), id);
             assert_eq!(live.as_deref(), Some("Trace the hang"));

@@ -6,6 +6,7 @@ use std::collections::HashSet;
 pub(super) struct Usage<'a> {
     meta: &'a Value,
     events: Vec<Event>,
+    injected: Vec<(String, i64)>,
     model: Option<String>,
     turn: Option<String>,
     previous: Option<Counts>,
@@ -75,6 +76,7 @@ impl<'a> Usage<'a> {
             model: None,
             turn: None,
             events: Vec::new(),
+            injected: Vec::new(),
             snapshots: Vec::new(),
             responses: Vec::new(),
             seen: HashSet::new(),
@@ -143,6 +145,10 @@ impl<'a> Usage<'a> {
             }
             _ => match rollout::said(row) {
                 Some(Said::Prompt(_)) => event.turn = true,
+                Some(Said::Injected) => {
+                    self.injected.push((event.id, timestamp));
+                    return;
+                }
                 _ => return,
             },
         }
@@ -151,7 +157,7 @@ impl<'a> Usage<'a> {
 
     // A response and its cumulative snapshot can arrive in either order.
     // Charge only the portion of each interval not covered by response IDs.
-    pub fn finish(mut self) -> Vec<Event> {
+    pub fn finish(mut self) -> (Vec<Event>, Vec<(String, i64)>) {
         self.responses.sort_by_key(|(end, _)| *end);
         let mut covered = self.responses.into_iter().peekable();
         for (index, total, mut delta) in self.snapshots {
@@ -167,6 +173,6 @@ impl<'a> Usage<'a> {
         }
         self.events
             .retain(|e| e.turn || e.tokens > 0 || e.cost.is_some());
-        self.events
+        (self.events, self.injected)
     }
 }

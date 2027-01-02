@@ -34,8 +34,8 @@ impl crate::History for Conversations {
         // pi answers prompts from extensions too, so there can be work to keep.
         (!injected).then_some(false)
     }
-    fn scan(&self, directories: &[PathBuf]) -> Box<dyn crate::Scan> {
-        Box::new(self.roots(directories.to_vec()))
+    fn scan(&self, directories: &[PathBuf]) -> crate::Scan {
+        crate::Scan::Files(Box::new(self.roots(directories.to_vec())))
     }
     fn messages(&self) -> Box<dyn crate::Messages> {
         Box::new(Messages::new(self.clone()))
@@ -136,7 +136,11 @@ fn lookup_title(reader: impl BufRead) -> Option<String> {
     record::scan(reader, |_, _| {}).ok().flatten()
 }
 
-impl crate::Scan for HistoryRoots {
+impl crate::Transcripts for HistoryRoots {
+    fn rules(&self) -> u8 {
+        1
+    }
+
     fn read(&self, path: &Path, nested: bool) -> std::io::Result<Option<Conversation>> {
         record::read(path, nested)
     }
@@ -226,6 +230,16 @@ impl Source for Conversations {
     }
 }
 
+fn prompt_text(content: &Value) -> Option<&str> {
+    content.as_str().or_else(|| {
+        content
+            .as_array()?
+            .iter()
+            .find(|part| part["type"] == "text")?["text"]
+            .as_str()
+    })
+}
+
 /// None if the record was not sent as the user. A prompt leaves out the
 /// instructions of a skill it used.
 fn said(entry: &Value) -> Option<Said<&str>> {
@@ -233,9 +247,7 @@ fn said(entry: &Value) -> Option<Said<&str>> {
     if entry["type"] != "message" || message["role"] != "user" {
         return None;
     }
-    let text = crate::history::prompt_text(&message["content"])
-        .unwrap_or_default()
-        .trim();
+    let text = prompt_text(&message["content"]).unwrap_or_default().trim();
     // Extensions send these as the user.
     if text.starts_with("<system-reminder>") {
         return Some(Said::Injected);

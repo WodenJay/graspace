@@ -1,6 +1,6 @@
 use super::{Claude, Projects};
 use crate::{
-    Adapter, Conversation, Event, Scan,
+    Adapter, Conversation, Event, Transcripts,
     history::{Said, conversation_name, local, next_line},
 };
 use jiff::Timestamp;
@@ -145,7 +145,11 @@ impl crate::preview::Source for Projects {
     }
 }
 
-impl Scan for Projects {
+impl Transcripts for Projects {
+    fn rules(&self) -> u8 {
+        1
+    }
+
     fn visit(&self, add: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {
         for project in self.directories() {
             let Ok(files) = fs::read_dir(project) else {
@@ -194,6 +198,7 @@ impl Scan for Projects {
             stem
         };
         let mut events = Vec::new();
+        let mut injected = Vec::new();
         let mut reader = BufReader::new(fs::File::open(path)?);
         let mut line = Vec::new();
         let mut directory = None;
@@ -243,21 +248,25 @@ impl Scan for Projects {
                 "ai-title" => generated = row.ai_title.as_deref().and_then(conversation_name),
                 _ => {}
             }
-            if let Some(Said::Prompt(text)) = said {
-                if prompt.is_none() {
-                    prompt = conversation_name(text);
-                }
-                if let Some(timestamp) = timestamp {
-                    events.push(Event {
-                        id: row.uuid.unwrap_or_default(),
-                        timestamp,
-                        turn: true,
-                        model: None,
-                        provider: None,
-                        tokens: 0,
-                        cost: None,
-                    });
-                }
+            if let Some(Said::Prompt(text)) = said
+                && prompt.is_none()
+            {
+                prompt = conversation_name(text);
+            }
+            let Some(timestamp) = timestamp else { continue };
+            let id = row.uuid.unwrap_or_default();
+            match said {
+                Some(Said::Prompt(_)) => events.push(Event {
+                    id,
+                    timestamp,
+                    turn: true,
+                    model: None,
+                    provider: None,
+                    tokens: 0,
+                    cost: None,
+                }),
+                Some(Said::Injected) => injected.push((id, timestamp)),
+                _ => {}
             }
         }
         // A fork can hold only copied responses, which still count as spending.
@@ -285,6 +294,7 @@ impl Scan for Projects {
                 .or(prompt)
                 .unwrap_or_else(|| "Untitled".into()),
             events,
+            injected,
         }))
     }
 

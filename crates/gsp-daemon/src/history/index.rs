@@ -1,4 +1,4 @@
-use gsp_agents::{Conversation, Event, HistoryRoots};
+use gsp_agents::{Conversation, Event, HistoryRoots, Scan};
 use gsp_core::AgentKind;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,7 +11,7 @@ use std::{
 #[derive(Serialize, Deserialize)]
 struct File {
     modified: SystemTime,
-    size: u64,
+    fingerprint: u64,
     nested: bool,
     record: Option<Conversation>,
 }
@@ -38,11 +38,18 @@ impl UsageRecord {
 fn remember(usage: &mut HashMap<(AgentKind, String), UsageRecord>, c: &mut Conversation) -> bool {
     let key = (c.kind, c.id.clone());
     let mut current = UsageRecord::take(c);
+    let injected: HashSet<_> = std::mem::take(&mut c.injected).into_iter().collect();
     if let Some(old) = usage.get_mut(&key) {
+        // Earlier rules could count these. Any other turn that is gone may be
+        // real, like one from a deleted transcript.
+        let before = old.events.len();
+        old.events
+            .retain(|e| !(e.turn && injected.contains(&(e.id.clone(), e.timestamp))));
+        let corrected = old.events.len() != before;
         if old == &current
             || (old.events.len() > current.events.len() && old.events.starts_with(&current.events))
         {
-            return false;
+            return corrected;
         }
         if !current.events.starts_with(&old.events) {
             // Anonymous counters may later be replaced by itemized responses.
@@ -56,7 +63,7 @@ fn remember(usage: &mut HashMap<(AgentKind, String), UsageRecord>, c: &mut Conve
                 let total =
                     |events: &[Event]| events.iter().map(|e| u128::from(e.tokens)).sum::<u128>();
                 if total(&old.events) > total(&current.events) {
-                    return false;
+                    return corrected;
                 }
             } else {
                 // Rewrites can correct a price or omit a previously billed response.
@@ -171,9 +178,10 @@ impl Index {
             .files
             .iter()
             .filter_map(|((kind, path), file)| {
-                file.record
-                    .as_ref()
-                    .filter(|c| roots.get(kind).is_some_and(|scan| scan.resumable(path, c)))
+                file.record.as_ref().filter(|c| match roots.get(kind) {
+                    Some(Scan::Files(scan)) => scan.resumable(path, c),
+                    _ => false,
+                })
             })
             .chain(self.snapshots.values().flatten().filter(|c| !c.subagent))
     }
@@ -183,19 +191,28 @@ impl Index {
         let mut old = std::mem::take(files);
         let mut changed = false;
         for (&kind, scan) in roots {
-            if let Ok(mut snapshot) = scan.snapshot() {
-                for record in snapshot.current.iter_mut().chain(&mut snapshot.usage_only) {
-                    changed |= remember(usage, record);
+            let scan = match scan {
+                Scan::Files(scan) => scan,
+                Scan::Database(read) => {
+                    if let Ok(mut snapshot) = read() {
+                        for record in snapshot.current.iter_mut().chain(&mut snapshot.usage_only) {
+                            changed |= remember(usage, record);
+                        }
+                        self.snapshots.insert(kind, snapshot.current);
+                    }
+                    continue;
                 }
-                self.snapshots.insert(kind, snapshot.current);
-            }
-            scan.visit(&mut |path, modified, size, nested| {
+            };
+            let rules = u64::from(scan.rules()) << 56;
+            scan.visit(&mut |path, modified, fingerprint, nested| {
+                // Raising the rules changes every fingerprint, without a new format.
+                let fingerprint = fingerprint ^ rules;
                 let key = (kind, path);
                 progress(files.len());
                 let mut record = match old.remove(&key) {
                     Some(file)
                         if file.modified == modified
-                            && file.size == size
+                            && file.fingerprint == fingerprint
                             && file.nested == nested =>
                     {
                         files.insert(key, file);
@@ -221,7 +238,7 @@ impl Index {
                     key,
                     File {
                         modified,
-                        size,
+                        fingerprint,
                         nested,
                         record,
                     },
