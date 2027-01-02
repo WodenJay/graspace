@@ -33,7 +33,8 @@ pub enum Report {
         title: Option<String>,
         working: bool,
     },
-    /// Generic OSC 0 or 2, meaningful only for a recognized process.
+    /// Generic OSC 0 or 2, meaningful only for a recognized process. Its text
+    /// is not a name by itself.
     TerminalTitle(String),
     Clear {
         pid: u32,

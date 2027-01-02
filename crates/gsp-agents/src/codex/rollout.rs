@@ -237,11 +237,13 @@ pub(super) fn superseded(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "zst") && path.with_extension("").is_file()
 }
 
+pub(super) fn index(home: &Path) -> PathBuf {
+    home.join("session_index.jsonl")
+}
+
 /// Each rename, oldest first. Codex records them outside the rollout.
 pub(super) fn names(home: &Path) -> impl Iterator<Item = (String, String)> {
-    let mut reader = File::open(home.join("session_index.jsonl"))
-        .ok()
-        .map(BufReader::new);
+    let mut reader = File::open(index(home)).ok().map(BufReader::new);
     let mut line = Vec::new();
     std::iter::from_fn(move || {
         let reader = reader.as_mut()?;

@@ -337,6 +337,13 @@ impl Records {
         }
     }
 
+    pub fn retitle(&mut self, id: u64, title: &Option<String>) {
+        let row = self.rows.iter_mut().find(|row| row.id == id);
+        if let Some(agent) = row.and_then(|row| row.agent.as_mut()) {
+            agent.title.clone_from(title);
+        }
+    }
+
     pub fn start_reporting(
         &mut self,
         terminal: &str,

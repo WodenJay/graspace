@@ -13,6 +13,8 @@ enum PendingClear {
 pub enum Event {
     /// Display text only, so nothing confirms it.
     Title(Option<String>),
+    /// The window's title, which can show more than a name.
+    Window(String),
     Activity {
         id: Option<String>,
         title: Option<String>,
@@ -39,6 +41,7 @@ pub struct Seen {
 #[derive(Default)]
 pub struct Tracker {
     clear: Option<PendingClear>,
+    window: Option<String>,
     pub turn: Turn,
 }
 
@@ -48,7 +51,8 @@ impl Tracker {
         matches!(self.clear, Some(PendingClear::Deadline(at)) if at <= now)
     }
 
-    /// `sent` tells whether the user sent a message in the session since the last check.
+    /// `read` tells whether the user sent a message in the session since the last
+    /// check, and can correct its title from the window's.
     pub fn check(
         &mut self,
         records: &mut Records,
@@ -56,7 +60,7 @@ impl Tracker {
         Seen { foreground, events }: Seen,
         live: &Live,
         now: Instant,
-        sent: impl FnOnce(&Session) -> bool,
+        read: impl FnOnce(&mut Session, Option<&str>) -> bool,
     ) -> (bool, Option<Notification>) {
         let state = live.get(terminal);
         // A shell can echo agent titles and reports, even with its own PID.
@@ -69,16 +73,21 @@ impl Tracker {
         }
         if matches!(foreground, Foreground::Prompt | Foreground::Busy) {
             self.clear = None;
+            self.window = None;
         } else if state.is_some() && self.due(now) {
             self.finish_clear(records, terminal);
         }
 
         // The terminal can belong to another row by now.
-        let Some(row) = records.at(terminal).cloned() else {
+        let Some(mut row) = records.at(terminal).cloned() else {
             return (false, None);
         };
         let change = self.turn.update(records, &row, state);
-        if sent(&row) || change.finished {
+        let sent = read(&mut row, self.window.as_deref());
+        if let Some(agent) = &row.agent {
+            records.retitle(row.id, &agent.title);
+        }
+        if sent || change.finished {
             records.touch(row.id);
         }
         let desktop = change.alert.map(|status| Notification {
@@ -150,6 +159,7 @@ impl Tracker {
             Event::Title(None) if matches!(self.clear, Some(PendingClear::UnnamedTitle)) => {
                 self.finish_clear(records, terminal);
             }
+            Event::Window(title) => self.window = Some(title),
             Event::Title(name) => {
                 if self.clear.is_none() && name.is_some() && agent.duplicate.is_none() {
                     agent.title = name;
@@ -177,6 +187,7 @@ impl Tracker {
             Event::Unverified => agent.unverified = true,
             Event::Ambiguous => {
                 if agent.conversation.is_some() || agent.duplicate.is_some() {
+                    self.window = None;
                     records.new_conversation(
                         terminal,
                         Agent {
@@ -193,6 +204,7 @@ impl Tracker {
 
     fn finish_clear(&mut self, records: &mut Records, terminal: &str) {
         self.clear = None;
+        self.window = None;
         let Some(agent) = records.at(terminal).and_then(|row| row.agent.as_ref()) else {
             return;
         };
@@ -281,7 +293,7 @@ mod tests {
                     },
                     &self.live,
                     Instant::now(),
-                    |_| false,
+                    |_, _| false,
                 )
                 .1
         }

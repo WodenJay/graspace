@@ -364,13 +364,22 @@ fn typed_command_ends_its_shell_even_without_an_id() {
     desk.tick();
     assert_eq!(desk.row(row.id).session.agent.as_ref().unwrap().kind, CODEX);
     assert_eq!(desk.row(row.id).status, Status::Working);
-    desk.print(terminal, "\x1b]2;Investigate retries\x07");
+    name(&desk, B, "Investigate retries");
+    desk.print(
+        terminal,
+        "\x1b]2;[ . ] Action Required | Investigate retries | work\x07",
+    );
     desk.status(terminal, "blocked", 0);
     let alert = desk.tick().pop().unwrap();
     assert_eq!(
         (alert.title.as_str(), alert.status),
         ("Investigate retries", Status::Blocked)
     );
+    // A new conversation has no name yet.
+    desk.print(terminal, "\x1b]2;⠋ work\x07");
+    desk.tick();
+    assert_eq!(desk.row(row.id).title(), "New session");
+    desk.print(terminal, "\x1b]2;Investigate retries | work\x07");
     desk.status(terminal, "done", 1);
     assert_eq!(desk.tick()[0].status, Status::Done);
     desk.set(terminal, |t| {
@@ -388,6 +397,72 @@ fn typed_command_ends_its_shell_even_without_an_id() {
     assert_eq!(conversation(&after), None);
     assert_eq!(desk.sessions.backend.launched.get(), 1);
     assert!(desk.sessions.backend.args.borrow().is_empty());
+}
+
+#[test]
+fn codex_keeps_its_name_while_the_window_title_changes() {
+    let mut desk = Desk::new();
+    let row = desk
+        .sessions
+        .create(desk.workspace.id, Some(CODEX), None)
+        .unwrap();
+    let cwd = desk.workspace.directory.clone();
+    rollout(&desk, A, &cwd);
+    #[cfg(windows)]
+    let _writer = writer(&desk, A);
+    #[cfg(windows)]
+    desk.set("t1", |t| t.foreground_pid = Some(std::process::id()));
+    #[cfg(unix)]
+    desk.report("t1", &Wire::new(&cwd, &["/bin/codex", "resume", A]));
+    desk.print("t1", "\x1b]0;work\x07");
+    desk.tick();
+    assert_eq!(desk.row(row.id).title(), "Trace the retry");
+
+    // Another thread can have the name of this project.
+    name(&desk, B, "work");
+    name(&desk, A, "Fix login | timeout");
+    desk.status("t1", "working", 1);
+    desk.tick();
+    assert_eq!(desk.row(row.id).title(), "Fix login | timeout");
+    let saved = || fs::read(desk.home.path().join("sessions")).unwrap();
+    let before = saved();
+    for activity in ["⠋ ", "⠙ ", "● ⠹ ", "● ", ""] {
+        desk.print(
+            "t1",
+            &format!("\x1b]0;{activity}Fix login | timeout | work\x07"),
+        );
+        desk.sessions.observe(desk.now, None);
+        assert!(saved() == before, "{activity}");
+    }
+    desk.print(
+        "t1",
+        "\x1b]0;[ ! ] Action Required | Fix login | timeout | work\x07",
+    );
+    desk.status("t1", "blocked", 1);
+    let alert = desk.tick().pop().unwrap();
+    assert_eq!(
+        (alert.title.as_str(), alert.status),
+        ("Fix login | timeout", Status::Blocked)
+    );
+
+    let rename = gsp_core::Organize::Rename(row.id, "Mine".into());
+    desk.sessions.organize(rename).unwrap();
+    name(&desk, A, "Audit");
+    desk.status("t1", "done", 2);
+    assert_eq!(desk.tick()[0].title, "Mine");
+    assert_eq!(desk.row(row.id).title(), "Mine");
+}
+
+/// Names a thread the way Codex does.
+fn name(desk: &Desk, id: &str, name: &str) {
+    let dir = desk.home.path().join("adapter");
+    fs::create_dir_all(&dir).unwrap();
+    let mut index = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("session_index.jsonl"))
+        .unwrap();
+    writeln!(index, "{}", json!({"id":id,"thread_name":name})).unwrap();
 }
 
 const A: &str = "01a2cfa8-21ff-76f0-b8a5-18b2aafaab5b";
