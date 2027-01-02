@@ -14,19 +14,26 @@ fn wait(files: &mut gsp_daemon::Files) -> io::Result<()> {
 
 fn terminal_paths() -> io::Result<()> {
     let home = Home::new()?;
-    let _daemon = start(home.path(), &env::current_exe()?)?;
-    let client = connect(home.path())?;
-    let root = home.path();
-    graph::git(root, &["init"]);
+    // Git resolves directory links, but the session keeps the user's path.
+    let alias = Home::new()?;
+    let root = &alias.path().join("checkout");
+    link_directory(home.path(), root)?;
+    let _daemon = start(root, &env::current_exe()?)?;
+    let client = connect(root)?;
     let sub = root.join("Experiments");
     fs::create_dir(&sub)?;
     fs::write(sub.join("icon"), "nested")?;
-    graph::git(root, &["add", "Experiments"]);
-    graph::git(root, &["commit", "-m", "nested"]);
     let id = client.add_workspace(root)?.id;
     let nested = client.add_workspace(&sub)?.id;
     let mut files = client.files()?;
     let session = client.create(nested)?;
+    let link = client.terminal_path(session.id, "icon")?.unwrap();
+    assert_eq!(link.workspace, nested);
+    assert_eq!(link.path, Path::new("icon"));
+
+    graph::git(root, &["init"]);
+    graph::git(root, &["add", "Experiments"]);
+    graph::git(root, &["commit", "-m", "nested"]);
     fs::write(root.join("icon"), "from tree")?;
     let link = client.terminal_path(session.id, "icon:2:3")?.unwrap();
     assert_eq!(link.workspace, id);

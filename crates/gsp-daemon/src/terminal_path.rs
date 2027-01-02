@@ -50,7 +50,10 @@ pub(super) fn resolve(
         path.to_owned()
     } else {
         let checkouts: Vec<_> = own.iter().map(|tree| normalized(&tree.path)).collect();
+        // Git resolves directory links (e.g. /tmp on macOS); the session
+        // may still spell its launch path through the link.
         placement(&session, &paths, &checkouts)
+            .or_else(|| own.iter().position(|tree| tree.own))
             .map(|i| own[i].path.join(path))
             .filter(|p| p.is_file())
             .unwrap_or_else(|| session.workspace.join(path))
@@ -75,10 +78,15 @@ pub(super) fn resolve(
             others = git.file_trees(&root.directory).unwrap_or_default();
             &others
         };
+        let plain = if trees.is_empty() {
+            dunce::canonicalize(&root.directory).ok()
+        } else {
+            None
+        };
         for (directory, tree) in trees
             .iter()
             .map(|t| (&t.directory, Some(t)))
-            .chain([(&root.directory, None)])
+            .chain(plain.iter().map(|dir| (dir, None)))
         {
             if let Ok(relative) = file.strip_prefix(directory)
                 && directory.components().count() > depth
