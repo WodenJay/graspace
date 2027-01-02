@@ -71,4 +71,4 @@ jobs:
 
           ## Install
 
-          Windows: run the installer. macOS and Linux: extract the archive and run \`./install.sh\` inside it. Use the same steps to upgrade. Downloads are unsigned."
+          Windows: run the installer. macOS and Linux: extract the archive and run \`./install.sh\` inside it. Use the same steps to upgrade. Linux needs glibc 2.35 or later, as in Ubuntu 22.04 and Debian 12. Downloads are unsigned."
