@@ -42,7 +42,7 @@ impl Client {
 
 // Older clients replace the entire positional Settings record on save.
 const FORMAT: &[u8] = b"GSP-updates-1:";
-pub(super) const PREFERENCE: &str = "automatic-updates";
+pub(crate) const PREFERENCE: &str = "automatic-updates";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub(super) struct Checker {

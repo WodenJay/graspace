@@ -24,6 +24,7 @@ mod settings;
 mod smoke;
 mod sound;
 mod storage;
+pub use storage::FILES as STORED_FILES;
 mod updates;
 pub use updates::install_update;
 pub mod upgrade;

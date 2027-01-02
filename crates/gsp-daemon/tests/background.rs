@@ -641,13 +641,8 @@ fn editor_tabs() -> io::Result<()> {
 }
 
 fn damaged_data() -> io::Result<()> {
-    for name in [
-        "editor-tabs",
-        "history-v6",
-        "history-v7",
-        "output/GSP11-1.gz",
-        "output/GSP11-1.shells/0",
-    ] {
+    let output = ["output/GSP11-1.gz", "output/GSP11-1.shells/0"];
+    for name in gsp_daemon::STORED_FILES.into_iter().chain(output) {
         let home = Home::new()?;
         let path = home.path().join(name);
         std::fs::create_dir_all(path.parent().unwrap())?;
@@ -1709,14 +1704,7 @@ fn stub() -> io::Result<()> {
                     std::fs::remove_file(output.join("GSP11-1.gz"))?;
                     std::fs::remove_dir_all(output.join("GSP11-1.shells"))?;
                     std::fs::write(output.join("GSP11-2.gz"), b"future format")?;
-                    for name in [
-                        "sessions",
-                        "settings",
-                        "automatic-updates",
-                        "editor-tabs",
-                        "history-v6",
-                        "history-v7",
-                    ] {
+                    for name in gsp_daemon::STORED_FILES {
                         std::fs::write(old.with_file_name(name), b"future format")?;
                     }
                     json!(null)

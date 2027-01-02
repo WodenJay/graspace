@@ -2,6 +2,16 @@
 use serde::{Serialize, de::DeserializeOwned};
 use std::{fs, io, path::Path};
 
+/// Every file with data to keep. An upgrade that fails puts these back.
+pub const FILES: [&str; 6] = [
+    crate::files::tabs::RECORD,
+    "sessions",
+    "settings",
+    crate::updates::PREFERENCE,
+    "history-v6",
+    "history-v7",
+];
+
 pub fn unreadable(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(
         error.kind(),
@@ -13,6 +23,11 @@ pub fn unreadable(path: &Path, error: io::Error) -> io::Error {
 }
 
 pub fn load<T>(path: &Path, decode: impl FnOnce(&[u8]) -> io::Result<T>) -> io::Result<Option<T>> {
+    debug_assert!(
+        FILES.iter().any(|name| path.ends_with(name)),
+        "{} is missing from FILES",
+        path.display()
+    );
     match fs::read(path) {
         Ok(bytes) => decode(&bytes).map(Some).map_err(|e| unreadable(path, e)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),

@@ -150,7 +150,7 @@ fn backup(home: &Path) -> io::Result<tempfile::TempDir> {
 }
 
 fn copy_records(home: &Path, dir: &Path) -> io::Result<()> {
-    for name in RECORDS {
+    for name in super::storage::FILES {
         let source = home.join(name);
         if source.try_exists()? {
             fs::copy(source, dir.join(name))?;
@@ -172,7 +172,7 @@ fn restore(home: &Path, scratch: tempfile::TempDir) -> io::Result<()> {
         Ok(())
     };
     let mut result = Ok(());
-    for name in RECORDS.into_iter().chain(["output"]) {
+    for name in super::storage::FILES.into_iter().chain(["output"]) {
         result = result.and(restore_one(name));
     }
     // Even when one file is locked, restore the others and retain every
@@ -293,14 +293,6 @@ fn validate(home: &Path, binary: &Path, lock: &File) -> io::Result<()> {
     result
 }
 
-const RECORDS: [&str; 6] = [
-    super::files::tabs::RECORD,
-    "sessions",
-    "settings",
-    super::updates::PREFERENCE,
-    "history-v6",
-    "history-v7",
-];
 const FAILED_START: &str = "The new version couldn’t start.";
 
 /// Run from the new package. An inactive installation should stay inactive.
