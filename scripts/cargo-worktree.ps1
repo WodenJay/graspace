@@ -222,6 +222,9 @@ try {
         $arguments = @($arguments[0], '--features', 'gsp-gui/ui-smoke,gsp-daemon/ui-smoke') + @($arguments | Select-Object -Skip 1)
     }
     $shared = !$explicitTarget -and $env:CARGO_TARGET_DIR -ne $localTarget
+    if ($shared -and ($targetFlags | Where-Object { $_ -ne '--target' -and $_ -notlike '*-windows-*' })) {
+        throw 'Cross-platform checks can stall every worktree. Leave them to CI, or pass -Isolated.'
+    }
     $refresh = $shared -and $program -eq 'cargo.exe' -and $arguments[0] -cnotin 'clean', 'metadata', 'tree', '--version', '-V'
     $retry = $false
     $locked = $null
@@ -230,7 +233,7 @@ try {
         $executables = @{}
         $mutex = $null
         if ($program -eq 'cargo.exe') {
-            $mutex = & "$PSScriptRoot\enter-worktree-lock.ps1" -Target ($explicitTarget ?? $env:CARGO_TARGET_DIR)
+            $mutex = & "$PSScriptRoot\enter-worktree-lock.ps1" -Target ($explicitTarget ?? $env:CARGO_TARGET_DIR) -Worktree $repo -Command "$arguments"
             $held = [Diagnostics.Stopwatch]::StartNew()
         }
         try {
