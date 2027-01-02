@@ -23,7 +23,7 @@ fn setting(dir: &Path) -> Option<PathBuf> {
 impl Conversations {
     pub fn from_env() -> Self {
         let variable = |name| {
-            env::var_os(name)
+            crate::environment::var_os(name)
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
         };

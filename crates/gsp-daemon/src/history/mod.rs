@@ -32,6 +32,7 @@ enum Request {
 // The daemon loop only reads complete snapshots. Coalesce requests during a
 // scan, and don't keep walking the disk when no window is using history.
 pub(super) struct History {
+    conversations: Arc<Mutex<gsp_agents::Conversations>>,
     usage: Arc<usage::Snapshot>,
     requests: mpsc::SyncSender<Request>,
     snapshot: Arc<Mutex<Option<Snapshot>>>,
@@ -61,6 +62,8 @@ impl History {
         let snapshot = Arc::new(Mutex::new(None));
         let published = snapshot.clone();
         let usage = Arc::new(usage::Snapshot::default());
+        let conversations = Arc::new(Mutex::new(conversations));
+        let followed = conversations.clone();
         let worker = usage.clone();
         thread::spawn(move || {
             let mut next_scan = Instant::now();
@@ -96,7 +99,8 @@ impl History {
                     let _ = index.release();
                     continue;
                 };
-                let roots = conversations.roots(directories);
+                let current = followed.lock().unwrap().clone();
+                let roots = current.roots(directories);
                 let Ok(changed) = index.refresh(&roots, |n| worker.progress(n)) else {
                     next_scan = Instant::now() + scan;
                     continue;
@@ -112,10 +116,15 @@ impl History {
             }
         });
         Ok(Self {
+            conversations,
             requests,
             snapshot,
             usage,
         })
+    }
+
+    pub fn follow(&self, conversations: gsp_agents::Conversations) {
+        *self.conversations.lock().unwrap() = conversations;
     }
 
     fn refresh(&self, directories: Vec<PathBuf>) {

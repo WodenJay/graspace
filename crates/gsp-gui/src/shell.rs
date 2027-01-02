@@ -35,7 +35,10 @@ pub fn open(reopening: bool) -> Result<(Client, Sidebar, PathBuf)> {
             &env::current_exe()?.with_file_name(format!("gsp-daemon{}", env::consts::EXE_SUFFIX)),
         );
         #[cfg(unix)]
-        child.env("GSP_LOGIN_READY", "1");
+        {
+            let (key, value) = gsp_daemon::login_ready();
+            child.env(key, value);
+        }
         let child = child
             .stderr(Stdio::piped())
             .spawn()

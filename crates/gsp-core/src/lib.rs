@@ -7,7 +7,7 @@ pub use failure::Failure;
 pub use place::{EXTERNAL_FILE, Place};
 use serde::{Deserialize, Serialize};
 pub use settings::{AutoSave, ColorMode, NewButton, Settings, Theme};
-use std::path::PathBuf;
+use std::{ffi::OsString, path::PathBuf};
 pub use themes::Palette;
 pub use workspaces::*;
 
@@ -185,14 +185,20 @@ pub enum Request {
     PrepareUpgrade,
     Activity(u64),
     Sidebar,
-    Reopen { id: u64, confirmed: bool },
+    Reopen {
+        id: u64,
+        confirmed: bool,
+    },
     Settings,
     SetSettings(Settings),
     Shells,
     CreateAgent(u64, AgentKind),
     Organize(Organize),
     Viewing(u64),
-    Archive { id: u64, confirmed: bool },
+    Archive {
+        id: u64,
+        confirmed: bool,
+    },
     TakeNotification,
     Activate(Activation),
     TakeActivation,
@@ -202,8 +208,14 @@ pub enum Request {
     CheckForUpdates,
     InstallUpdate(String),
     AddWorkspace(PathBuf),
-    ArchiveWorkspace { id: u64, confirmed: bool },
-    Remove { target: ListTarget, confirmed: bool },
+    ArchiveWorkspace {
+        id: u64,
+        confirmed: bool,
+    },
+    Remove {
+        target: ListTarget,
+        confirmed: bool,
+    },
     UndoRemove(u64),
     HistoryFolders,
     Conversations(u64),
@@ -214,6 +226,8 @@ pub enum Request {
     Diff(u64, Selection, String, String),
     Files,
     TerminalPath(u64, Vec<String>),
+    /// A desktop window opened, with the login exports it could read.
+    LoginEnvironment(Option<Vec<(OsString, OsString)>>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,6 +334,8 @@ pub enum Reply {
     Diff(Option<Diff>),
     Files,
     TerminalPath(Option<TerminalPath>),
+    /// The PATH agents start with, or None without the login exports.
+    LoginPath(Option<OsString>),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

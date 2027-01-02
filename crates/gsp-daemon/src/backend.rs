@@ -319,6 +319,7 @@ impl Terminals for Backend {
         command
             .args(adapter.query().ok_or(io::ErrorKind::Unsupported)?)
             .stdin(Stdio::null())
+            .envs(gsp_agents::environment::late().iter().cloned())
             .stderr(Stdio::null());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
@@ -378,18 +379,25 @@ impl Terminals for Backend {
                 workspace,
             );
         }
+        // herdr-core keeps the environment it started with. Its protocol carries UTF-8 only.
+        let mut variables: Vec<_> = gsp_agents::environment::late()
+            .iter()
+            .filter_map(|(key, value)| Some((key.to_str()?, value.to_str()?.to_owned())))
+            .filter(|(key, _)| !matches!(*key, "TERM" | "COLORTERM"))
+            .collect();
         if let Some(agent) = &session.agent {
             let adapter = gsp_agents::adapter(agent.kind)?;
             let program = adapter.launcher()?;
             if agent.restricted {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-            return rpc.run_with_env(&program, args, workspace, &adapter.environment()?);
+            variables.extend(adapter.environment()?);
+            return rpc.run_with_env(&program, args, workspace, &variables);
         }
         let program = selected.map_or_else(shell, |path| Ok(path.to_owned()))?;
         #[cfg(unix)]
         {
-            rpc.run_with_args(&program, &["-l"], workspace)
+            rpc.run_with_env(&program, &["-l"], workspace, &variables)
         }
         #[cfg(windows)]
         rpc.run(&program, workspace)

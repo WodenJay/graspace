@@ -1,5 +1,6 @@
 mod claude;
 mod codex;
+pub mod environment;
 mod history;
 mod launcher;
 mod opencode;

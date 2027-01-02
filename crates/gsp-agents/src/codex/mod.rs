@@ -100,7 +100,7 @@ impl Adapter for Codex {
     }
     fn history(&self, directory: Option<PathBuf>) -> Box<dyn History> {
         let home = directory.or_else(|| {
-            std::env::var_os("CODEX_HOME")
+            crate::environment::var_os("CODEX_HOME")
                 .filter(|s| !s.to_string_lossy().trim().is_empty())
                 .map(PathBuf::from)
                 .or_else(|| std::env::home_dir().map(|p| p.join(".codex")))

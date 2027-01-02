@@ -33,6 +33,7 @@ impl Git {
         let mut err = tempfile::tempfile()?;
         let mut child = command
             .current_dir(directory)
+            .envs(gsp_agents::environment::late().iter().cloned())
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("LC_ALL", "C")

@@ -192,6 +192,21 @@ impl Desktop {
             scroll: Default::default(),
         };
         desktop.show_updates(client.updates().ok(), cx);
+        let login = client.clone();
+        cx.spawn(async move |desktop, cx| {
+            let path = cx
+                .background_executor()
+                .spawn(async move { login.login_path() })
+                .await;
+            if let Ok(Some(path)) = path {
+                gsp_agents::environment::adopt(vec![("PATH".into(), path)]);
+                let _ = desktop.update(cx, |this, cx| {
+                    this.choices.refresh();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         if desktop.sidebar.current().is_some() {
             desktop.show(window, cx);
         } else {
