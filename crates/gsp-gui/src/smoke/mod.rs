@@ -380,6 +380,7 @@ pub async fn drive(
         window.render_frame(cx);
     })?;
     let mut header = None;
+    let mut height = None;
     let mut remembered = None;
     let mut held_button = MouseButton::Left;
     for step in steps {
@@ -516,6 +517,23 @@ pub async fn drive(
                 }
                 Ok(())
             })??,
+            "remember-height" | "same-height" => handle.update(cx, |_, w, cx| {
+                w.render_frame(cx);
+                let current = w
+                    .find(SharedString::from(value.to_owned()))
+                    .bounds()
+                    .size
+                    .height;
+                if op == "remember-height" {
+                    height = Some(current);
+                } else {
+                    ensure!(
+                        height == Some(current),
+                        "{value} height: {current:?}, expected {height:?}"
+                    );
+                }
+                Ok(())
+            })??,
             "above" => handle.update(cx, |_, w, cx| {
                 w.render_frame(cx);
                 let (a, b) = value.split_once(' ').context("expected two elements")?;
@@ -543,6 +561,18 @@ pub async fn drive(
                     );
                 })?;
             }
+            "diff-overscroll" => handle.update(cx, |_, w, cx| {
+                let bounds = |w: &Window| ["diff-back", "diff-code"].map(|id| w.find(id).bounds());
+                let before = bounds(w);
+                w.scroll("diff-code", ScrollDelta::Pixels(point(px(0.), px(66.))), cx);
+                // Another render would hide a one-frame jump at the top.
+                let after = bounds(w);
+                ensure!(
+                    before == after,
+                    "Diff moved on overscroll: {before:?} to {after:?}"
+                );
+                Ok(())
+            })??,
             "scroll" => {
                 let (target, delta) = value
                     .split_once(' ')

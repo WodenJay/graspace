@@ -118,7 +118,8 @@ impl Desktop {
         let state = diff.state.clone();
         let focus = page.back.clone();
         let back_height = px(30.);
-        let offset = diff.scroll.offset().y;
+        // Wheel deltas can exceed the scroll range until GPUI lays out the container.
+        let offset = scroll.offset().y.clamp(-scroll.max_offset().y, px(0.));
         let back = div()
             .id("diff-back")
             .keyboard(c)

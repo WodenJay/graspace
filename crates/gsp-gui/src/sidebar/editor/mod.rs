@@ -20,6 +20,7 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -32,6 +33,7 @@ struct Row {
     folder: bool,
     ignored: bool,
     chooser: bool,
+    message: Option<&'static str>,
     status: Option<FileStatus>,
 }
 
@@ -43,6 +45,7 @@ impl Row {
             folder: true,
             ignored: false,
             chooser: false,
+            message: None,
             status: None,
         }
     }
@@ -68,7 +71,8 @@ pub(super) struct Browser {
     reveal: Option<Key>,
     naming: Option<manage::Naming>,
     moving: Option<Key>,
-    scroll: UniformListScrollHandle,
+    sizes: Rc<Vec<Size<Pixels>>>,
+    scroll: base::VirtualListScrollHandle,
     focus: FocusHandle,
     segments: [FocusHandle; 2],
     tabs: OpenFiles,
@@ -94,7 +98,8 @@ impl Browser {
             reveal: None,
             naming: None,
             moving: None,
-            scroll: Default::default(),
+            sizes: Rc::default(),
+            scroll: base::VirtualListScrollHandle::new(),
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             segments: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
             tabs: Default::default(),
@@ -124,6 +129,7 @@ impl Browser {
             self.selected = index;
             self.reveal_row(index);
         }
+        self.sizes = tree::row_sizes(&rows);
         self.rows = rows;
         if let Some(n) = &mut self.naming {
             if let Some(i) = self.rows.iter().position(|r| r.key == n.key && !r.chooser) {
@@ -239,16 +245,25 @@ impl Request {
             .rev()
             .map(|(id, name)| Row::root(*id, name))
             .collect();
-        while let Some(row) = stack.pop() {
+        while let Some(mut row) = stack.pop() {
             if row.folder && self.expanded.contains(&row.key) {
                 let (id, path) = &row.key;
-                if let Ok(entries) = files.list(*id, &resolve(&row.key).1) {
+                let entries = files.list(*id, &resolve(&row.key).1);
+                if path.as_os_str().is_empty() {
+                    row.message = match &entries {
+                        Ok(items) if items.is_empty() => Some("Empty"),
+                        Err(_) => Some("Unavailable"),
+                        _ => None,
+                    };
+                }
+                if let Ok(entries) = entries {
                     stack.extend(entries.into_iter().rev().map(|e| Row {
                         key: (*id, path.join(&e.name)),
                         name: e.name,
                         folder: e.folder,
                         ignored: row.ignored || e.ignored,
                         chooser: false,
+                        message: None,
                         status: e.status,
                     }));
                 }
@@ -400,6 +415,16 @@ impl Desktop {
             return;
         }
         let client = self.client.clone();
+        let mut playground = browser
+            .directories
+            .get(&gsp_core::PLAYGROUND)
+            .filter(|_| {
+                self.sidebar.temporary_playground
+                    && browser
+                        .expanded
+                        .contains(&(gsp_core::PLAYGROUND, PathBuf::new()))
+            })
+            .cloned();
         let mut req = Request {
             roots: browser.roots.clone(),
             expanded: browser.expanded.clone(),
@@ -415,11 +440,17 @@ impl Desktop {
             let mut connection = None;
             loop {
                 let reader = client.clone();
+                let playground = playground.take();
                 let (next, req_back, result) = cx
                     .background_executor()
                     .spawn(async move {
                         let result = (|| {
                             if connection.is_none() {
+                                if let Some(dir) = playground {
+                                    // Before the first session there may be nothing to watch.
+                                    // Listing below reports an unavailable root on failure.
+                                    let _ = std::fs::create_dir_all(dir);
+                                }
                                 connection = Some(reader.files()?);
                             } else if let Some(files) = &mut connection
                                 && !files.changed()?

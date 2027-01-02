@@ -98,8 +98,9 @@ impl Desktop {
                 this.choose_tree(id, w, cx);
             }));
         div()
+            .w_full()
             .pl(px(space::SECTION + space::TIGHT))
-            .h(px(self.editor.row_height()))
+            .h_full()
             .flex()
             .items_center()
             .child(
