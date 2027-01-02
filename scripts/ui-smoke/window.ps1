@@ -40,7 +40,8 @@ function Invoke-Window([string[]]$Steps, [string]$Size, [switch]$UpgradeReopen, 
         $stderr = $process.StandardError.ReadToEndAsync()
         foreach ($step in $Steps) { $process.StandardInput.WriteLine($step) }
         $process.StandardInput.Close()
-        if (!$process.WaitForExit(60000)) { throw 'GUI timed out' }
+        # Long scenarios such as graph pass 60s while other worktrees build.
+        if (!$process.WaitForExit(180000)) { throw 'GUI timed out' }
         if ($UpgradeReopen) {
             if (!$process.ExitCode -or (Test-Path "$screenshots/rollback.png")) {
                 throw 'The installer must handle a failed reopen without an error window'
