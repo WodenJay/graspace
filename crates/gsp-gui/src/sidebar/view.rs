@@ -606,7 +606,12 @@ impl Render for Desktop {
         let colors = self.colors();
         self.update_viewing(window);
         self.scroll_drag(window, cx);
-        let mut layer = div().size_full().flex().flex_col().track_focus(&self.focus);
+        let mut layer = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus)
+            .child(self.track_clicks(cx));
         let mut opacity = 1.;
         if let Some((old, started)) = self.theme_fade {
             let t = started.elapsed().as_secs_f32() / crate::tokens::FADE.as_secs_f32();

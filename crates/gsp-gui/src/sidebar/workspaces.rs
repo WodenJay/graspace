@@ -48,6 +48,24 @@ fn button(id: String, name: &str) -> component::button::Button {
 }
 
 impl Desktop {
+    /// Forgets the clicked row when a new series of clicks starts, even on a menu or
+    /// dialog above the window's content, which hides the press from its elements.
+    pub(super) fn track_clicks(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.weak_entity();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.click_count == 1 {
+                        let _ = view.update(cx, |this, _| this.clicked = None);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
     pub(super) fn organize(&mut self, change: Organize, cx: &mut Context<Self>) {
         self.send(Command::Organize(change), cx);
     }
@@ -464,10 +482,13 @@ impl Desktop {
                 }),
             )
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                if e.click_count() == 2 {
-                    this.rename(id, w, cx)
-                } else {
-                    this.open(id, w, cx);
+                // The first click can reorder the rows, putting another one under the pointer.
+                match this.clicked {
+                    Some(first) if e.click_count() > 1 => this.rename(first, w, cx),
+                    _ => {
+                        this.clicked = Some(id);
+                        this.open(id, w, cx);
+                    }
                 }
             }))
             .into_any_element()

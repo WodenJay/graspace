@@ -68,6 +68,8 @@ pub struct Desktop {
     search_focus: FocusHandle,
     toggle_focus: FocusHandle,
     row_focus: Option<(ElementId, FocusHandle)>,
+    /// The session whose row got the first click of the current series.
+    clicked: Option<u64>,
     leaving_menu: Option<menus::Menu>,
     leaving_quick: Option<browse::Quick>,
     hidden: bool,
@@ -164,6 +166,7 @@ impl Desktop {
             search_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             toggle_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             row_focus: None,
+            clicked: None,
             leaving_menu: None,
             leaving_quick: None,
             hidden: false,
@@ -711,5 +714,65 @@ mod tests {
             assert!(desktop.sidebar.quick().is_none());
             assert!(desktop.pane_focus(cx).is_focused(window));
         });
+    }
+
+    #[cfg(feature = "ui-smoke")]
+    #[gpui_kit::test]
+    fn a_double_click_renames_the_session_clicked_first(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{
+            MouseButton, MouseDownEvent, MouseUpEvent, VisualContext as _, point, px,
+            test::TestWindowExt as _,
+        };
+
+        let (desktop, mut cx) = offline(list(&[(1, "a"), (2, "b")]), cx);
+        let row = cx.update(|window, cx| {
+            // Rows glide to a new place; the test clock would leave them on the way.
+            cx.set_reduce_motion(true);
+            window.render_frame(cx);
+            point(px(100.), window.find("pin-2").bounds().center().y)
+        });
+        let outside = point(px(600.), px(300.));
+        let click = |cx: &mut gpui_kit::VisualTestContext, position, click_count| {
+            let button = MouseButton::Left;
+            cx.simulate_event(MouseDownEvent {
+                position,
+                button,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(MouseUpEvent {
+                position,
+                button,
+                click_count,
+                ..Default::default()
+            });
+        };
+        let state = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update_window_entity(&desktop, |desktop, _, _| {
+                let open = desktop.sidebar.current().map(|row| row.session.id);
+                (open, desktop.sidebar.rename().map(|(id, _)| *id))
+            })
+        };
+
+        click(&mut cx, row, 1);
+        assert_eq!(state(&mut cx), (Some(2), None));
+        // Opening b moves it above a, which is now under the pointer.
+        cx.update_window_entity(&desktop, |desktop, window, cx| {
+            desktop.refresh(list(&[(2, "b"), (1, "a")]), None, window, cx);
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+        click(&mut cx, row, 2);
+        assert_eq!(state(&mut cx), (Some(2), Some(2)));
+        click(&mut cx, row, 3);
+        assert_eq!(state(&mut cx), (Some(2), Some(2)));
+
+        // A first click elsewhere ends the pair: the next one only opens its own row.
+        cx.update_window_entity(&desktop, |desktop, _, cx| {
+            desktop.sidebar.close_rename();
+            cx.notify();
+        });
+        click(&mut cx, outside, 1);
+        click(&mut cx, row, 2);
+        assert_eq!(state(&mut cx), (Some(1), None));
     }
 }
