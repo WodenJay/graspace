@@ -143,6 +143,21 @@ impl Records {
         self.rows.iter().find(|row| row.terminal == terminal)
     }
 
+    /// The sessions a conversation belongs to. Data from earlier versions can
+    /// have several.
+    pub fn holding(
+        &self,
+        conversation: &(gsp_core::AgentKind, String),
+        is_live: impl Fn(&Session) -> bool,
+    ) -> impl Iterator<Item = &Session> {
+        self.rows.iter().filter(move |row| {
+            row.agent.as_ref().is_some_and(|a| {
+                // While it points elsewhere, its terminal shows another conversation.
+                a.key().as_ref() == Some(conversation) && !(a.duplicate.is_some() && is_live(row))
+            })
+        })
+    }
+
     pub fn label(&self, id: u64) -> Label {
         self.organization.label(id)
     }
@@ -391,11 +406,24 @@ impl Records {
         let Some(source) = find(&|row| row.terminal == terminal) else {
             return;
         };
+        let matches = |agent: &Agent| {
+            agent.kind == incoming.kind && agent.conversation == incoming.conversation
+        };
+        // Unless another terminal shows it, the conversation stays in its row
+        // even if an older row has it too.
         let target = find(&|row| {
-            row.agent
-                .as_ref()
-                .is_some_and(|a| a.kind == incoming.kind && a.conversation == incoming.conversation)
-        });
+            row.terminal != terminal
+                && is_live(&row.terminal)
+                && row
+                    .agent
+                    .as_ref()
+                    .is_some_and(|a| matches(a) && a.duplicate.is_none())
+        })
+        .or_else(|| {
+            let current = self.rows[source].agent.as_ref();
+            current.is_some_and(matches).then_some(source)
+        })
+        .or_else(|| find(&|row| row.agent.as_ref().is_some_and(matches)));
         let Some(current) = &mut self.rows[source].agent else {
             return;
         };

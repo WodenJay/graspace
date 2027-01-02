@@ -190,31 +190,23 @@ impl<B: Terminals> Sessions<B> {
     ) -> io::Result<Session> {
         use crate::records::directory_key;
         use gsp_core::Failure::ConversationNotFound;
-        if self
-            .records
-            .removed_conversations()
-            .contains(&(kind, id.clone()))
-        {
+        let conversation = (kind, id);
+        if self.records.removed_conversations().contains(&conversation) {
             return Err(ConversationNotFound.into());
         }
         let directory = self.records.workspace(workspace_id)?.directory;
-        if let Some(row) = self
+        let live = self.backend.live()?;
+        let is_live = |row: &Session| live.contains_key(&row.terminal);
+        // A running one wins, so that its conversation is never started twice.
+        let existing = self
             .records
-            .rows()
-            .iter()
-            .rev()
-            .find(|row| {
-                row.workspace_id == workspace_id
-                    && row.agent.as_ref().is_some_and(|a| {
-                        a.kind == kind
-                            && a.duplicate.is_none()
-                            && a.conversation.as_ref() == Some(&id)
-                    })
-            })
-            .cloned()
-        {
+            .holding(&conversation, is_live)
+            .max_by_key(|row| (is_live(row), row.workspace_id == workspace_id))
+            .cloned();
+        if let Some(row) = existing {
             // The Playground can have sessions left over from a previous directory.
             if workspace_id == gsp_core::PLAYGROUND
+                && row.workspace_id == workspace_id
                 && directory_key(&row.workspace)? != directory_key(&directory)?
             {
                 return Err(ConversationNotFound.into());
@@ -223,6 +215,7 @@ impl<B: Terminals> Sessions<B> {
             return Ok(row);
         }
 
+        let (kind, id) = conversation;
         // Preserve the original directory spelling for the agent's resume lookup.
         let key = directory_key(&directory)?;
         let (workspace, row) = history.find(&key, kind, &id).ok_or(ConversationNotFound)?;
