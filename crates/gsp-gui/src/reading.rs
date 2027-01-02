@@ -1,9 +1,14 @@
-use crate::{attachment::Input, keys::command, pane::Pane};
+use crate::{
+    attachment::Input,
+    keys::command,
+    pane::Pane,
+    pointer::{Act, Pointer},
+};
 use gpui_kit::{
     App, Context, Div, InteractiveElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Styled, div, point, px,
 };
-use gsp_terminal::{MouseAction as Action, MouseButton as Button, MouseMods};
+use gsp_terminal::{MouseButton as Button, MouseMods};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -33,16 +38,12 @@ pub struct Reading {
     pub query: Option<String>,
     pub matches: Option<(usize, usize)>,
     wheel: Point<f32>,
-    local: bool,
-    captured: Option<MouseButton>,
-    drag: Option<(u16, u16)>,
     pub hover: Option<(u16, u16)>,
     pub linked: bool,
     pub lookup: Option<gpui_kit::Task<()>>,
 }
 impl Pane {
-    pub fn select_all(&mut self) {
-        self.reading.drag = None;
+    pub fn select_all(&self) {
         self.terminal.send(Input::SelectAll);
     }
 
@@ -67,7 +68,6 @@ impl Pane {
     /// Shows the next match, or the previous one. Without a query, clears them.
     pub fn find(&mut self, back: bool, cx: &mut Context<Self>) {
         let query = self.reading.query.clone().unwrap_or_default();
-        self.reading.drag = None;
         self.terminal.send(Input::Find { query, back });
         cx.notify();
     }
@@ -102,31 +102,24 @@ impl Pane {
         cx.notify();
     }
 
-    fn report(&self, action: Action, button: Option<Button>, pos: Point<Pixels>, m: Modifiers) {
-        let (x, y) = self.relative(pos);
+    fn point(&self, act: Act, pos: Point<Pixels>, m: Modifiers) {
         let mut mods = MouseMods::empty();
         mods.set(MouseMods::CTRL, m.control);
         mods.set(MouseMods::ALT, m.alt);
         mods.set(MouseMods::SUPER, m.platform);
-        self.terminal.send(Input::Mouse(action, button, mods, x, y));
+        mods.set(MouseMods::SHIFT, m.shift);
+        self.terminal.send(Input::Pointer(Pointer {
+            cell: self.cell_at(pos),
+            position: self.relative(pos),
+            mods,
+            act,
+        }));
     }
-    fn release(&mut self, event: &MouseUpEvent) {
-        if event.button == MouseButton::Left
-            && self.reading.drag.take().is_some()
-            && self.copy_on_select
-        {
-            self.terminal.send(Input::CopySelection);
+    fn release(&self, event: &MouseUpEvent) {
+        if let Some(button) = button(event.button) {
+            let copy = self.copy_on_select;
+            self.point(Act::Up { button, copy }, event.position, event.modifiers);
         }
-        if self.reading.captured == Some(event.button) {
-            self.reading.captured = None;
-            self.report(
-                Action::Release,
-                button(event.button),
-                event.position,
-                event.modifiers,
-            );
-        }
-        self.reading.local = self.reading.drag.is_some();
     }
     pub fn surface(&self, cx: &mut Context<Self>) -> Div {
         let mut div = div()
@@ -135,20 +128,15 @@ impl Pane {
             .flex()
             .overflow_hidden()
             .on_any_mouse_down(cx.listener(|pane, e: &MouseDownEvent, _, _| {
-                let (x, y) = pane.cell_at(e.position);
-                if e.button == MouseButton::Left {
-                    pane.reading.drag = None;
-                }
-                let link = command(e.modifiers) && e.button == MouseButton::Left;
-                pane.reading.local = link || e.modifiers.shift || !pane.frame.mouse_tracking;
-                if link {
+                let Some(button) = button(e.button) else {
+                    return;
+                };
+                if command(e.modifiers) && button == Button::Left {
+                    let (x, y) = pane.cell_at(e.position);
                     pane.terminal.send(Input::Link(x, y, true));
-                } else if !pane.reading.local {
-                    pane.reading.captured = Some(e.button);
-                    pane.report(Action::Press, button(e.button), e.position, e.modifiers);
-                } else if e.button == MouseButton::Left {
-                    pane.reading.drag = Some((x, y));
-                    pane.terminal.send(Input::Press(x, y, e.click_count));
+                } else {
+                    let clicks = e.click_count;
+                    pane.point(Act::Down { button, clicks }, e.position, e.modifiers);
                 }
             }))
             .on_modifiers_changed(cx.listener(
@@ -161,22 +149,8 @@ impl Pane {
                 let hover =
                     (command(e.modifiers) && !e.dragging()).then(|| pane.cell_at(e.position));
                 pane.hover_link(hover, cx);
-                if let Some(last) = pane.reading.drag
-                    && e.dragging()
-                {
-                    let cell = pane.cell_at(e.position);
-                    if cell != last {
-                        pane.terminal.send(Input::Drag(cell.0, cell.1));
-                        pane.reading.drag = Some(cell);
-                    }
-                } else if pane.frame.mouse_tracking && !pane.reading.local && !e.modifiers.shift {
-                    pane.report(
-                        Action::Motion,
-                        e.pressed_button.and_then(button),
-                        e.position,
-                        e.modifiers,
-                    );
-                }
+                let pressed = e.pressed_button.and_then(button);
+                pane.point(Act::Move { pressed }, e.position, e.modifiers);
             }))
             .on_scroll(cx.listener(|pane, e: &ScrollEvent, _, _| {
                 pane.reading.wheel += match e.delta {
@@ -189,31 +163,14 @@ impl Pane {
                 let dx = pane.reading.wheel.x.trunc() as isize;
                 let dy = pane.reading.wheel.y.trunc() as isize;
                 pane.reading.wheel -= point(dx as f32, dy as f32);
-                if pane.frame.mouse_tracking && !e.modifiers.shift {
-                    for (n, positive, negative) in [
-                        (dy, Button::Four, Button::Five),
-                        (dx, Button::Six, Button::Seven),
-                    ] {
-                        let button = if n > 0 { positive } else { negative };
-                        for _ in 0..n.unsigned_abs() {
-                            pane.report(Action::Press, Some(button), e.position, e.modifiers);
-                        }
-                    }
-                } else if dy != 0 {
-                    pane.terminal.send(Input::Scroll(-dy));
+                if (dx, dy) != (0, 0) {
+                    pane.point(Act::Wheel(dx, dy), e.position, e.modifiers);
                 }
             }));
         for b in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
             div = div
                 .on_mouse_up(b, cx.listener(|pane, e, _, _| pane.release(e)))
-                .on_mouse_up_out(
-                    b,
-                    cx.listener(|pane, e, _, _| {
-                        if pane.reading.captured.is_some() || pane.reading.local {
-                            pane.release(e)
-                        }
-                    }),
-                );
+                .on_mouse_up_out(b, cx.listener(|pane, e, _, _| pane.release(e)));
         }
         if self.reading.linked {
             div.cursor_pointer()

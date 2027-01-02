@@ -8,6 +8,7 @@ mod keys;
 mod mac_menu;
 mod pane;
 mod pane_input;
+mod pointer;
 mod reading;
 mod render;
 mod scrollbar;

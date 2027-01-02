@@ -1,9 +1,13 @@
 //! Owns the terminal behind a pane: its saved output, its program and what the
 //! user does to it. A pane sends inputs and takes events.
-use crate::{reading::Metrics, shell};
+use crate::{
+    pointer::{Gestures, Outcome, Pointer},
+    reading::Metrics,
+    shell,
+};
 use gsp_core::{Session, Theme};
 use gsp_herdr_client::{Connection, Output};
-use gsp_terminal::{Frame, KeyPress, MouseAction, MouseButton, MouseMods, Screen, ScrollTarget};
+use gsp_terminal::{Frame, KeyPress, Screen, ScrollTarget};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -40,12 +44,8 @@ pub enum Input {
         back: bool,
     },
     Link(u16, u16, bool),
-    Press(u16, u16, usize),
-    Drag(u16, u16),
-    CopySelection,
-    Scroll(isize),
+    Pointer(Pointer),
     ScrollTo(ScrollTarget),
-    Mouse(MouseAction, Option<MouseButton>, MouseMods, f32, f32),
 }
 
 pub enum Event {
@@ -217,6 +217,7 @@ impl Viewer for Herdr {
 /// Ctrl+C copies or interrupts, so the unsent line is counted here too.
 struct Decoder {
     screen: Screen,
+    gestures: Gestures,
     draft: Draft,
     latest: Latest,
     events: Sender<Event>,
@@ -232,6 +233,7 @@ impl Decoder {
         screen.set_theme(theme)?;
         Ok(Self {
             screen,
+            gestures: Gestures::default(),
             draft: Draft::default(),
             latest,
             events,
@@ -247,11 +249,11 @@ impl Decoder {
     }
 
     fn show_saved(mut self, inputs: Receiver<Input>) -> Result<()> {
+        self.gestures.ended = true;
         loop {
             if let Some(mut frame) = self.screen.frame()? {
                 frame.cursor = None;
                 frame.input_position = None;
-                frame.mouse_tracking = false;
                 self.publish(frame);
             }
             let Ok(input) = inputs.recv() else {
@@ -340,11 +342,14 @@ impl Decoder {
                 self.draft.image();
                 return self.typed(keys);
             }
-            Input::CopySelection => {
-                if let Some(text) = screen.copy()?.filter(|text| !text.is_empty()) {
-                    self.report(Event::Copied(text));
+            Input::Pointer(pointer) => match self.gestures.handle(screen, pointer)? {
+                Outcome::Send(bytes) => return Ok(bytes),
+                Outcome::CopySelection => {
+                    if let Some(text) = screen.copy()?.filter(|text| !text.is_empty()) {
+                        self.report(Event::Copied(text));
+                    }
                 }
-            }
+            },
             Input::CopyOrInterrupt => {
                 if let Some(text) = screen.copy()? {
                     if !cfg!(target_os = "macos") {
@@ -363,12 +368,19 @@ impl Decoder {
             Input::Resize((cols, rows), metrics) => {
                 screen.resize(cols, rows, metrics.width as u32, metrics.height as u32)?
             }
-            Input::SelectAll => screen.select_all()?,
+            Input::SelectAll => {
+                self.gestures.stop_selecting();
+                screen.select_all()?
+            }
             Input::Find { query, back } => {
+                self.gestures.stop_selecting();
                 let matches = screen.find(&query, back)?;
                 self.report(Event::Matches(matches));
             }
             Input::Link(x, y, open) => {
+                if open {
+                    self.gestures.open_link();
+                }
                 if let Some(url) = screen.link(x, y)? {
                     if open {
                         self.report(Event::Link(url));
@@ -380,16 +392,7 @@ impl Decoder {
                     }));
                 }
             }
-            Input::Press(x, y, clicks) => screen.press(x, y, clicks)?,
-            Input::Drag(x, y) => screen.drag(x, y)?,
             Input::ScrollTo(target) => screen.scroll_to(target)?,
-            // A program that handles the mouse itself hears about these.
-            Input::Scroll(lines) => return Ok(screen.wheel(lines)?.unwrap_or_default()),
-            Input::Mouse(action, button, mods, x, y) => {
-                return Ok(screen
-                    .mouse(action, button, mods, x, y)?
-                    .unwrap_or_default());
-            }
         }
         Ok(vec![])
     }
@@ -435,8 +438,12 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::{self, Act, Platform, State};
+    use crate::{
+        keys::{self, Act, Platform, State},
+        pointer,
+    };
     use gpui_kit::{KeyDownEvent, Keystroke};
+    use gsp_terminal::{MouseButton, MouseMods};
     use std::collections::VecDeque;
 
     const MACOS: bool = cfg!(target_os = "macos");
@@ -473,6 +480,38 @@ mod tests {
             Act::Send(key) => Input::Key(key),
             act => panic!("{keys}: {act:?}"),
         }
+    }
+
+    fn pointer(mods: MouseMods, cell: (u16, u16), act: pointer::Act) -> Input {
+        Input::Pointer(Pointer {
+            cell,
+            position: (
+                f32::from(cell.0) * METRICS.width,
+                f32::from(cell.1) * METRICS.height,
+            ),
+            mods,
+            act,
+        })
+    }
+
+    fn down(button: MouseButton) -> pointer::Act {
+        pointer::Act::Down { button, clicks: 1 }
+    }
+
+    fn up(button: MouseButton) -> pointer::Act {
+        pointer::Act::Up { button, copy: true }
+    }
+
+    fn drag(button: MouseButton) -> pointer::Act {
+        pointer::Act::Move {
+            pressed: Some(button),
+        }
+    }
+
+    /// Returns what a program that tracks the mouse received.
+    fn gesture(decoder: &mut Decoder, inputs: Vec<Input>) -> String {
+        let bytes = inputs.into_iter().map(|i| decoder.handle(i).unwrap());
+        String::from_utf8(bytes.flatten().collect()).unwrap()
     }
 
     fn text(text: &str) -> Input {
@@ -593,7 +632,13 @@ mod tests {
     fn copying_sends_nothing_and_keeps_the_unsent_line() {
         let (mut decoder, events) = decoder("selected");
         decoder.handle(text("ls")).unwrap();
-        decoder.handle(Input::Press(1, 0, 2)).unwrap();
+        let double = pointer::Act::Down {
+            button: MouseButton::Left,
+            clicks: 2,
+        };
+        decoder
+            .handle(pointer(MouseMods::empty(), (1, 0), double))
+            .unwrap();
         assert!(decoder.handle(press(COPY)).unwrap().is_empty());
         assert!(matches!(&events.take()[..], [Event::Copied(text)] if text == "selected"));
         assert_eq!(decoder.screen.copy().unwrap().is_some(), MACOS);
@@ -627,6 +672,40 @@ mod tests {
     }
 
     #[test]
+    fn a_program_hears_each_button_it_was_given_come_up() {
+        use MouseButton::{Left, Right};
+        let (mut decoder, _events) = decoder("\x1b[?1002h\x1b[?1006h");
+        decoder.handle(Input::Resize((20, 2), METRICS)).unwrap();
+        let at = |act| pointer(MouseMods::empty(), (1, 0), act);
+        let received = gesture(
+            &mut decoder,
+            vec![at(down(Left)), at(down(Right)), at(up(Right)), at(up(Left))],
+        );
+        assert_eq!(received, "\x1b[<0;2;1M\x1b[<2;2;1M\x1b[<2;2;1m\x1b[<0;2;1m");
+    }
+
+    #[test]
+    fn a_selection_stays_the_users_when_the_program_starts_tracking() {
+        use MouseButton::Left;
+        let (mut decoder, events) = decoder("selected");
+        let at = |x, act| pointer(MouseMods::empty(), (x, 0), act);
+        let mut received = gesture(&mut decoder, vec![at(0, down(Left))]);
+        decoder.screen.write(b"\x1b[?1003h\x1b[?1006h");
+        received += &gesture(&mut decoder, vec![at(5, drag(Left)), at(5, up(Left))]);
+        assert_eq!(received, "");
+        assert!(matches!(&events.take()[..], [Event::Copied(text)] if text == "select"));
+    }
+
+    #[test]
+    fn a_link_click_never_reaches_the_program() {
+        use MouseButton::Left;
+        let (mut decoder, _events) = decoder("\x1b[?1003h\x1b[?1006hhttps://a.test");
+        let at = |x, act| pointer(MouseMods::CTRL, (x, 0), act);
+        let click = vec![Input::Link(1, 0, true), at(4, drag(Left)), at(4, up(Left))];
+        assert_eq!(gesture(&mut decoder, click), "");
+    }
+
+    #[test]
     fn select_all_includes_scrollback_without_sending_input() {
         let (mut decoder, _events) = decoder("first\r\nsecond\r\nthird");
         assert!(decoder.handle(Input::SelectAll).unwrap().is_empty());
@@ -639,8 +718,9 @@ mod tests {
     #[test]
     fn alternate_scroll_sends_arrow_keys() {
         let (mut decoder, _events) = decoder("");
-        let scroll = |decoder: &mut Decoder, lines| {
-            String::from_utf8(decoder.handle(Input::Scroll(lines)).unwrap()).unwrap()
+        let scroll = |decoder: &mut Decoder, lines: isize| {
+            let wheel = pointer::Act::Wheel(0, -lines);
+            gesture(decoder, vec![pointer(MouseMods::SHIFT, (0, 0), wheel)])
         };
         let max = |decoder: &mut Decoder| decoder.screen.frame().unwrap().unwrap().scrollbar.max;
         assert_eq!(scroll(&mut decoder, -1), "");

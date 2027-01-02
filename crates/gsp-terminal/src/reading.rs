@@ -23,6 +23,10 @@ impl Screen {
         Ok(None)
     }
 
+    pub fn tracks_mouse(&self) -> Result<bool> {
+        Ok(self.terminal.is_mouse_tracking()?)
+    }
+
     /// None means local handling; captured events can produce zero bytes.
     pub fn mouse(
         &mut self,

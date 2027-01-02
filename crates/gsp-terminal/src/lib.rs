@@ -51,7 +51,6 @@ pub struct Frame {
     pub rows: Vec<Arc<Vec<Cell>>>,
     pub images: Vec<Image>,
     pub cursor: Option<Cursor>,
-    pub mouse_tracking: bool,
     pub input_position: Option<(u16, u16)>,
     pub background: u32,
 }
@@ -409,7 +408,6 @@ impl Renderer {
             },
             max,
         };
-        self.cached.mouse_tracking = terminal.is_mouse_tracking()?;
         self.cached.background = rgb(colors.background);
         // Full-screen programs may hide the cursor while still accepting text.
         self.cached.input_position = cursor
