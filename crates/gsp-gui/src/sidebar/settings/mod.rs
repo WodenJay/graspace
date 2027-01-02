@@ -128,6 +128,7 @@ pub(super) struct Page {
     sections: [FocusHandle; SECTIONS.len()],
     modes: [FocusHandle; MODES.len()],
     return_to_sidebar: bool,
+    shell_missing: bool,
 }
 
 fn preview(theme: Theme) -> Div {
@@ -220,6 +221,7 @@ impl Desktop {
         }
         self.apply_editor_settings(&next, window, cx);
         self.settings = next;
+        self.check_shell();
         self.refresh_theme(old, cx);
         cx.notify();
         cx.refresh_windows();
@@ -280,9 +282,19 @@ impl Desktop {
             sections,
             modes,
             return_to_sidebar: window.last_input_was_keyboard(),
+            shell_missing: false,
         };
         self.sidebar.open_settings(page);
+        self.check_shell();
         cx.notify();
+    }
+
+    /// Kept out of rendering, which must not wait for the disk.
+    pub(super) fn check_shell(&mut self) {
+        if let Some(page) = self.sidebar.settings_mut() {
+            let shell = self.settings.shell.as_ref();
+            page.shell_missing = shell.is_some_and(|p| !gsp_daemon::executable(p));
+        }
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -636,21 +648,30 @@ impl Desktop {
                 .and_then(|p| p.file_name())
                 .map_or_else(|| "Default".into(), |p| p.to_string_lossy().into_owned())
         };
+        let missing = self.sidebar.settings().is_some_and(|p| p.shell_missing);
+        let mut current = label(&self.settings.shell);
+        if missing {
+            current.push_str(" (Missing)");
+        }
         dropdown(
             "shell-menu",
-            picker(self.colors(), "shell", label(&self.settings.shell), None),
+            picker(self.colors(), "shell", current.clone(), None),
             move |mut menu, _, cx| {
                 let this = view.read(cx);
                 for path in std::iter::once(None).chain(this.shells.iter().cloned().map(Some)) {
                     let view = view.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label(&path))
-                            .checked(path == this.settings.shell)
-                            .on_click(move |_, _, cx| {
-                                let path = path.clone();
-                                view.update(cx, |this, cx| this.change(move |s| s.shell = path, cx))
-                            }),
-                    );
+                    let chosen = path == this.settings.shell;
+                    let name = if chosen {
+                        current.clone()
+                    } else {
+                        label(&path)
+                    };
+                    menu = menu.item(PopupMenuItem::new(name).checked(chosen).on_click(
+                        move |_, _, cx| {
+                            let path = path.clone();
+                            view.update(cx, |this, cx| this.change(move |s| s.shell = path, cx))
+                        },
+                    ));
                 }
                 let view = view.clone();
                 menu.scrollable(true).separator().item(

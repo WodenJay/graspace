@@ -103,7 +103,8 @@ pub fn load(home: &Path) -> io::Result<Settings> {
     .unwrap_or_default())
 }
 
-fn executable(path: &Path) -> bool {
+/// Whether this can be chosen as the shell.
+pub fn executable(path: &Path) -> bool {
     if !path.is_absolute() || !path.is_file() {
         return false;
     }
@@ -129,8 +130,11 @@ fn valid(value: &Settings) -> bool {
         && value.light_theme.light()
 }
 
-pub fn store(home: &Path, value: &Settings) -> io::Result<()> {
-    if value.shell.as_ref().is_some_and(|p| !executable(p)) || !valid(value) {
+pub fn store(home: &Path, saved: &Settings, value: &Settings) -> io::Result<()> {
+    // Every change sends all settings, so a shell uninstalled since it was chosen comes along.
+    let unusable =
+        value.shell != saved.shell && value.shell.as_ref().is_some_and(|p| !executable(p));
+    if unusable || !valid(value) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let bytes = [FORMAT, &serde_json::to_vec(value)?].concat();
