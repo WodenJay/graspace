@@ -271,13 +271,41 @@ pub fn check() -> io::Result<()> {
     assert_eq!(fs::read(root.join(path))?, b"\xc4\xe3\xba\xc3\r\n");
     files.save(id, path, &doc, "你好\nx\n", doc.revision)?;
     assert_eq!(fs::read(root.join(path))?, b"\xc4\xe3\xba\xc3\r\nx\r\n");
+    for (bytes, text) in [
+        (&b"// f\xfcr die Gr\xf6\xdfe\n"[..], "// für die Größe\n"),
+        (b"cr\xe9\xe9e", "créée"),
+        (b"se\xf1or\xeda", "señoría"),
+        (b"\x90\xdd\x92\xe8\x83t\x83@\x83C\x83\x8b", "設定ファイル"),
+        // One character alone could come from several encodings.
+        (b"// \xd6\xd0", "// 中"),
+    ] {
+        fs::write(root.join(path), bytes)?;
+        let content = files.open(id, path)?;
+        assert!(
+            matches!(&content, FileContent::ReadOnly(shown, ..) if shown == text),
+            "{text}: {content:?}"
+        );
+    }
+    for (bytes, text) in [
+        (&b"\xb2\xe2\xca\xd4"[..], "测试"),
+        (b"\xb5\xc7\xc2\xbc", "登录"),
+        (b"// \xbc\xc6\xcb\xe3\xd7\xdc\xba\xcd", "// 计算总和"),
+    ] {
+        fs::write(root.join(path), bytes)?;
+        let content = files.open(id, path)?;
+        assert!(
+            matches!(&content, FileContent::Text(doc) if doc.text == text),
+            "{text}: {content:?}"
+        );
+    }
     // Replacement characters expand past the normal IPC frame limit.
-    fs::write(root.join(path), vec![0xff; 6 * 1024 * 1024])?;
+    let broken = [b"\xef\xbb\xbf".to_vec(), vec![0xff; 6 * 1024 * 1024]].concat();
+    fs::write(root.join(path), broken)?;
     assert!(
-        matches!(files.open(id, path)?, FileContent::ReadOnly(text) if text.len() > 16 * 1024 * 1024)
+        matches!(files.open(id, path)?, FileContent::ReadOnly(text, ..) if text.len() > 16 * 1024 * 1024)
     );
     fs::write(root.join(path), b"abc\xff")?;
-    assert!(matches!(files.open(id, path)?, FileContent::ReadOnly(_)));
+    assert!(matches!(files.open(id, path)?, FileContent::ReadOnly(..)));
     fs::write(root.join(path), "revised")?;
     assert_eq!(rows[4].status, Some(gsp_core::FileStatus::New));
     assert_eq!(rows[3].status, None);

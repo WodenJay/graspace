@@ -2,12 +2,12 @@ foreach ($theme in 'dark','light') {
     Set-Content "$fixture/Graspace/menus.rs" (1..200 | ForEach-Object { "// menus line $_" })
     Set-Content "$fixture/Graspace/keys.rs" '// keys'
     Set-Content "$fixture/Graspace/tokens.rs" '// tokens'
-    [IO.File]::WriteAllBytes("$fixture/Graspace/lossy.txt", [byte[]]@(65,255))
+    [IO.File]::WriteAllText("$fixture/Graspace/latin.txt", '// für die Größe', [Text.Encoding]::Latin1)
     Invoke-Window @(
         'wait PS >', 'click settings', 'click appearance', "click theme-$theme", 'settle', 'key escape',
         'click mode-editor', 'settle', 'click files-1', 'settle 36',
-        'click entry-1-lossy.txt', 'settle 24', 'click editor-text', 'key ctrl-a', 'key delete', 'absent dirty-lossy.txt',
-        'double-click entry-1-keys.rs', 'settle 24', 'click entry-1-menus.rs', 'settle 24',
+        'click entry-1-latin.txt', 'settle 24', 'shown read-only', 'click editor-text', 'key ctrl-a', 'key delete', 'absent dirty-latin.txt', "capture $theme-read-only",
+        'double-click entry-1-keys.rs', 'settle 24', 'click entry-1-menus.rs', 'settle 24', 'absent read-only',
         'click editor-text', 'key ctrl-home', 'type // 你好', 'settle', 'shown dirty-menus.rs',
         'click tab-keys.rs', 'click entry-1-tokens.rs', 'settle 24', 'shown tab-menus.rs', 'click tab-menus.rs',
         'hover editor-text', 'settle', "capture $theme-dirty", 'key ctrl-w', 'settle 16',

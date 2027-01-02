@@ -383,7 +383,7 @@ pub enum FileStatus {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileContent {
     Text(Document),
-    ReadOnly(String),
+    ReadOnly(String, Revision),
     Missing,
     Image(Vec<u8>),
     Binary,

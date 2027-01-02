@@ -9,6 +9,9 @@ pub(super) struct Edits {
     original: Option<Arc<Document>>,
     baseline: SharedString,
     dirty: bool,
+    /// The edits come from an earlier run, which could have guessed the encoding.
+    restored: bool,
+    guessed: bool,
     changed: bool,
     missing: bool,
     saving: Option<Intent>,
@@ -43,6 +46,8 @@ pub(super) enum Start {
     },
     /// Nothing will announce that the hold ended.
     Retry,
+    /// The file's encoding is not certain enough to write it.
+    Refuse,
     Nothing,
 }
 
@@ -102,6 +107,7 @@ impl Edits {
         self.baseline = original.normalized().into();
         self.original = Some(Arc::new(original));
         self.dirty = true;
+        self.restored = true;
     }
 
     /// Returns whether the file must be read again, because nothing protects the old text now.
@@ -123,10 +129,17 @@ impl Edits {
             return None;
         }
         self.missing = matches!(content, Ok(FileContent::Missing));
-        let same = matches!(
-            (&content, &self.original),
-            (Ok(FileContent::Text(doc)), Some(original)) if original.revision == doc.revision
-        );
+        let original = self.original.as_ref().map(|doc| doc.revision);
+        let same = match &content {
+            Ok(FileContent::Text(doc)) => original == Some(doc.revision),
+            // Our own save can remove the text that the encoding was detected from.
+            Ok(FileContent::ReadOnly(_, revision)) => {
+                let same = original == Some(*revision);
+                self.guessed = same && self.restored;
+                same && !self.restored
+            }
+            _ => false,
+        };
         if self.dirty || composing {
             self.changed = !same && content.is_ok();
             return None;
@@ -135,6 +148,8 @@ impl Edits {
             return None;
         }
         self.changed = false;
+        self.restored = false;
+        self.guessed = false;
         self.original = None;
         Some(match content {
             Ok(FileContent::Text(doc)) => {
@@ -143,7 +158,7 @@ impl Edits {
                 self.original = Some(Arc::new(doc));
                 Shown::Text(text)
             }
-            Ok(FileContent::ReadOnly(text)) => {
+            Ok(FileContent::ReadOnly(text, _)) => {
                 self.baseline = text.clone().into();
                 Shown::Text(text)
             }
@@ -172,6 +187,9 @@ impl Edits {
         if hold == Hold::Input {
             return Start::Retry;
         }
+        if self.guessed {
+            return Start::Refuse;
+        }
         self.saving = Some(intent);
         let expected = match intent {
             Intent::Manual {
@@ -199,6 +217,7 @@ impl Edits {
                 self.baseline = written;
                 self.changed = false;
                 self.missing = false;
+                self.restored = false;
                 if close && !self.dirty {
                     Finish::Close
                 } else {
@@ -405,5 +424,44 @@ mod tests {
         assert!(!edits.conflict());
         edits.read(disk("theirs", 2), false, true);
         assert!(edits.conflict());
+    }
+
+    fn guessed(text: &str, revision: u8) -> io::Result<FileContent> {
+        Ok(FileContent::ReadOnly(text.into(), [revision; 32]))
+    }
+
+    #[test]
+    fn saved_text_stays_editable_when_its_encoding_can_no_longer_be_detected() {
+        for now in ["new", "newer"] {
+            let mut edits = typed("new");
+            edits.save(MANUAL, Hold::None);
+            finish(&mut edits, "new", 2, now);
+            assert_eq!(edits.read(guessed("?", 2), false, true), None);
+            assert!(edits.editable() && !edits.conflict());
+            assert_eq!(edits.dirty(), now == "newer");
+        }
+        // Someone else's text in an unknown encoding is a conflict for unsaved edits only.
+        let mut edits = typed("new");
+        assert_eq!(edits.read(guessed("?", 2), false, true), None);
+        assert!(edits.conflict() && edits.editable());
+        let mut edits = open();
+        let shown = edits.read(guessed("?", 2), false, true);
+        assert_eq!(shown, Some(Shown::Text("?".into())));
+        assert!(!edits.editable());
+    }
+
+    #[test]
+    fn a_restored_draft_is_not_saved_in_a_guessed_encoding() {
+        let mut edits = Edits::default();
+        edits.restore(doc("old", 1));
+        assert_eq!(edits.read(guessed("?", 1), false, true), None);
+        assert_eq!(edits.draft(), Some(&doc("old", 1)));
+        assert_eq!(edits.save(Intent::Automatic, Hold::None), Start::Nothing);
+        assert_eq!(edits.save(MANUAL, Hold::None), Start::Refuse);
+        // Undoing the draft takes the version on disk.
+        assert!(edits.typed(3, || "old".into()));
+        let shown = edits.read(guessed("?", 1), false, true);
+        assert_eq!(shown, Some(Shown::Text("?".into())));
+        assert!(!edits.editable());
     }
 }
