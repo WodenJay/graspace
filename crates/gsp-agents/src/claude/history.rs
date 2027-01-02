@@ -89,6 +89,7 @@ fn typed(text: &str) -> bool {
         && ![
             "<command-name>",
             "<local-command-",
+            "<bash-",
             "<task-notification",
             "<teammate-message",
             "<system-reminder>",
@@ -147,7 +148,7 @@ impl crate::preview::Source for Projects {
 
 impl Transcripts for Projects {
     fn rules(&self) -> u8 {
-        1
+        2
     }
 
     fn visit(&self, add: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {
@@ -462,6 +463,8 @@ mod tests {
             user("<task-notification>done</task-notification>"),
             user("<teammate-message teammate_id=\"a\">done</teammate-message>"),
             user("[Request interrupted by user]"),
+            user("<bash-input>echo hello</bash-input>"),
+            user("<bash-stdout>hello</bash-stdout><bash-stderr></bash-stderr>"),
             user(json!([{"type":"tool_result","tool_use_id":"1"},{"type":"text","text":"Output"}])),
         ];
         for row in injected {
