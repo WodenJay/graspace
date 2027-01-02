@@ -12,7 +12,7 @@ Invoke-Window @(
     'key ctrl-w', 'settle', 'absent tab-main.rs', 'capture first-switch'
     'press-cell 10 0:ctrl', 'release', 'settle 60', 'editor-scrolled HEREterminal line 150'
     'click mode-agent', 'settle'
-    'type [Console]::WriteLine("`e[2J`e[H../outside.rs " + (1200+35))'
+    'type [Console]::WriteLine("`e[2J`e[H(see ../outside.rs " + (1200+35) + ")")'
     'key enter', 'wait outside.rs 1235', 'settle', 'press-cell 6 0:ctrl', 'release', 'settle 48'
     'shown tab-outside.rs', 'key ctrl-a', 'type changed', 'shown dirty-outside.rs'
     'key ctrl-s', 'settle 36', 'absent dirty-outside.rs'

@@ -423,12 +423,12 @@ pub fn serve(
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        if let Request::TerminalPath(id, word) = request {
+        if let Request::TerminalPath(id, paths) = request {
             let roots = sessions.workspaces();
             let origin = sessions.path_origin(id);
             thread::spawn(move || {
-                let link = origin.and_then(|(session, paths)| {
-                    terminal_path::resolve(&session, &paths, roots, &word)
+                let link = origin.and_then(|(session, used)| {
+                    terminal_path::resolve(&session, &used, roots, &paths)
                 });
                 let response = Response::Ok(Reply::TerminalPath(link));
                 let _ = send(&mut stream, postcard::to_stdvec(&response).unwrap());

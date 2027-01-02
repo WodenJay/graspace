@@ -27,7 +27,9 @@ fn terminal_paths() -> io::Result<()> {
     let nested = client.add_workspace(&sub)?.id;
     let mut files = client.files()?;
     let session = client.create(nested)?;
-    let link = client.terminal_path(session.id, "icon")?.unwrap();
+    let link = client
+        .terminal_path(session.id, vec!["icon".into()])?
+        .unwrap();
     assert_eq!(link.place.workspace, nested);
     assert_eq!(link.place.path, Path::new("icon"));
 
@@ -44,16 +46,34 @@ fn terminal_paths() -> io::Result<()> {
         rows.iter()
             .any(|r| r.name == "icon" && r.status == Some(gsp_core::FileStatus::New))
     );
-    let link = client.terminal_path(session.id, "icon:2:3")?.unwrap();
+    let link = client
+        .terminal_path(session.id, vec!["icon:2:3".into()])?
+        .unwrap();
     assert_eq!(link.place.workspace, id);
     assert_eq!(link.place.path, Path::new("icon"));
     assert_eq!(link.position, Some((2, 3)));
     fs::remove_file(root.join("icon"))?;
-    let link = client.terminal_path(session.id, "icon:8")?.unwrap();
+    let link = client
+        .terminal_path(session.id, vec!["icon:8".into()])?
+        .unwrap();
     assert_eq!(link.place.workspace, nested);
     assert_eq!(link.position, Some((8, 1)));
-    assert!(client.terminal_path(session.id, "Experiments")?.is_none());
-    assert!(client.terminal_path(session.id, "missing")?.is_none());
+    // On Windows the first path names a network share, which must not stop the lookup.
+    let paths = ["//server/share", "see icon for", "icon:10-20", "icon:8"];
+    let link = client
+        .terminal_path(session.id, paths.map(Into::into).into())?
+        .unwrap();
+    assert_eq!(link.position, Some((10, 1)));
+    assert!(
+        client
+            .terminal_path(session.id, vec!["Experiments".into()])?
+            .is_none()
+    );
+    assert!(
+        client
+            .terminal_path(session.id, vec!["missing".into()])?
+            .is_none()
+    );
     let outside = Home::new()?;
     let other = dunce::canonicalize(outside.path())?.join("peer");
     graph::git(
@@ -61,13 +81,16 @@ fn terminal_paths() -> io::Result<()> {
         &["worktree", "add", "--detach", other.to_str().unwrap()],
     );
     let link = client
-        .terminal_path(session.id, other.join("Experiments/icon").to_str().unwrap())?
+        .terminal_path(
+            session.id,
+            vec![other.join("Experiments/icon").to_str().unwrap().into()],
+        )?
         .unwrap();
     assert_eq!(link.place.tree.unwrap().path, other);
     let external = dunce::canonicalize(outside.path())?.join("文.txt");
     fs::write(&external, "external")?;
     let link = client
-        .terminal_path(session.id, external.to_str().unwrap())?
+        .terminal_path(session.id, vec![external.to_str().unwrap().into()])?
         .unwrap();
     assert!(
         matches!(files.open(link.place.workspace, &link.place.path)?, FileContent::Text(doc) if doc.normalized() == "external")

@@ -94,7 +94,8 @@ impl base::ScrollbarHandle for History {
 }
 
 pub struct FileLink {
-    pub word: String,
+    /// In the order to look them up.
+    pub paths: Vec<String>,
     pub hover: Option<(u16, u16)>,
 }
 impl EventEmitter<FileLink> for Pane {}

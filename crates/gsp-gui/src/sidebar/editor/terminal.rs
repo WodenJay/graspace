@@ -33,7 +33,7 @@ impl Desktop {
         };
         let session = row.session.id;
         let client = self.client.clone();
-        let word = link.word.clone();
+        let paths = link.paths.clone();
         let hover = link.hover;
         let source = pane.downgrade();
         let task = cx.spawn_in(w, async move |this, cx| {
@@ -44,7 +44,7 @@ impl Desktop {
             }
             let file = cx
                 .background_executor()
-                .spawn(async move { client.terminal_path(session, &word).ok().flatten() })
+                .spawn(async move { client.terminal_path(session, paths).ok().flatten() })
                 .await;
             let Some(file) = file else { return };
             let _ = this.update_in(cx, |this, w, cx| {

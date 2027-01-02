@@ -50,17 +50,69 @@ fn applications_get_the_requested_tracking_protocol() {
 fn file_paths_follow_wraps_and_keep_quoted_spaces() {
     let mut screen = Screen::new(16, 6).unwrap();
     screen.write(b"'a b':9:3");
-    assert_eq!(screen.file_word(3, 0).unwrap().as_deref(), Some("a b:9:3"));
+    assert_eq!(screen.file_paths(3, 0).unwrap()[0], "a b:9:3");
     screen.write(b"\x1b[2J\x1b[H");
     screen.write("Update(src/main.rs:48:3)\r\nat \"C:\\my project\\文.rs:5\".".as_bytes());
+    assert_eq!(screen.file_paths(1, 1).unwrap(), ["src/main.rs:48:3"]);
     assert_eq!(
-        screen.file_word(1, 1).unwrap().as_deref(),
-        Some("src/main.rs:48:3")
+        screen.file_paths(2, 3).unwrap()[0],
+        "C:\\my project\\文.rs:5"
     );
-    assert_eq!(
-        screen.file_word(2, 3).unwrap().as_deref(),
-        Some("C:\\my project\\文.rs:5")
-    );
+}
+
+#[test]
+fn file_paths_fall_back_to_the_word_under_the_pointer() {
+    // The caret marks the pointer.
+    for (line, paths) in [
+        (
+            "src/^main.rs:12:fn main() {",
+            &["src/main.rs:12:fn", "src/main.rs:12"][..],
+        ),
+        (
+            "src/main.rs:^12:fn",
+            &["src/main.rs:12:fn", "src/main.rs:12"],
+        ),
+        ("src/main.rs:12:^fn", &["src/main.rs:12:fn", "fn"]),
+        (
+            "C:\\^a\\b.rs:12:3:fn",
+            &["C:\\a\\b.rs:12:3:fn", "C:\\a\\b.rs:12:3"],
+        ),
+        ("log:3:src/^a.rs:7", &["log:3:src/a.rs:7", "src/a.rs:7"]),
+        (
+            "The handler (see src/^main.rs for details)",
+            &["see src/main.rs for details", "src/main.rs"],
+        ),
+        (
+            "(src/main.rs, src/^lib.rs)",
+            &["src/main.rs, src/lib.rs", "src/lib.rs"],
+        ),
+        (
+            "I've updated src/^main.rs, and it's ready.",
+            &["ve updated src/main.rs, and it", "src/main.rs"],
+        ),
+        ("I've read 'my ^file.rs'.", &["my file.rs", "file.rs"]),
+        ("The bug is in src/^main.rs:10-20.", &["src/main.rs:10-20"]),
+        ("see `src/^main.rs:5`", &["src/main.rs:5"]),
+        (
+            "修改了src/^main.rs:5，然后",
+            &[
+                "修改了src/main.rs:5，然后",
+                "修改了src/main.rs:5",
+                "src/main.rs:5",
+            ],
+        ),
+        ("文件：src/^文.rs。", &["文件：src/文.rs。", "src/文.rs"]),
+        ("a ^ b", &[]),
+    ] {
+        let (before, after) = line.split_once('^').unwrap();
+        let mut screen = Screen::new(80, 2).unwrap();
+        screen.write(format!("{before}{after}").as_bytes());
+        let x = before
+            .chars()
+            .map(|c| if c.is_ascii() { 1 } else { 2 })
+            .sum();
+        assert_eq!(screen.file_paths(x, 0).unwrap(), paths, "{line}");
+    }
 }
 
 #[test]

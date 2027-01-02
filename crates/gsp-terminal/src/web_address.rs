@@ -51,7 +51,7 @@ fn length(text: &str) -> usize {
 }
 
 /// Chinese and Japanese letters stay: addresses may contain them unescaped.
-fn is_boundary(c: char) -> bool {
+pub(crate) fn is_boundary(c: char) -> bool {
     c.is_whitespace()
         || c.is_control()
         || matches!(c, '"' | '\'' | '<' | '>' | '[' | ']' | '`')
