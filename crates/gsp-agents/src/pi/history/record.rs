@@ -128,6 +128,7 @@ fn parse(mut reader: impl BufRead, subagent: bool) -> io::Result<Option<Conversa
         title: String::new(),
         events: Vec::new(),
         injected: Vec::new(),
+        itemized: Vec::new(),
     };
     record.title = scan(reader, |entry, said| {
         let Ok(time) = entry.timestamp.unwrap_or_default().parse::<Timestamp>() else {

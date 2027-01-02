@@ -10,8 +10,9 @@ pub(super) struct Usage<'a> {
     model: Option<String>,
     turn: Option<String>,
     previous: Option<Counts>,
-    snapshots: Vec<(usize, u64, Counts)>,
-    responses: Vec<(u64, Counts)>,
+    itemized: Vec<i64>,
+    /// Responses recorded since the last snapshot.
+    responses: Vec<Counts>,
     seen: HashSet<String>,
 }
 
@@ -77,7 +78,7 @@ impl<'a> Usage<'a> {
             turn: None,
             events: Vec::new(),
             injected: Vec::new(),
-            snapshots: Vec::new(),
+            itemized: Vec::new(),
             responses: Vec::new(),
             seen: HashSet::new(),
         }
@@ -102,16 +103,27 @@ impl<'a> Usage<'a> {
                 };
                 let Some(old) = self.previous else {
                     self.previous = Some(next);
+                    self.responses.clear();
                     return;
                 };
-                let Some(delta) = next.minus(old) else { return };
+                let Some(mut delta) = next.minus(old) else {
+                    return;
+                };
                 self.previous = Some(next);
+                if !self.responses.is_empty() {
+                    self.itemized.push(timestamp);
+                }
+                // Codex records a response before the snapshot that includes it.
+                // Cumulative totals cannot pair them: some compactions are only
+                // in the records' total, and older versions only write snapshots.
+                for usage in self.responses.drain(..) {
+                    delta = delta.minus(usage).unwrap_or_default();
+                }
                 if inherited || delta.total() == 0 {
                     return;
                 }
-                self.snapshots
-                    .push((self.events.len(), next.total(), delta));
                 event.model = self.model.clone();
+                delta.apply(&mut event);
             }
             _ if inherited => return,
             Some("turn_context") => {
@@ -139,9 +151,7 @@ impl<'a> Usage<'a> {
                 });
                 event.cost = p["cost_usd"].as_f64().filter(|v| *v >= 0.);
                 usage.apply(&mut event);
-                if let Some(total) = Counts::parse(&p["thread_token_usage"]) {
-                    self.responses.push((total.total(), usage));
-                }
+                self.responses.push(usage);
             }
             _ => match rollout::said(row) {
                 Some(Said::Prompt(_)) => event.turn = true,
@@ -155,24 +165,10 @@ impl<'a> Usage<'a> {
         self.events.push(event);
     }
 
-    // A response and its cumulative snapshot can arrive in either order.
-    // Charge only the portion of each interval not covered by response IDs.
-    pub fn finish(mut self) -> (Vec<Event>, Vec<(String, i64)>) {
-        self.responses.sort_by_key(|(end, _)| *end);
-        let mut covered = self.responses.into_iter().peekable();
-        for (index, total, mut delta) in self.snapshots {
-            let start = total.saturating_sub(delta.total());
-            while let Some((end, usage)) = covered.next_if(|(end, _)| *end <= total) {
-                if end > start {
-                    delta = delta.minus(usage).unwrap_or_default();
-                }
-            }
-            if delta.total() > 0 {
-                delta.apply(&mut self.events[index]);
-            }
-        }
+    /// The events, the injected messages and the snapshots that responses cover.
+    pub fn finish(mut self) -> (Vec<Event>, Vec<(String, i64)>, Vec<i64>) {
         self.events
             .retain(|e| e.turn || e.tokens > 0 || e.cost.is_some());
-        (self.events, self.injected)
+        (self.events, self.injected, self.itemized)
     }
 }

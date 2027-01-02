@@ -61,7 +61,7 @@ impl Rollouts {
 
 impl Transcripts for Rollouts {
     fn rules(&self) -> u8 {
-        1
+        2
     }
 
     fn visit(&self, add: &mut dyn FnMut(PathBuf, SystemTime, u64, bool)) {
@@ -108,7 +108,7 @@ impl Transcripts for Rollouts {
                 identity.title = rollout::title(payload, &row);
             }
         }
-        let (events, injected) = usage.finish();
+        let (events, injected, itemized) = usage.finish();
         Ok(Some(Conversation {
             kind: Codex.kind(),
             id: identity.id,
@@ -119,6 +119,7 @@ impl Transcripts for Rollouts {
             title: identity.title.unwrap_or_else(|| "Untitled".into()),
             events,
             injected,
+            itemized,
         }))
     }
 
@@ -238,5 +239,62 @@ mod tests {
         assert_eq!(used(&[header(), prompt("")]), Some(true));
         // Codex answers its own prompts, so there can be work to keep.
         assert_eq!(used(&[header(), hook]), None);
+    }
+
+    fn counts(input: u64, output: u64) -> Value {
+        json!({"input_tokens":input,"output_tokens":output})
+    }
+
+    /// Codex's running total, which leaves out some compaction requests.
+    fn total(input: u64, output: u64) -> Value {
+        json!({"timestamp":"2026-12-01T11:00:00Z","type":"event_msg","payload":{"type":"token_count",
+            "info":{"total_token_usage":counts(input, output)}}})
+    }
+
+    /// With the sum of every response recorded so far.
+    fn response(id: &str, input: u64, thread: Value) -> Value {
+        json!({"timestamp":"2026-12-01T11:00:00Z","type":"token_usage_record","payload":{
+            "thread_id":ID,"response_id":id,"usage":counts(input, 10),"thread_token_usage":thread}})
+    }
+
+    fn tokens(rows: &[Value]) -> u64 {
+        let fixture = Fixture::new(rows);
+        let listed = crate::history::listed(fixture.home.path(), Codex.kind());
+        listed[0].events.iter().map(|event| event.tokens).sum()
+    }
+
+    #[test]
+    fn a_compacted_thread_counts_each_response_once() {
+        let mut rows = vec![
+            header(),
+            response("a", 2000, counts(2000, 10)),
+            total(2000, 10),
+            response("compaction", 2500, counts(4500, 20)),
+            total(2000, 10),
+            response("b", 300, counts(4800, 30)),
+            total(2300, 20),
+        ];
+        assert_eq!(tokens(&rows), 4830);
+        // The next total can also cover a response right after a compaction.
+        rows.extend([
+            response("compaction 2", 600, counts(5400, 40)),
+            response("c", 500, counts(5900, 50)),
+            total(2800, 30),
+        ]);
+        assert_eq!(tokens(&rows), 5950);
+    }
+
+    #[test]
+    fn a_thread_shared_with_an_older_codex_counts_every_response() {
+        let rows = [
+            header(),
+            total(1000, 10),
+            response("a", 2000, counts(2000, 10)),
+            total(3000, 20),
+            total(3700, 30),
+            response("b", 300, counts(2300, 20)),
+            total(4000, 40),
+        ];
+        assert_eq!(tokens(&rows), 4040);
     }
 }

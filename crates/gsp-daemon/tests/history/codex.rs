@@ -59,7 +59,7 @@ pub(super) fn check() -> io::Result<()> {
     recorded["payload"]["cost_usd"] = json!(2.5);
     fs::write(
         archive.join(format!("rollout-2026-12-01T11-00-00-{OTHER}.jsonl")),
-        format!("{child}\n{snapshot_child}\n{response}\n{response}\n{unknown}\n{recorded}\n"),
+        format!("{child}\n{response}\n{snapshot_child}\n{response}\n{unknown}\n{recorded}\n"),
     )?;
     let archived = "01a2cfa8-3082-78e2-8778-6bc723fa5bf5";
     let saved = archive.join(format!("rollout-2026-12-01T11-00-00-{archived}.jsonl.zst"));
