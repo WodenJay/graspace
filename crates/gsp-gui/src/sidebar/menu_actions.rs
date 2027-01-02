@@ -80,7 +80,10 @@ impl Desktop {
 
     pub(super) fn perform(&mut self, action: MenuAction, w: &mut Window, cx: &mut Context<Self>) {
         match action {
-            MenuAction::OpenOverview(id) => self.organize(Organize::SelectWorkspace(id), cx),
+            MenuAction::OpenOverview(id) => {
+                self.leave_file(w, cx);
+                self.organize(Organize::SelectWorkspace(id), cx);
+            }
             MenuAction::ChangeFolder => self.change_playground_folder(cx),
             MenuAction::Pin(id, pin) => self.organize(Organize::Pin(id, pin), cx),
             MenuAction::Rename(ListTarget::Session(id)) => self.rename(id, w, cx),

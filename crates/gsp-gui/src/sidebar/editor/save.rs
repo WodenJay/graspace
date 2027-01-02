@@ -1,4 +1,5 @@
 use super::{Desktop, Preview};
+use crate::sidebar::Page;
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
     component::{
@@ -67,7 +68,7 @@ impl Desktop {
     }
 
     pub(in crate::sidebar) fn save_on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.showing() {
+        if self.content() == Page::File {
             self.blur_editor(self.editor.current, w, cx);
         }
     }

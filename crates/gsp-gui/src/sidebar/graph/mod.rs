@@ -147,7 +147,7 @@ impl Desktop {
             let mut previous = None;
             loop {
                 let Ok(request) = this.update_in(cx, |this, _, _| {
-                    (this.sidebar.visible_page() == super::Page::Overview(id)).then(|| {
+                    (this.visible_page() == super::Page::Overview(id)).then(|| {
                         let page = this.graphs.pages.get(&id);
                         let key = page
                             .filter(|p| p.active)

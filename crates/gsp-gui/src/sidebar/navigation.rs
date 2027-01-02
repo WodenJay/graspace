@@ -11,11 +11,19 @@ use std::ops::Deref;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Page {
     Settings,
+    File,
     Browse,
     Session,
     Overview(u64),
     FirstOpen,
     Empty,
+}
+
+/// What Editor Mode puts over the other pages.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Editing {
+    pub file: bool,
+    pub naming: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,16 +110,25 @@ impl<V: Views> Navigation<V> {
         }
     }
 
-    pub fn visible_page(&self) -> Page {
+    pub fn visible_page(&self, editing: Editing) -> Page {
         if self.settings.is_some() {
             Page::Settings
         } else {
-            self.content()
+            self.content(editing)
         }
     }
 
     /// The page that remains when Settings closes.
-    pub fn content(&self) -> Page {
+    pub fn content(&self, editing: Editing) -> Page {
+        if editing.file {
+            Page::File
+        } else {
+            self.underlying()
+        }
+    }
+
+    /// The page that stays selected under an open file.
+    pub fn underlying(&self) -> Page {
         if self.browser.is_some() {
             Page::Browse
         } else if self.current().is_some() {
@@ -136,8 +153,11 @@ impl<V: Views> Navigation<V> {
     }
 
     /// Whether content that changed by itself may take the keyboard.
-    pub fn can_focus_content(&self, dialog: bool) -> bool {
-        !matches!(self.visible_page(), Page::Settings | Page::Browse)
+    pub fn can_focus_content(&self, editing: Editing, dialog: bool) -> bool {
+        !matches!(
+            self.visible_page(editing),
+            Page::Settings | Page::File | Page::Browse
+        ) && !editing.naming
             && self.overlay().is_none()
             && !dialog
     }
@@ -225,14 +245,14 @@ impl<V: Views> Navigation<V> {
         self.viewing.take().is_some()
     }
 
-    pub fn sync_viewing(&mut self, active: bool, send: impl FnOnce(Option<u64>)) {
+    pub fn sync_viewing(&mut self, active: bool, editing: Editing, send: impl FnOnce(Option<u64>)) {
         let previous = self
             .viewing
             .as_ref()
             .map(|(id, terminal)| (*id, terminal.as_str()));
         let next = self
             .current()
-            .filter(|_| active && self.visible_page() == Page::Session)
+            .filter(|_| active && self.visible_page(editing) == Page::Session)
             .and_then(|row| {
                 let key = (row.session.id, row.session.terminal.as_str());
                 // Keep an existing view through exit, but never subscribe to ended output.
@@ -398,6 +418,11 @@ mod tests {
         navigation.current().map(|row| row.session.id)
     }
 
+    const AGENT: Editing = Editing {
+        file: false,
+        naming: false,
+    };
+
     const CLOSE: Change = Change::Keep {
         close: true,
         reveal: false,
@@ -513,11 +538,11 @@ mod tests {
         // With a session and on the first page.
         for rows in [&[(1, "a")][..], &[]] {
             let mut navigation = Navigation::new(list(rows), None);
-            assert!(navigation.can_focus_content(false));
-            assert!(!navigation.can_focus_content(true));
+            assert!(navigation.can_focus_content(AGENT, false));
+            assert!(!navigation.can_focus_content(AGENT, true));
             for (cover, uncover) in covers {
                 cover(&mut navigation);
-                assert!(!navigation.can_focus_content(false));
+                assert!(!navigation.can_focus_content(AGENT, false));
                 uncover(&mut navigation);
             }
         }
@@ -525,7 +550,36 @@ mod tests {
         covers.iter().for_each(|(cover, _)| cover(&mut navigation));
         navigation.activate();
         navigation.open(1);
-        assert!(navigation.can_focus_content(false));
+        assert!(navigation.can_focus_content(AGENT, false));
+    }
+
+    #[test]
+    fn a_session_ending_under_the_editor_leaves_the_keyboard_alone() {
+        let mut navigation = Navigation::new(list(&[(1, "a")]), None);
+        assert_eq!(navigation.refresh(list(&[]), None), Some(CLOSE));
+        for (file, naming) in [(true, false), (false, true), (true, true)] {
+            assert!(!navigation.can_focus_content(Editing { file, naming }, false));
+        }
+        assert!(navigation.can_focus_content(AGENT, false));
+    }
+
+    #[test]
+    fn an_open_file_covers_everything_but_settings() {
+        let editing = Editing {
+            file: true,
+            naming: false,
+        };
+        let mut navigation = Navigation::new(list(&[(1, "a")]), None);
+        let mut seen = vec![];
+        navigation.sync_viewing(true, AGENT, |id| seen.push(id));
+        navigation.sync_viewing(true, editing, |id| seen.push(id));
+        assert_eq!(seen, [Some(1), None]);
+        navigation.browse(());
+        assert_eq!(navigation.content(editing), Page::File);
+        assert_eq!(navigation.underlying(), Page::Browse);
+        navigation.open_settings(());
+        assert_eq!(navigation.visible_page(editing), Page::Settings);
+        assert_eq!(navigation.content(editing), Page::File);
     }
 
     #[test]
@@ -534,26 +588,26 @@ mod tests {
         navigation.browse(());
         navigation.set_filter(Some(7));
         navigation.open_settings(());
-        assert_eq!(navigation.visible_page(), Page::Settings);
-        assert_eq!(navigation.content(), Page::Browse);
+        assert_eq!(navigation.visible_page(AGENT), Page::Settings);
+        assert_eq!(navigation.content(AGENT), Page::Browse);
         navigation.refresh(list(&[(1, "b")]), None);
         assert_eq!(navigation.filter(), None, "the workspace is gone");
         navigation.activate();
         let change = navigation.refresh(list(&[(1, "b")]), Some(1));
         assert_eq!(change, Some(Change::Open));
-        assert_eq!(navigation.visible_page(), Page::Session);
+        assert_eq!(navigation.visible_page(AGENT), Page::Session);
     }
 
     #[test]
     fn selecting_a_workspace_stops_viewing_the_live_session() {
         let mut navigation = Navigation::new(list(&[(1, "a")]), None);
         let mut seen = vec![];
-        navigation.sync_viewing(true, |id| seen.push(id));
+        navigation.sync_viewing(true, AGENT, |id| seen.push(id));
         let mut sidebar = list(&[(1, "a")]);
         sidebar.selected_workspace = Some(1);
         navigation.workspace_selected(sidebar);
-        assert_eq!(navigation.visible_page(), Page::Overview(1));
-        navigation.sync_viewing(true, |id| seen.push(id));
+        assert_eq!(navigation.visible_page(AGENT), Page::Overview(1));
+        navigation.sync_viewing(true, AGENT, |id| seen.push(id));
         assert_eq!(seen, [Some(1), None]);
     }
 
@@ -561,10 +615,10 @@ mod tests {
     fn an_idle_worker_without_a_subscription_can_retry_the_current_view() {
         let mut navigation = Navigation::new(list(&[(1, "a")]), None);
         let mut requests = vec![];
-        navigation.sync_viewing(true, |id| requests.push(id));
+        navigation.sync_viewing(true, AGENT, |id| requests.push(id));
         // The worker drained its queue but the daemon rejected the first request.
         if navigation.subscription_missing() {
-            navigation.sync_viewing(true, |id| requests.push(id));
+            navigation.sync_viewing(true, AGENT, |id| requests.push(id));
         }
         assert_eq!(requests, [Some(1), Some(1)]);
     }
@@ -573,11 +627,11 @@ mod tests {
     fn viewing_follows_a_conversation_switch_without_reopening_the_pane() {
         let mut navigation = Navigation::new(list(&[(1, "a")]), None);
         let mut seen = vec![];
-        navigation.sync_viewing(true, |id| seen.push(id));
+        navigation.sync_viewing(true, AGENT, |id| seen.push(id));
         navigation.refresh(list(&[(2, "a"), (1, "")]), None);
-        navigation.sync_viewing(true, |id| seen.push(id));
-        navigation.sync_viewing(true, |id| seen.push(id));
-        navigation.sync_viewing(false, |id| seen.push(id));
+        navigation.sync_viewing(true, AGENT, |id| seen.push(id));
+        navigation.sync_viewing(true, AGENT, |id| seen.push(id));
+        navigation.sync_viewing(false, AGENT, |id| seen.push(id));
         assert_eq!(seen, [Some(1), Some(2), None]);
     }
 
@@ -586,14 +640,14 @@ mod tests {
         for (back, target) in [(false, 3), (true, 1)] {
             let mut navigation = Navigation::new(list(&[(1, "a"), (2, "b"), (3, "c")]), Some(2));
             let mut requests = vec![];
-            navigation.sync_viewing(true, |id| requests.push(id));
+            navigation.sync_viewing(true, AGENT, |id| requests.push(id));
             let mut ended = list(&[(1, "a"), (2, "b"), (3, "c")]);
             ended.rows[1].live = false;
             navigation.refresh(ended, None);
-            navigation.sync_viewing(true, |id| requests.push(id));
+            navigation.sync_viewing(true, AGENT, |id| requests.push(id));
             assert_eq!(requests, [Some(2)]);
             assert!(navigation.step(back));
-            navigation.sync_viewing(true, |id| requests.push(id));
+            navigation.sync_viewing(true, AGENT, |id| requests.push(id));
             navigation.refresh(list(&[(1, "a"), (3, "c"), (2, "")]), None);
             assert_eq!(requests, [Some(2), Some(target)]);
             assert_eq!(current(&navigation), Some(target));

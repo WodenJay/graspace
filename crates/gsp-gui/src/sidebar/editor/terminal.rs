@@ -1,5 +1,8 @@
 use super::{Browser, Desktop, Preview};
-use crate::pane::{FileLink, Pane};
+use crate::{
+    pane::{FileLink, Pane},
+    sidebar::Page,
+};
 use gpui_kit::*;
 use std::time::Duration;
 
@@ -22,7 +25,7 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pane.as_ref() != Some(pane) || self.editor.showing() {
+        if self.pane.as_ref() != Some(pane) || self.content() == Page::File {
             return;
         }
         let Some(row) = self.sidebar.current() else {
@@ -46,7 +49,7 @@ impl Desktop {
             let Some(file) = file else { return };
             let _ = this.update_in(cx, |this, w, cx| {
                 let Some(pane) = source.upgrade() else { return };
-                if this.pane.as_ref() != Some(&pane) || this.editor.showing() {
+                if this.pane.as_ref() != Some(&pane) || this.content() == Page::File {
                     return;
                 }
                 if hover.is_some() {

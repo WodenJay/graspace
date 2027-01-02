@@ -119,10 +119,8 @@ fn command(label: &'static str, icon: &'static str, shortcut: &'static str) -> P
 
 impl Desktop {
     pub(super) fn pane_focus(&self, cx: &App) -> FocusHandle {
-        if self.editor.showing() {
-            return self.editor.content_focus(cx);
-        }
-        match self.sidebar.content() {
+        match self.content() {
+            Page::File => return self.editor.content_focus(cx),
             Page::Browse => self.sidebar.browser().map(|p| p.input.focus_handle(cx)),
             Page::FirstOpen => self.picker_input().map(|input| input.focus_handle(cx)),
             Page::Session => self.pane.as_ref().map(|pane| pane.read(cx).focus.clone()),

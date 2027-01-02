@@ -464,10 +464,8 @@ impl Desktop {
 
     /// The page beside a sidebar of this width.
     fn page(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.editor.showing() {
-            return Some(self.file_page().into_any_element());
-        }
-        let column = match self.sidebar.content() {
+        let column = match self.content() {
+            Page::File => return Some(self.file_page().into_any_element()),
             Page::Browse => {
                 return self
                     .sidebar
@@ -644,7 +642,7 @@ impl Render for Desktop {
             cx,
         );
         let width = self.split.width(window) * reveal;
-        if self.editor.showing() {
+        if self.content() == Page::File {
             self.editor
                 .resize_tabs(window.viewport_size().width - px(width));
         }

@@ -7,7 +7,7 @@ mod save;
 mod tabs;
 mod terminal;
 mod tree;
-use super::Desktop;
+use super::{Desktop, navigation::Editing};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{component::input::EditorState, *};
 use gsp_core::{FileContent, FileStatus, FileTree, Place};
@@ -156,8 +156,11 @@ impl Browser {
         }
     }
 
-    pub(super) fn showing(&self) -> bool {
-        self.active && !self.tabs.is_empty()
+    pub(super) fn editing(&self) -> Editing {
+        Editing {
+            file: self.active && !self.tabs.is_empty(),
+            naming: self.naming.is_some(),
+        }
     }
 
     fn absolute(&self, place: &Place) -> PathBuf {

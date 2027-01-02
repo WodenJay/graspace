@@ -185,7 +185,7 @@ impl Desktop {
             if window.is_window_active() {
                 base::apply_system_reduce_motion(cx);
                 this.refresh_files(window, cx);
-            } else if this.editor.showing() {
+            } else {
                 this.save_on_blur(window, cx);
             }
             this.update_viewing(window)
@@ -263,8 +263,8 @@ impl Desktop {
             }
         }
         let Some(sidebar) = sidebar else { return };
-        if select.is_some() && self.editor.showing() {
-            self.switch_mode(false, window, cx);
+        if select.is_some() {
+            self.leave_file(window, cx);
         }
         if workspace && select.is_none() {
             let change = self.sidebar.workspace_selected(sidebar);
@@ -288,7 +288,7 @@ impl Desktop {
     ) {
         if let Some(change) = self.sidebar.refresh(sidebar, select) {
             self.apply(change, window, cx);
-        } else if matches!(self.sidebar.visible_page(), Page::Overview(_)) {
+        } else if matches!(self.visible_page(), Page::Overview(_)) {
             // Refresh elapsed times even when no activity has changed.
             cx.notify();
         }
@@ -296,7 +296,7 @@ impl Desktop {
 
     /// Keeps what the current page needs, and nothing from the page before it.
     fn sync_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let page = self.sidebar.content();
+        let page = self.sidebar.underlying();
         if page != Page::FirstOpen {
             self.first_open = None;
         } else if self.first_open.is_none() {
@@ -360,9 +360,7 @@ impl Desktop {
     }
 
     fn open(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.showing() {
-            self.switch_mode(false, window, cx);
-        }
+        self.leave_file(window, cx);
         if self.sidebar.open(id) {
             self.show(window, cx);
         } else {
@@ -412,10 +410,27 @@ impl Desktop {
         cx.notify();
     }
 
+    fn visible_page(&self) -> Page {
+        self.sidebar.visible_page(self.editor.editing())
+    }
+
+    /// The page that remains when Settings closes.
+    fn content(&self) -> Page {
+        self.sidebar.content(self.editor.editing())
+    }
+
+    /// Uncovers the page the user just asked for.
+    fn leave_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.content() == Page::File {
+            self.switch_mode(false, window, cx);
+        }
+    }
+
     fn can_focus_content(&self, window: &mut Window, cx: &mut App) -> bool {
         // The GPUI root does not exist yet during initial pane creation.
         let dialog = window.root::<component::Root>().is_some() && window.has_active_dialog(cx);
-        self.sidebar.can_focus_content(dialog)
+        self.sidebar
+            .can_focus_content(self.editor.editing(), dialog)
     }
 
     /// Moves the keyboard to content that appeared, unless something covers it.
@@ -426,8 +441,9 @@ impl Desktop {
     }
 
     fn update_viewing(&mut self, window: &Window) {
+        let active = window.is_window_active();
         self.sidebar
-            .sync_viewing(window.is_window_active() && !self.editor.showing(), |id| {
+            .sync_viewing(active, self.editor.editing(), |id| {
                 self.commands.send(Command::Viewing(id));
             });
     }
@@ -500,10 +516,10 @@ impl Desktop {
             return;
         }
         let mods = key.modifiers;
+        let file = self.content() == Page::File;
         if key.key == "escape"
             && mods == Modifiers::default()
-            && !self.editor.showing()
-            && let Page::Overview(id) = self.sidebar.visible_page()
+            && let Page::Overview(id) = self.visible_page()
             && self.overview_back(id, window, cx)
         {
             cx.stop_propagation();
@@ -530,9 +546,9 @@ impl Desktop {
                 }
                 "n" if mods.shift => self.new_session(cx),
                 "b" if mods.shift => self.toggle(window, cx),
-                "s" if !mods.shift && self.editor.showing() => self.save_current(window, cx),
-                "w" if !mods.shift && self.editor.showing() => self.close_current_tab(window, cx),
-                "tab" if self.editor.showing() => self.step_tab(mods.shift, window, cx),
+                "s" if !mods.shift && file => self.save_current(window, cx),
+                "w" if !mods.shift && file => self.close_current_tab(window, cx),
+                "tab" if file => self.step_tab(mods.shift, window, cx),
                 "tab" => {
                     if self.sidebar.step(mods.shift) {
                         self.show(window, cx);
@@ -540,16 +556,12 @@ impl Desktop {
                 }
                 _ => return,
             }
-        } else if !self.editor.showing()
-            && mods == Modifiers::default()
-            && self.picker_key(&key.key, window, cx)
-        {
+        } else if !file && mods == Modifiers::default() && self.picker_key(&key.key, window, cx) {
             cx.notify();
-        } else if !self.editor.showing()
-            && key.key == "enter"
+        } else if key.key == "enter"
             && mods == Modifiers::default()
             && self.pane_focus(cx).is_focused(window)
-            && self.sidebar.visible_page() == Page::Session
+            && self.visible_page() == Page::Session
             && self
                 .pane
                 .as_ref()
@@ -667,6 +679,22 @@ mod tests {
                 window.close_all_dialogs(cx);
             });
         }
+    }
+
+    #[cfg(feature = "ui-smoke")]
+    #[gpui_kit::test]
+    fn opening_an_overview_uncovers_it(cx: &mut gpui_kit::TestAppContext) {
+        use super::{menu_actions::MenuAction, navigation::Page};
+        use gpui_kit::VisualContext as _;
+
+        let (desktop, mut cx) = offline(list(&[]), cx);
+        cx.update_window_entity(&desktop, |desktop, window, cx| {
+            let file = gsp_core::Place::external("/w/a".into());
+            desktop.open_editor_file(file, window, cx);
+            assert_eq!(desktop.visible_page(), Page::File);
+            desktop.perform(MenuAction::OpenOverview(1), window, cx);
+            assert_ne!(desktop.visible_page(), Page::File);
+        });
     }
 
     #[cfg(feature = "ui-smoke")]

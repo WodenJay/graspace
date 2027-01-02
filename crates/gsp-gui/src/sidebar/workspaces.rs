@@ -399,8 +399,8 @@ impl Desktop {
         let row = &self.sidebar.rows[index];
         let id = row.session.id;
         let pinned = row.label.pinned;
-        let selected = self.sidebar.visible_page() == super::Page::Session
-            && Some(index) == self.sidebar.index();
+        let selected =
+            self.visible_page() == super::Page::Session && Some(index) == self.sidebar.index();
         let base = div()
             .w_full()
             .flex()

@@ -86,11 +86,12 @@ impl Desktop {
                         .child(self.toggle_button(colors, cx)),
                 )
             });
-        let files = self.editor.showing() && !settings;
+        let page = self.visible_page();
+        let files = page == super::Page::File;
         let row = self
             .sidebar
             .current()
-            .filter(|_| !files && self.sidebar.visible_page() == super::Page::Session);
+            .filter(|_| page == super::Page::Session);
         let caption = div()
             .id("caption")
             .test_support()
