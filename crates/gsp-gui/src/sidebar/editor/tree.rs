@@ -1,18 +1,32 @@
+use super::super::drag::ROW;
 use super::super::view::{Keyboard, focus_scroll, icon, workspace_icon};
 use super::{Desktop, Row};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{prelude::FluentBuilder, *};
+use std::rc::Rc;
+
+const ENTRY: f32 = 27.;
+
+pub(super) fn row_sizes(rows: &[Row]) -> Rc<Vec<Size<Pixels>>> {
+    let header = size(px(0.), px(ROW));
+    Rc::new(
+        std::iter::once(header)
+            .chain(rows.iter().map(|row| {
+                if !row.chooser && row.key.1.as_os_str().is_empty() {
+                    header
+                } else {
+                    size(px(0.), px(ENTRY))
+                }
+            }))
+            .collect(),
+    )
+}
 
 impl super::Browser {
-    // The list measures one item in physical pixels. Pair rows so that a
-    // 27px row at 150% scale keeps its half pixel throughout a long tree.
     pub(super) fn reveal_row(&self, index: usize) {
+        // The Workspaces heading precedes the file rows.
         self.scroll
-            .scroll_to_item(index.div_ceil(2), ScrollStrategy::Nearest);
-    }
-
-    pub(super) fn row_height(&self) -> f32 {
-        if self.expanded.is_empty() { 34. } else { 27. }
+            .scroll_to_item(index + 1, ScrollStrategy::Nearest);
     }
 }
 
@@ -59,36 +73,21 @@ impl Desktop {
 
     pub(in crate::sidebar) fn file_tree(&self, side: Div, cx: &mut Context<Self>) -> Div {
         let browser = &self.editor;
-        let count = browser.rows.len()
-            + 1
-            + usize::from(browser.naming.as_ref().is_some_and(|n| !n.rename));
-        let rows = uniform_list(
-            "files",
-            count.div_ceil(2),
-            cx.processor(move |this, range: std::ops::Range<usize>, w, cx| {
-                range
-                    .map(|pair| {
-                        let start = pair * 2;
-                        div()
-                            .w_full()
-                            .h(px(this.editor.row_height() * 2.))
-                            .children(
-                                (start..(start + 2).min(count)).map(|i| this.tree_row(i, w, cx)),
-                            )
-                    })
-                    .collect()
-            }),
-        )
+        let mut sizes = browser.sizes.clone();
+        if let Some(n) = &browser.naming
+            && !n.rename
+        {
+            Rc::make_mut(&mut sizes).insert(n.index + 1, size(px(0.), px(ENTRY)));
+        }
+        let rows = base::v_virtual_list(cx.entity(), "files", sizes, |this, range, w, cx| {
+            range.map(|i| this.tree_row(i, w, cx)).collect()
+        })
         .track_scroll(&browser.scroll)
         .pr(px(space::ICON_GAP))
         .w_full()
         .flex_1()
         .min_h_0()
-        .mt(px(if browser.expanded.is_empty() {
-            space::ICON_GAP
-        } else {
-            space::XL
-        }));
+        .mt(px(space::ICON_GAP));
         side.child(
             div()
                 .id("file-tree")
@@ -113,11 +112,7 @@ impl Desktop {
     fn tree_row(&self, i: usize, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if i == 0 {
             return div()
-                .w_full()
-                .h(px(self.editor.row_height()))
-                .when(!self.editor.expanded.is_empty(), |el| {
-                    el.relative().bottom(px(space::MD))
-                })
+                .size_full()
                 .child(self.item(0, w, cx))
                 .into_any_element();
         }
@@ -142,6 +137,7 @@ impl Desktop {
             folder,
             ignored,
             chooser,
+            message,
             status,
         } = &browser.rows[i];
         if *chooser {
@@ -149,6 +145,11 @@ impl Desktop {
         }
         let root = key.1.as_os_str().is_empty();
         let expanded = browser.expanded.contains(key);
+        let arrow = if expanded {
+            "chevron-down"
+        } else {
+            "chevron-right"
+        };
         let color = match status {
             Some(gsp_core::FileStatus::New) => colors.file_status()[0],
             Some(gsp_core::FileStatus::Changed) => colors.file_status()[1],
@@ -171,15 +172,16 @@ impl Desktop {
             .id(SharedString::from(id))
             .test_support()
             .w_full()
-            .h(px(browser.row_height()))
-            .when(root && !browser.expanded.is_empty(), |el| {
-                el.relative().bottom(px(space::XS))
-            })
-            .pl(px(space::MD + indent * space::ACTION_GAP))
+            .h_full()
+            .pl(px(if root {
+                space::XS
+            } else {
+                space::MD + indent * space::ACTION_GAP
+            }))
             .pr(px(space::SM))
             .flex()
             .items_center()
-            .gap(px(if root { space::ICON_GAP } else { space::SM }))
+            .gap(px(space::SM))
             .rounded(px(radius::ROW))
             .when(root, |el| el.font_weight(FontWeight::MEDIUM))
             .when(!root, |el| el.text_size(px(type_size::BODY)))
@@ -195,20 +197,21 @@ impl Desktop {
             })
             .hover(move |s| s.bg(rgba(colors.hover)))
             .text_color(rgb(color))
-            .when(!root, |el| {
-                el.child(div().w(px(12.)).flex_none().when(*folder, |el| {
-                    let name = if expanded {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    };
-                    el.child(
-                        svg()
-                            .path(format!("icons/{name}.svg"))
-                            .size(px(space::MD))
-                            .text_color(rgb(colors.muted)),
-                    )
-                }))
+            .child(if root {
+                icon(arrow, colors.muted).into_any_element()
+            } else {
+                div()
+                    .w(px(space::MD))
+                    .flex_none()
+                    .when(*folder, |el| {
+                        el.child(
+                            svg()
+                                .path(format!("icons/{arrow}.svg"))
+                                .size(px(space::MD))
+                                .text_color(rgb(colors.muted)),
+                        )
+                    })
+                    .into_any_element()
             })
             .child(if root {
                 let symbol = if expanded && key.0 != gsp_core::PLAYGROUND {
@@ -222,7 +225,24 @@ impl Desktop {
                     .when(*ignored, |el| el.opacity(0.5))
                     .into_any_element()
             })
-            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(root, |el| el.ml(px(space::TIGHT)))
+                    .truncate()
+                    .child(name.clone()),
+            )
+            .when_some(message.filter(|_| expanded), |el, text| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("{text}-{}", key.0)))
+                        .test_support()
+                        .text_color(rgb(colors.muted))
+                        .text_size(px(type_size::DETAIL))
+                        .child(text),
+                )
+            })
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseUpEvent, w, cx| {
@@ -290,9 +310,12 @@ impl Desktop {
         };
         let key = &event.keystroke;
         if key.key == "f10" && key.modifiers.shift {
-            let list = browser.scroll.0.borrow().base_handle.clone();
-            let y = list.offset().y + px((i + 2) as f32 * browser.row_height());
-            self.entry_menu(list.bounds().origin + point(px(space::INDENT), y), w, cx);
+            let list = &browser.scroll;
+            let y = browser.sizes[..i + 2]
+                .iter()
+                .fold(list.offset().y, |y, size| y + w.pixel_snap(size.height));
+            let position = list.bounds().origin + point(px(space::INDENT), y);
+            self.entry_menu(position, w, cx);
             w.prevent_default();
             cx.stop_propagation();
             return;

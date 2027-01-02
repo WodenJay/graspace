@@ -207,7 +207,7 @@ impl Desktop {
         let depth = n.key.1.components().count() + usize::from(!n.rename);
         let name = n.input.read(cx).value();
         div()
-            .h(px(self.editor.row_height()))
+            .h_full()
             .w_full()
             .flex()
             .items_center()
