@@ -12,6 +12,9 @@ pub struct Revealed(pub PathBuf);
 impl Global for Revealed {}
 pub struct Clipboard(pub ClipboardItem);
 impl Global for Clipboard {}
+#[derive(Default)]
+pub struct Raised(pub usize);
+impl Global for Raised {}
 
 // Hidden GPUI windows defer their placement until first show, leaving a zero
 // viewport. Size just this hidden HWND without activation or Z-order changes.
@@ -87,6 +90,14 @@ pub fn commands() -> Result<Vec<String>> {
     let commands = io::stdin().lock().lines().collect::<io::Result<Vec<_>>>()?;
     ensure!(!commands.is_empty(), "missing scenario");
     Ok(commands)
+}
+
+/// Opens Graspace again while this window runs. Steps are separated by `;`.
+fn start_again(steps: &str) -> Result<std::process::Child> {
+    Ok(std::process::Command::new(std::env::current_exe()?)
+        .env("GSP_SMOKE_REOPEN", steps.replace(';', "\n"))
+        .stdin(std::process::Stdio::null())
+        .spawn()?)
 }
 
 fn text_input(
@@ -993,6 +1004,34 @@ pub async fn drive(
                     .timer(Duration::from_secs(15))
                     .await;
                 bail!("old GUI did not exit");
+            }
+            "start" => drop(start_again(value)?),
+            "raises-on-start" => {
+                let mut child = start_again("capture second-window")?;
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let status = loop {
+                    if let Some(status) = child.try_wait()? {
+                        break status;
+                    }
+                    if Instant::now() > deadline {
+                        child.kill()?;
+                        bail!("second start did not exit");
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
+                };
+                ensure!(status.success(), "second start: {status}");
+                let image =
+                    PathBuf::from(std::env::var_os("GSP_SMOKE").unwrap()).join("second-window.png");
+                ensure!(!image.exists(), "a second window opened");
+                let raised = cx.update(|cx| cx.try_global::<Raised>().map_or(0, |r| r.0));
+                ensure!(raised == 1, "raised {raised} times");
+            }
+            "hang" => {
+                // Blocks the UI thread on purpose.
+                std::thread::sleep(Duration::from_secs(40));
+                bail!("hung window was not replaced");
             }
             "reduce-motion" => cx.update(|cx| cx.set_reduce_motion(true)),
             "settle" => {

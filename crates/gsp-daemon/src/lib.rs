@@ -30,6 +30,7 @@ mod updates;
 pub use updates::install_update;
 pub mod uninstall;
 pub mod upgrade;
+pub mod window;
 use backend::Backend;
 pub use backend::set_detached_size;
 use gsp_core::{Organize, Reply, Request, Response, Session, Sidebar};
@@ -364,16 +365,20 @@ pub fn run(home: &Path) -> io::Result<()> {
     tray::run(home)
 }
 
+fn create_home(home: &Path) -> io::Result<()> {
+    let mut dir = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+    dir.recursive(true).create(home)
+}
+
 pub fn serve(
     home: &Path,
     ready: impl FnOnce(),
     clock: impl Fn() -> std::time::Instant,
     mut play: impl FnMut(&'static [u8], mpsc::Sender<std::time::Instant>),
 ) -> io::Result<()> {
-    let mut dir = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
-    dir.recursive(true).create(home)?;
+    create_home(home)?;
     let lock = fs::File::create(home.join("daemon.lock"))?;
     match lock.try_lock() {
         Ok(()) => (),
@@ -522,7 +527,10 @@ pub fn serve(
             }
             Request::TakeNotification => Ok(Reply::Notification(notifications.pop_front())),
             Request::Activate(target) => {
-                activation = Some(target);
+                // Any activation raises the window. Keep one that also does more.
+                if target != gsp_core::Activation::Open || activation.is_none() {
+                    activation = Some(target);
+                }
                 Ok(Reply::Updated)
             }
             Request::TakeActivation => Ok(Reply::Activation(activation.take())),

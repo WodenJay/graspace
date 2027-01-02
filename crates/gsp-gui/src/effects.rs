@@ -47,11 +47,14 @@ pub fn open_url(url: &str, cx: &App) {
     }
 }
 
-pub fn raise(window: &Window, cx: &App) {
-    if !smoke() {
-        cx.activate(true);
-        window.activate_window();
+pub fn raise(window: &Window, cx: &mut App) {
+    #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+    if smoke() {
+        cx.default_global::<crate::smoke::Raised>().0 += 1;
+        return;
     }
+    cx.activate(true);
+    window.activate_window();
 }
 
 /// A smoke run always picks the fixture's folder.
