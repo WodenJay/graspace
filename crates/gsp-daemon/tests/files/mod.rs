@@ -135,6 +135,43 @@ pub fn check() -> io::Result<()> {
     assert!(
         matches!(files.open(id, Path::new("Z/icon"))?, FileContent::Text(d) if d.text == "revised")
     );
+    let sample = Path::new("sample");
+    for text in [
+        "P1: fix login",
+        "P1 2 3 tasks",
+        "P2,open,high",
+        "P7",
+        "BM25 notes",
+        "BMW",
+        "GIF89a is a format",
+    ] {
+        fs::write(root.join(sample), text)?;
+        let content = files.open(id, sample)?;
+        assert!(
+            matches!(&content, FileContent::Text(d) if d.text == text),
+            "{text}: {content:?}"
+        );
+    }
+    let gbk = b"BM \xc4\xe3\xba\xc3";
+    fs::write(root.join(sample), gbk)?;
+    assert!(matches!(files.open(id, sample)?, FileContent::Text(d) if d.text == "BM 你好"));
+    let bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0\
+        \0\0\0\0\x04\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\xff\xff\xff\0";
+    for image in [
+        &b"P1\n# made by hand\n2 2\n1 0\n0 1\n"[..],
+        b"P1 2 2 1001",
+        b"P2 2 1 255 0 255\n",
+        b"P3\n1 1\n255\n255 0 0\n",
+        b"P4 8 1\n\xaa",
+        b"P5 2 1 255\nAB",
+        b"P6 1 1 255\nABC",
+        b"P7\nWIDTH 1\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\nABC",
+        bmp,
+    ] {
+        fs::write(root.join(sample), image)?;
+        assert_eq!(files.open(id, sample)?, FileContent::Image(image.to_vec()));
+    }
+    fs::remove_file(root.join(sample))?;
     let path = Path::new("Z/icon");
     let FileContent::Text(original) = files.open(id, path)? else {
         panic!("expected text")

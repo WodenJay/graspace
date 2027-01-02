@@ -37,7 +37,7 @@ rodio = { version = "0.21", default-features = false, features = ["playback", "m
 notify-rust = "4.19"
 notify = "9"
 trash = "5"
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["pnm"] }
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 
 [target.'cfg(unix)'.dependencies]
