@@ -1,3 +1,5 @@
+mod conflicts;
+
 use super::*;
 use gsp_core::{Details, Graph, Selection};
 
@@ -29,11 +31,11 @@ fn read(client: &Client, id: u64, limit: usize) -> io::Result<Graph> {
     wait(|| client.graph(id, limit))
 }
 
-pub(super) fn git(path: &Path, args: &[&str]) -> String {
+fn command(path: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
-    let output = command
+    command
         .current_dir(path)
         .args([
             "-c",
@@ -43,9 +45,12 @@ pub(super) fn git(path: &Path, args: &[&str]) -> String {
             "-c",
             "commit.gpgsign=false",
         ])
-        .args(args)
-        .output()
-        .unwrap();
+        .args(args);
+    command
+}
+
+pub(super) fn git(path: &Path, args: &[&str]) -> String {
+    let output = command(path, args).output().unwrap();
     assert!(
         output.status.success(),
         "{args:?}: {}",
@@ -360,6 +365,7 @@ pub fn check() -> io::Result<()> {
         "No commits"
     );
     check_unreadable(&client, &root.with_file_name("unreadable"))?;
+    conflicts::check(&client, root.parent().unwrap())?;
     client.quit_all()
 }
 

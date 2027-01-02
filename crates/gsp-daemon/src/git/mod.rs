@@ -1,5 +1,6 @@
 mod changes;
 mod command;
+mod conflicts;
 pub(crate) use command::Git;
 mod details;
 mod history;
