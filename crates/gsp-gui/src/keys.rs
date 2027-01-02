@@ -56,7 +56,12 @@ impl<'a> Platform<'a> {
                 text != key.key && !text.is_empty() && !text.contains(char::is_control)
             });
         }
-        key.key_char.is_some() || key.key == "space" || key.key.chars().count() == 1
+        // On macOS, Return and Tab carry control characters that native input never delivers.
+        key.key_char
+            .as_deref()
+            .is_some_and(|text| !text.contains(char::is_control))
+            || key.key == "space"
+            || key.key.chars().count() == 1
     }
 }
 
@@ -264,6 +269,10 @@ mod tests {
             ("ctrl-v", US, sent("v", "c")),
             ("ctrl-d", Platform::Other, sent("d", "c")),
             ("shift-tab", Platform::Other, sent("tab", "s")),
+            // GPUI macOS reports these keys with control characters as text.
+            ("enter->\n", US, sent("enter", "")),
+            ("shift-enter->\n", GERMAN, sent("enter", "s")),
+            ("tab->\t", US, sent("tab", "")),
             ("ctrl-tab", Platform::Other, Act::Pass),
             ("ctrl-tab", US, Act::Pass),
             ("ctrl-shift-n", Platform::Other, Act::Pass),
