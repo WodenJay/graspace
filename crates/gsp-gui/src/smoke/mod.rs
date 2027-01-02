@@ -543,6 +543,18 @@ pub async fn drive(
                     );
                 })?;
             }
+            "diff-overscroll" => handle.update(cx, |_, w, cx| {
+                let bounds = |w: &Window| ["diff-back", "diff-code"].map(|id| w.find(id).bounds());
+                let before = bounds(w);
+                w.scroll("diff-code", ScrollDelta::Pixels(point(px(0.), px(66.))), cx);
+                // Another render would hide a one-frame jump at the top.
+                let after = bounds(w);
+                ensure!(
+                    before == after,
+                    "Diff moved on overscroll: {before:?} to {after:?}"
+                );
+                Ok(())
+            })??,
             "scroll" => {
                 let (target, delta) = value
                     .split_once(' ')

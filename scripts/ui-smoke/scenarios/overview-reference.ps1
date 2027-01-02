@@ -51,6 +51,7 @@ Overview 1400x900 Dark @(
     $graph
     $diff
     'capture 4-diff'
+    'diff-overscroll'
     'key end'
     'settle'
     'offscreen diff-back'
