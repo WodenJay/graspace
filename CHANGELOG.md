@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.5.1
+
+### Added
+
+- Paste files copied from a file manager into the terminal as separate paths, quoted for your shell.
+- Open file paths in terminal messages and grep results, even when other text surrounds them.
+- Run Graspace on Linux distributions with glibc 2.35 or newer, including Ubuntu 22.04 and Debian 12.
+
+### Changed
+
+- Launching Graspace again brings the existing window for that data folder to the front, protecting unsaved edits.
+- The sidebar marks conversations open elsewhere so you can return to the existing session.
+- The editor opens files read-only when it cannot reliably identify their text encoding.
+- Terminals and idle conversation history use less memory.
+
+### Fixed
+
+- Autosave retries after dialogs and renames. Manual saves can recreate missing folders inside a workspace, and Windows saves retry when another program briefly locks the file.
+- The editor no longer mistakes text such as “BM25 notes” for an image or interrupts file naming when a session ends.
+- Terminal links open the clicked address even next to punctuation. Terminal apps receive every mouse button release and, on macOS, Return and Tab.
+- Overview places sessions opened through directory links under the right worktree. Unreadable untracked files no longer hide the graph or file list, and conflicted files appear only once.
+- Double-clicking a session renames the intended session even if the sidebar reorders. Settings can be saved when the selected shell is missing.
+- Codex conversation names no longer pick up window status text. History includes edits stored across multiple files.
+- Usage no longer counts Codex responses twice after compaction. Claude Code totals include workflow agents, and shell commands and agent-generated messages no longer inflate turn counts.
+- Slow login shells get more time to load environment variables in the background.
+- On macOS, Graspace reopens when only the tray process is running. On Windows, uninstalling stops Graspace first so leftover files do not block reinstallation.
+
 ## v0.5.0
 
 ### Added
