@@ -192,6 +192,19 @@ try {
         $platform = $IsMacOS ? 'macos-arm64' : 'linux-x64'
         $name = "Graspace-$tag-$platform"
         tar -xzf "dist/$name.tar.gz" -C $root
+        if ($IsLinux) {
+            # Only a real older system shows what its loader accepts.
+            $run = @('run', '--rm', '-e', 'HOME=/home', '-e', "TAG=$tag", '-v', "$root/${name}:/package:ro")
+            docker @run ubuntu:22.04 sh -ec '/package/install.sh
+                for app in gsp-gui gsp-daemon; do
+                    linked=$(ldd -r "$HOME/.local/share/graspace/releases/$TAG/$app" 2>&1) || { echo "$linked"; exit 1; }
+                    if echo "$linked" | grep -E "not found|undefined symbol"; then exit 1; fi
+                done'
+            docker @run debian:11-slim sh -ec 'if message=$(/package/install.sh 2>&1); then exit 1; fi
+                echo "$message"
+                echo "$message" | grep -q "needs x86-64 Linux with glibc"
+                test -z "$(ls -A "$HOME")"'
+        }
         foreach ($scenario in 'fresh', 'dormant', 'legacy', 'same', 'changed', 'failed', 'app-same', 'app-changed', 'app-failed') {
             $case = Get-UpgradeCase $scenario
             $active = $case.Active

@@ -7,6 +7,14 @@ if [ -d "$src/Graspace.app" ]; then
     target="$root/Graspace.app"
     bin="$target/Contents/MacOS"
 else
+    # ldd reports missing libraries and versions without starting the app.
+    for app in gsp-gui gsp-daemon; do
+        if ! linked=$(ldd "$src/$app" 2>&1) || printf '%s\n' "$linked" | grep -q 'not found'; then
+            printf 'Graspace cannot run on this system. It needs x86-64 Linux with glibc 2.35 or later.\n' >&2
+            printf '%s\n' "$linked" | grep 'not found' >&2
+            exit 1
+        fi
+    done
     data=${XDG_DATA_HOME:-$HOME/.local/share}
     root="$data/graspace/releases/@TAG@"
     link="$HOME/.local/bin/graspace"

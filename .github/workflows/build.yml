@@ -18,8 +18,11 @@ permissions:
 jobs:
   workspace:
     outputs:
-      package-tag: ${{ steps.package.outputs.tag }}
+      package-tag: ${{ steps.version.outputs.tag }}
     env:
+      # Linux tests need a full runner. Its package needs the oldest supported glibc.
+      CHECK: ${{ inputs.check && matrix.os != 'ubuntu-22.04' }}
+      PACKAGE: ${{ inputs.package && matrix.os != 'ubuntu-24.04' }}
       # The matrix builds GPUI for build, Clippy and tests on the same runner.
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
@@ -27,9 +30,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
+        os: [windows-latest, macos-15, ubuntu-24.04, ubuntu-22.04]
+        exclude:
+          - os: ${{ inputs.package && 'none' || 'ubuntu-22.04' }}
+          - os: ${{ inputs.check && 'none' || 'ubuntu-24.04' }}
+    # GitHub retires its ubuntu-22.04 runner in April 2027. The container image stays.
+    runs-on: ${{ matrix.os == 'ubuntu-22.04' && 'ubuntu-24.04' || matrix.os }}
+    container:
+      image: ${{ matrix.os == 'ubuntu-22.04' && 'ubuntu:22.04' || '' }}
     steps:
+      - name: Install what the runner image would provide
+        if: matrix.os == 'ubuntu-22.04'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y build-essential ca-certificates cmake curl file git pkg-config sudo unzip xz-utils zstd
+          curl -fsSLo /tmp/microsoft.deb https://packages.microsoft.com/config/ubuntu/22.04/packages-microsoft-prod.deb
+          dpkg -i /tmp/microsoft.deb
+          apt-get update
+          apt-get install -y powershell
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.commit || github.sha }}
@@ -54,31 +74,28 @@ jobs:
         with:
           shared-key: graspace-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.tag }}
-      - if: inputs.check
+      - if: env.CHECK == 'true'
         run: cargo fmt --all --check
-      - if: inputs.check
+      - if: env.CHECK == 'true' || !inputs.tag
         run: cargo build --locked --workspace
-      - if: inputs.check
+      - if: env.CHECK == 'true'
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - shell: pwsh
         run: ./scripts/bundle-herdr.ps1
-      - if: inputs.check
+      - if: env.CHECK == 'true'
         shell: pwsh
         run: |
           $suffix = $IsWindows ? '.exe' : ''
           $env:GSP_TEST_HERDR = (Resolve-Path "target/debug/herdr/herdr-core$suffix").Path
           cargo test --locked --workspace
       # Window tests need GPUI's test support, which the app ships without.
-      - if: inputs.check
+      - if: env.CHECK == 'true'
         run: cargo test --locked -p gsp-gui --lib --features ui-smoke
-      - name: Build and check the package
-        id: package
+      # Every matrix job sets this output, so none can replace it with an empty one.
+      - id: version
         if: inputs.package
         env:
           RELEASE_TAG: ${{ inputs.tag }}
-          WORKSPACE_TESTED: ${{ inputs.check }}
-          # Older tags lack the Cargo setting isolating Ghostty from the app's Git tag.
-          GIT_CEILING_DIRECTORIES: ${{ github.workspace }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -87,13 +104,28 @@ jobs:
           $version = ($metadata.packages | Where-Object name -eq 'gsp-core').version
           $tag = "v$version"
           "tag=$tag" >> $env:GITHUB_OUTPUT
+          if ($env:RELEASE_TAG -and $env:RELEASE_TAG -cne $tag) {
+            throw "Tag $env:RELEASE_TAG does not match app version $version"
+          }
+      - name: Build and check the package
+        if: env.PACKAGE == 'true'
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          WORKSPACE_TESTED: ${{ env.CHECK }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = '${{ steps.version.outputs.tag }}'
+          # Older tags lack the Cargo setting isolating Ghostty from the app's Git tag.
+          # Unlike github.workspace, this is also the right path inside a container.
+          $env:GIT_CEILING_DIRECTORIES = $env:GITHUB_WORKSPACE
           if ($env:RELEASE_TAG) {
-            if ($env:RELEASE_TAG -cne $tag) { throw "Tag $env:RELEASE_TAG does not match app version $version" }
             $buildProfile = 'release'
             cargo build --locked --workspace --release
             Copy-Item target/debug/herdr target/release -Recurse
           } else {
-            # Exercise packaging with the binaries already built for tests.
+            # Exercise packaging with the binaries already built above.
             $buildProfile = 'debug'
           }
           $target = (rustc -vV | Select-String '^host: (.+)$').Matches.Groups[1].Value
@@ -103,16 +135,16 @@ jobs:
           $env:CARGO_BUILD_BUILD_DIR = (Resolve-Path target).Path
           ./scripts/release/upgrade-fixtures.ps1 $tag
       - uses: actions/upload-artifact@v6
-        if: inputs.package
+        if: env.PACKAGE == 'true'
         with:
-          name: upgrade-${{ matrix.os }}
+          name: upgrade-${{ runner.os }}
           path: target/upgrade/
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@v6
-        if: inputs.package
+        if: env.PACKAGE == 'true'
         with:
-          name: package-${{ matrix.os }}
+          name: package-${{ runner.os }}
           path: target/dist/*
           if-no-files-found: error
           retention-days: 1
@@ -142,11 +174,11 @@ jobs:
           ref: ${{ inputs.commit || github.sha }}
       - uses: actions/download-artifact@v7
         with:
-          name: package-${{ matrix.os }}
+          name: package-${{ runner.os }}
           path: dist
       - uses: actions/download-artifact@v7
         with:
-          name: upgrade-${{ matrix.os }}
+          name: upgrade-${{ runner.os }}
           path: upgrade
       - name: Test installation without build dependencies
         env:

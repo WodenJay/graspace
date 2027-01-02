@@ -41,6 +41,21 @@ foreach ($file in $files) {
     $path = $file.StartsWith('herdr/') ? "$runtime/$($file.Substring(6))" : "$bin/$file"
     if (!(Get-Item $path).Length) { throw "Empty $file" }
 }
+if ($IsLinux) {
+    # Keep in sync with install.sh and the release notes.
+    $supported = [version]'2.35'
+    $binaries = @("$bin/gsp-gui", "$bin/gsp-daemon", "$runtime/herdr-core") + (Get-ChildItem "$bin/lib").FullName
+    foreach ($file in $binaries) {
+        $versions = readelf -VW $file
+        if ($LASTEXITCODE) { throw "Cannot read $file" }
+        foreach ($match in ($versions | Select-String '\bGLIBC_(ABI_\w+|[\d.]+)' -AllMatches).Matches) {
+            $needed = $match.Groups[1].Value
+            if ($needed.StartsWith('ABI_') -or [version]$needed -gt $supported) {
+                throw "$file needs GLIBC_$needed, newer than the supported $supported"
+            }
+        }
+    }
+}
 foreach ($notice in 'gpui-kit', 'LICENSE-LUCIDE', 'libghostty-vt') {
     if (!(Select-String -SimpleMatch $notice -Quiet -Path "$bin/licenses/dependencies.txt")) { throw "Missing $notice" }
 }
