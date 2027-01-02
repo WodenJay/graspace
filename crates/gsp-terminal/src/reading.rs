@@ -1,5 +1,6 @@
 use super::{
     CellWide, KeyPress, Mode, MouseAction, MouseButton, MouseMods, Result, Screen, Viewport,
+    web_address,
 };
 use libghostty_vt::{
     fmt::{Format, Formatter},
@@ -188,21 +189,22 @@ impl Screen {
     }
 
     pub fn link(&self, x: u16, y: u16) -> Result<Option<String>> {
-        let cell = self.terminal.grid_ref(self.hit(x, y)?)?;
+        let point = self.hit(x, y)?;
+        let cell = self.terminal.grid_ref(point)?;
         let mut buf = [0; 8192];
         let url = match cell.hyperlink_uri(&mut buf) {
             Ok(0) => {
-                let Some(word) = self
-                    .terminal
-                    .select_word(cell)
-                    .with_boundary_codepoints(&[' ', '\t', '"', '\'', '<', '>', '(', ')', '[', ']'])
-                    .finish()?
-                else {
+                let Some(line) = self.terminal.select_line(cell).finish()? else {
                     return Ok(None);
                 };
-                self.text(word)?
-                    .trim_end_matches(['.', ',', ';', ':', '!', '?'])
-                    .to_owned()
+                if !line.contains(point)? {
+                    return Ok(None);
+                }
+                let text = self.text(line)?;
+                let after = self.text(self.terminal.select(cell, line.end(), false))?;
+                // Measured from the end: text up to the cell would lose trailing spaces.
+                let hit = text.len().saturating_sub(after.len());
+                return Ok(web_address::at(&text, hit).map(str::to_owned));
             }
             Ok(len) => String::from_utf8_lossy(&buf[..len]).into_owned(),
             Err(_) => return Ok(None),

@@ -79,6 +79,70 @@ fn links_prefer_explicit_targets_and_follow_soft_wraps() {
 }
 
 #[test]
+fn only_the_cells_of_a_web_address_open_it() {
+    let a = "https://example.com/a";
+    let wiki = "https://en.wikipedia.org/wiki/Rust_(programming_language)";
+    for (line, addresses) in [
+        (format!("打开：{a}"), vec![(6, a)]),
+        (format!("请访问{a}。"), vec![(6, a)]),
+        (format!("{a}，然后登录"), vec![(0, a)]),
+        (format!("“{a}”"), vec![(1, a)]),
+        (
+            "`http://localhost:3000`".into(),
+            vec![(1, "http://localhost:3000")],
+        ),
+        (format!("url={a}"), vec![(4, a)]),
+        (wiki.into(), vec![(0, wiki)]),
+        (format!("(见{wiki})."), vec![(3, wiki)]),
+        (format!("{a}(未完"), vec![(0, a)]),
+        (format!("{a} b"), vec![(0, a)]),
+        (
+            format!("{a}、http://b.test"),
+            vec![(0, a), (23, "http://b.test")],
+        ),
+        (
+            format!("{a},http://b.test"),
+            vec![(0, a), (22, "http://b.test")],
+        ),
+        (
+            "https://a.test/?to=https://b.test".into(),
+            vec![(0, "https://a.test/?to=https://b.test")],
+        ),
+        ("http://".into(), vec![]),
+    ] {
+        let mut screen = Screen::new(80, 2).unwrap();
+        screen.write(line.as_bytes());
+        for x in 0..80 {
+            let expected = addresses
+                .iter()
+                .find(|(start, url)| (*start..start + url.len()).contains(&usize::from(x)))
+                .map(|(_, url)| *url);
+            assert_eq!(
+                screen.link(x, 0).unwrap().as_deref(),
+                expected,
+                "column {x} of {line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn web_addresses_wrap_next_to_wide_characters() {
+    let mut screen = Screen::new(9, 4).unwrap();
+    // The full stop needs two cells, so the last column of the third row stays blank.
+    screen.write("打开：https://a.test/bcdef。完".as_bytes());
+    for (x, y) in [(6, 0), (0, 1), (7, 2)] {
+        assert_eq!(
+            screen.link(x, y).unwrap().as_deref(),
+            Some("https://a.test/bcdef"),
+            "cell {x},{y}"
+        );
+    }
+    for (x, y) in [(5, 0), (8, 2), (0, 3), (2, 3)] {
+        assert!(screen.link(x, y).unwrap().is_none(), "cell {x},{y}");
+    }
+}
+#[test]
 fn find_steps_through_history_in_both_directions() {
     let mut screen = Screen::new(9, 2).unwrap();
     screen.write(b"ONE\r\n2\r\n3\r\none");
