@@ -71,7 +71,7 @@ fn word(line: &str, hit: usize, ends: impl Fn(char) -> bool) -> Option<Range<usi
     let end = after
         .split(ends)
         .next()?
-        .trim_end_matches(['.', ',', ';', ':', '!', '?'])
+        .trim_end_matches(crate::TRAILING_PUNCTUATION)
         .len();
     (end > 0).then(|| start..hit + end)
 }

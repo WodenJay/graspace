@@ -46,7 +46,7 @@ fn length(text: &str) -> usize {
     // A parenthesis that never closes belongs to the surrounding text.
     let end = open.first().copied().unwrap_or(end);
     text[..end]
-        .trim_end_matches(['.', ',', ';', ':', '!', '?'])
+        .trim_end_matches(crate::TRAILING_PUNCTUATION)
         .len()
 }
 

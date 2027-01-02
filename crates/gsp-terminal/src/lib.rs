@@ -26,6 +26,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const TRAILING_PUNCTUATION: [char; 6] = ['.', ',', ';', ':', '!', '?'];
+
 pub fn vt_version() -> &'static std::ffi::CStr {
     images::init();
     libghostty_vt::build_info::version_string()

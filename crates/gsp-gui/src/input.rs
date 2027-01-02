@@ -154,7 +154,7 @@ impl Pane {
 
 impl EntityInputHandler for Pane {
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
-        match keys::paste(&item, self.state(), cfg!(windows)) {
+        match keys::paste(&item, self.state(), self.shell) {
             Pasted::Find(text) => {
                 self.find_text(&text, cx);
             }

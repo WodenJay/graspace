@@ -22,6 +22,7 @@ pub struct Pane {
     pub(crate) terminal: Terminal,
     pub(super) reading: Reading,
     pub(super) copy_on_select: bool,
+    pub(super) shell: crate::keys::Quoting,
     pub(super) metrics: Metrics,
     pub(super) family: SharedString,
     images: render::Textures,
@@ -251,6 +252,7 @@ impl Pane {
             images: Default::default(),
             reading: Reading::default(),
             copy_on_select: settings.copy_on_select,
+            shell: crate::keys::Quoting::configured(settings),
             focus,
             terminal,
             grid: std::rc::Rc::new(std::cell::RefCell::new(TerminalGrid::new(grid, metrics))),
@@ -382,7 +384,7 @@ impl Render for Pane {
                     div()
                         .bg(surface)
                         .text_color(muted)
-                        .child("Shell disconnected. Reopen Graspace to reconnect."),
+                        .child("Quoting disconnected. Reopen Graspace to reconnect."),
                 )
             })
     }
