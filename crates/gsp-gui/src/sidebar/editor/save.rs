@@ -122,7 +122,10 @@ impl Desktop {
                 return;
             }
             Start::Refuse => {
-                w.open_alert_dialog(cx, |d, _, _| d.title("Cannot save file").child(ENCODING));
+                w.open_alert_dialog(cx, |d, _, _| {
+                    d.title("Cannot save file")
+                        .child("The file’s encoding is uncertain. Copy your edits to a new file.")
+                });
                 return;
             }
             Start::Nothing => return,

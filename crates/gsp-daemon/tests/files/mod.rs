@@ -177,7 +177,9 @@ pub fn check() -> io::Result<()> {
     }
     let gbk = b"BM \xc4\xe3\xba\xc3";
     fs::write(root.join(sample), gbk)?;
-    assert!(matches!(files.open(id, sample)?, FileContent::Text(d) if d.text == "BM 你好"));
+    assert!(
+        matches!(files.open(id, sample)?, FileContent::ReadOnly(text, ..) if text == "BM 你好")
+    );
     let bmp = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0\
         \0\0\0\0\x04\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\xff\xff\xff\0";
     for image in [
@@ -330,26 +332,32 @@ pub fn check() -> io::Result<()> {
         files.save(id, path, &doc, "A\nx\nB\nC\n", doc.revision)?;
         assert_eq!(fs::read(root.join(path))?, after);
     }
-    fs::write(root.join(path), b"\xc4\xe3\xba\xc3\r\n")?;
+    let gbk = b"\xc4\xe3\xba\xc3\xa3\xac\xd5\xe2\xca\xc7\xd2\xbb\xb8\xf6\xb2\xe2\xca\xd4\xce\xc4\xbc\xfe\r\n";
+    fs::write(root.join(path), gbk)?;
     let FileContent::Text(doc) = files.open(id, path)? else {
         panic!("expected GBK")
     };
-    assert_eq!(doc.normalized(), "你好\n");
+    assert_eq!(doc.normalized(), "你好，这是一个测试文件\n");
     assert!(
         files
             .save(id, path, &doc, "\u{1f331}", doc.revision)
             .is_err()
     );
-    assert_eq!(fs::read(root.join(path))?, b"\xc4\xe3\xba\xc3\r\n");
-    files.save(id, path, &doc, "你好\nx\n", doc.revision)?;
-    assert_eq!(fs::read(root.join(path))?, b"\xc4\xe3\xba\xc3\r\nx\r\n");
+    assert_eq!(fs::read(root.join(path))?, gbk);
+    files.save(id, path, &doc, "你好，这是一个测试文件\nx\n", doc.revision)?;
+    assert_eq!(
+        fs::read(root.join(path))?,
+        [gbk.as_slice(), b"x\r\n"].concat()
+    );
     for (bytes, text) in [
         (&b"// f\xfcr die Gr\xf6\xdfe\n"[..], "// für die Größe\n"),
         (b"cr\xe9\xe9e", "créée"),
         (b"se\xf1or\xeda", "señoría"),
         (b"\x90\xdd\x92\xe8\x83t\x83@\x83C\x83\x8b", "設定ファイル"),
-        // One character alone could come from several encodings.
+        // Short GBK fragments can also be plausible in another encoding.
+        (b"\xc4\xe3\xba\xc3\r\n", "你好\r\n"),
         (b"// \xd6\xd0", "// 中"),
+        (b"\xb5\xc7\xc2\xbc", "登录"),
     ] {
         fs::write(root.join(path), bytes)?;
         let content = files.open(id, path)?;
@@ -358,17 +366,13 @@ pub fn check() -> io::Result<()> {
             "{text}: {content:?}"
         );
     }
-    for (bytes, text) in [
-        (&b"\xb2\xe2\xca\xd4"[..], "测试"),
-        (b"\xb5\xc7\xc2\xbc", "登录"),
-        (b"// \xbc\xc6\xcb\xe3\xd7\xdc\xba\xcd", "// 计算总和"),
+    // Half-width katakana can also look like common Chinese characters in GBK.
+    for bytes in [
+        &b"\xbf\xc9\xcb\xc4"[..],
+        b"\xb6\xc0\xb6\xc5 \xca\xdd\xb6\xb8",
     ] {
         fs::write(root.join(path), bytes)?;
-        let content = files.open(id, path)?;
-        assert!(
-            matches!(&content, FileContent::Text(doc) if doc.text == text),
-            "{text}: {content:?}"
-        );
+        assert!(matches!(files.open(id, path)?, FileContent::ReadOnly(..)));
     }
     // Replacement characters expand past the normal IPC frame limit.
     let broken = [b"\xef\xbb\xbf".to_vec(), vec![0xff; 6 * 1024 * 1024]].concat();

@@ -4,17 +4,6 @@ use gsp_core::{Document, Encoding, FileContent, Revision};
 use sha2::{Digest, Sha256};
 use std::{io, time::Duration};
 
-/// The detector often takes short Chinese text for Korean or a European language.
-/// Several of these characters in a row are still unlikely in any other encoding.
-const FREQUENT: &str = "的一是不了在人有我他这个们中来上大为和国地到以说时要就出会可也你对生能\
-    而子那得于着下自之年过发后作里用道行所然家种事成方多经么去法学如都同现当没动面起看定天分还进好小\
-    部其些主样理心她本前开但因只从想实日军者意无力它与长把机十民第公此已工使情明性知全三又关点正业外\
-    将两高间由问很最重并物手应战向头文体政美相见被利什二等产或新己制身果加西斯月话合回特代内信表化老\
-    给世位次度门任常先海通教儿原东声提立及比员解水名真论处走义各入几口认条平系气题活尔更别打女变四神\
-    总何电数安少报才结反受目太量再感建务做接必场件计管期市直德资命山金指克许统区保至队形社便空决治展\
-    马科司五基眼书非则听白却界达光放强即像难且权思王象完设式色路记南品住告类求据程北边死张该交规万取\
-    拉格望觉术领共确传师观清今切院让识候带导争运登录返函码测试错误器装";
-
 pub(super) fn decode(bytes: Vec<u8>) -> FileContent {
     use Encoding::*;
     let revision = Sha256::digest(&bytes).into();
@@ -61,8 +50,11 @@ fn legacy(bytes: &[u8], revision: Revision) -> FileContent {
     // Some GBK sequences are aliases. Only allow edits after an exact round trip.
     let chinese =
         !lossy && common > 0 && rare * 9 <= common && GBK.encode(&text).0.as_ref() == bytes;
-    let mut hanzi = text.chars().filter(|c| matches!(c, '一'..='鿿'));
-    if chinese && (guess == GBK || common > 1 && hanzi.all(|c| FREQUENT.contains(c))) {
+    // Even a GBK guess can be entirely half-width Shift-JIS katakana.
+    let ambiguous = bytes
+        .iter()
+        .all(|b| b.is_ascii() || (0xa1..=0xdf).contains(b));
+    if chinese && guess == GBK && common >= 2 && !ambiguous {
         return FileContent::Text(Document {
             text: text.into_owned(),
             encoding: Encoding::Gbk,
