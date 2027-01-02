@@ -205,6 +205,8 @@ impl Desktop {
             if window.is_window_active() {
                 base::apply_system_reduce_motion(cx);
                 this.refresh_files(window, cx);
+                this.check_shell();
+                cx.notify();
             } else {
                 this.save_on_blur(window, cx);
             }

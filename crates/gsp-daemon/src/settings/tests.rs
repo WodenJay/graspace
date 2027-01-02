@@ -105,9 +105,44 @@ fn saved_choices_load_again() -> io::Result<()> {
             notifications: false,
             ..Settings::default()
         };
-        store(home.path(), &saved)?;
+        store(home.path(), &Settings::default(), &saved)?;
         assert_eq!(load(home.path())?, saved);
     }
+    Ok(())
+}
+
+#[test]
+fn a_missing_shell_blocks_only_choosing_it() -> io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let saved = Settings {
+        shell: Some(home.path().join("uninstalled.exe")),
+        ..Settings::default()
+    };
+    fs::write(
+        home.path().join("settings"),
+        [b"GSP-settings-5:", &serde_json::to_vec(&saved)?[..]].concat(),
+    )?;
+    assert_eq!(load(home.path())?, saved);
+
+    let larger = Settings {
+        font_size: 19,
+        ..saved.clone()
+    };
+    store(home.path(), &saved, &larger)?;
+    assert_eq!(load(home.path())?, larger);
+
+    let other = Settings {
+        shell: Some(home.path().join("other.exe")),
+        ..larger.clone()
+    };
+    assert!(store(home.path(), &larger, &other).is_err());
+    let default = Settings {
+        shell: None,
+        ..larger.clone()
+    };
+    store(home.path(), &larger, &default)?;
+    assert!(store(home.path(), &default, &larger).is_err());
+    assert_eq!(load(home.path())?, default);
     Ok(())
 }
 

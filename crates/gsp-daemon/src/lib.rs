@@ -20,6 +20,7 @@ mod places;
 mod records;
 mod sessions;
 mod settings;
+pub use settings::executable;
 #[cfg(all(debug_assertions, feature = "ui-smoke"))]
 mod smoke;
 mod sound;
@@ -506,7 +507,7 @@ pub fn serve(
                 Ok(Reply::Updates(updates.state.clone()))
             }
             Request::SetSettings(next) => {
-                settings::store(home, &next)?;
+                settings::store(home, &settings, &next)?;
                 settings = next;
                 Ok(Reply::Updated)
             }
