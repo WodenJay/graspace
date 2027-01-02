@@ -360,9 +360,13 @@ mod tray;
 
 pub fn run(home: &Path) -> io::Result<()> {
     if std::env::var_os("GSP_DATA_DIR").is_some() || std::env::var_os("GSP_SMOKE").is_some() {
+        #[cfg(target_os = "macos")]
+        if std::env::var("GSP_TEST_BUNDLE").as_deref() == Ok("reopen") {
+            return tray::run(home, true);
+        }
         return serve(home, || {}, std::time::Instant::now, |_, _| {});
     }
-    tray::run(home)
+    tray::run(home, false)
 }
 
 fn create_home(home: &Path) -> io::Result<()> {
