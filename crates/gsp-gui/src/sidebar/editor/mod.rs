@@ -1,6 +1,8 @@
 mod chooser;
+mod edits;
 mod icons;
 mod manage;
+mod open;
 mod page;
 mod recovery;
 mod save;
@@ -12,6 +14,7 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{component::input::EditorState, *};
 use gsp_core::{FileContent, FileStatus, FileTree, Place};
 use gsp_daemon::Files;
+use open::{OpenFiles, Tab, TabId};
 pub(super) use page::syntax;
 use std::{
     collections::{HashMap, HashSet},
@@ -51,25 +54,6 @@ enum Preview {
     Message(&'static str),
 }
 
-struct Tab {
-    place: Place,
-    preview: bool,
-    content: Option<Preview>,
-    edits: Edits,
-}
-
-#[derive(Default)]
-struct Edits {
-    original: Option<Arc<gsp_core::Document>>,
-    baseline: SharedString,
-    dirty: bool,
-    changed: bool,
-    missing: bool,
-    saving: bool,
-    delay: Option<Task<()>>,
-    save_again: bool,
-}
-
 pub(super) struct Browser {
     pub(super) active: bool,
     roots: Vec<(u64, String)>,
@@ -87,8 +71,7 @@ pub(super) struct Browser {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     segments: [FocusHandle; 2],
-    tabs: Vec<Tab>,
-    current: usize,
+    tabs: OpenFiles,
     tab_scroll: ScrollHandle,
     tab_width: Pixels,
     reader: Option<Task<()>>,
@@ -114,8 +97,7 @@ impl Browser {
             scroll: Default::default(),
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             segments: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
-            tabs: Vec::new(),
-            current: 0,
+            tabs: Default::default(),
             tab_scroll: ScrollHandle::new(),
             tab_width: px(0.),
             reader: None,
@@ -171,12 +153,8 @@ impl Browser {
         }
     }
 
-    fn current(&self) -> Option<&Tab> {
-        self.tabs.get(self.current)
-    }
-
     fn content(&self) -> Option<&Preview> {
-        self.current()?.content.as_ref()
+        self.tabs.current()?.content.as_ref()
     }
 
     pub(super) fn content_focus(&self, cx: &App) -> FocusHandle {
@@ -190,14 +168,14 @@ impl Browser {
 struct Snapshot {
     trees: HashMap<u64, Vec<FileTree>>,
     rows: Vec<Row>,
-    contents: Vec<io::Result<FileContent>>,
+    contents: Vec<(TabId, io::Result<FileContent>)>,
 }
 
 struct Request {
     roots: Vec<(u64, String)>,
     expanded: HashSet<Key>,
     choices: HashMap<u64, PathBuf>,
-    open: Vec<Key>,
+    open: Vec<(TabId, Key)>,
 }
 
 impl Request {
@@ -205,7 +183,7 @@ impl Request {
         let mut trees = HashMap::new();
         for (id, _) in &self.roots {
             if self.expanded.contains(&(*id, PathBuf::new()))
-                || self.open.iter().any(|t| t.0 == *id)
+                || self.open.iter().any(|(_, key)| key.0 == *id)
             {
                 // A broken repository must not hide the workspace's ordinary files.
                 let entries = match files.trees(*id) {
@@ -223,7 +201,7 @@ impl Request {
             }
         }
         // An archived workspace is hidden, but its tabs still belong to their checkouts.
-        for (id, _) in &self.open {
+        for (_, (id, _)) in &self.open {
             if *id == gsp_core::EXTERNAL_FILE {
                 continue;
             }
@@ -247,7 +225,7 @@ impl Request {
             })
             .map(resolve)
             .collect();
-        for (id, path) in &self.open {
+        for (_, (id, path)) in &self.open {
             if let Some(parent) = path.parent() {
                 paths.insert((*id, parent.to_owned()));
             }
@@ -290,7 +268,7 @@ impl Request {
         let contents = self
             .open
             .iter()
-            .map(|(id, path)| files.open(*id, path))
+            .map(|(tab, (id, path))| (*tab, files.open(*id, path)))
             .collect();
         Ok(Snapshot {
             rows,
@@ -325,23 +303,11 @@ impl Desktop {
                 .extend(key.1.ancestors().skip(1).map(|p| (id, p.to_owned())));
             browser.reveal = Some(key);
         }
-        if let Some(i) = browser.tabs.iter().position(|t| t.place.is(&place)) {
-            browser.tabs[i].preview = false;
-            browser.current = i;
-        } else {
-            let i = (browser.current + 1).min(browser.tabs.len());
-            browser.tabs.insert(
-                i,
-                Tab {
-                    place,
-                    preview: false,
-                    content: None,
-                    edits: Default::default(),
-                },
-            );
-            browser.current = i;
+        match browser.tabs.find(&place) {
+            Some(i) => browser.tabs.select(i, true),
+            None => browser.tabs.insert(place),
         }
-        browser.tab_scroll.scroll_to_item(browser.current);
+        browser.tab_scroll.scroll_to_item(browser.tabs.index());
         browser.content_focus(cx).focus(w, cx);
         self.keep_tabs(cx);
         self.refresh_files(w, cx);
@@ -364,7 +330,9 @@ impl Desktop {
         }
         self.cancel_drag(cx);
         if active {
-            self.editor.tab_scroll.scroll_to_item(self.editor.current);
+            self.editor
+                .tab_scroll
+                .scroll_to_item(self.editor.tabs.index());
             self.sync_roots(w, cx);
         }
         self.pane_focus(cx).focus(w, cx);
@@ -406,7 +374,9 @@ impl Desktop {
             let available = |id| self.editor.roots.iter().any(|r| r.0 == id);
             self.editor.expanded.retain(|(id, _)| available(*id));
             self.editor.choices.retain(|id, _| available(*id));
-            self.editor.tab_scroll.scroll_to_item(self.editor.current);
+            self.editor
+                .tab_scroll
+                .scroll_to_item(self.editor.tabs.index());
             self.refresh_files(w, cx);
         }
     }
@@ -434,7 +404,11 @@ impl Desktop {
             roots: browser.roots.clone(),
             expanded: browser.expanded.clone(),
             choices: browser.choices.clone(),
-            open: browser.tabs.iter().map(|t| t.place.request()).collect(),
+            open: browser
+                .tabs
+                .iter()
+                .map(|t| (t.id, t.place.request()))
+                .collect(),
         };
         // Replacing this task cancels publication of any older response.
         self.editor.reader = Some(cx.spawn_in(w, async move |this, cx| {
@@ -475,15 +449,18 @@ impl Desktop {
                                     );
                                 }
                                 browser.choices.clone_from(&req.choices);
-                                for Tab { place, .. } in &mut browser.tabs {
+                                for Tab { place, .. } in browser.tabs.iter_mut() {
                                     if let Some(trees) = trees.get(&place.workspace) {
                                         place.follow(trees, &browser.directories[&place.workspace]);
                                     }
                                 }
                                 browser.trees = trees;
                                 browser.set_rows(rows);
-                                for (tab, content) in browser.tabs.iter_mut().zip(contents) {
-                                    tab.display(content, None, this.settings.word_wrap, w, cx);
+                                for (id, content) in contents {
+                                    if let Some(i) = browser.tabs.position(id) {
+                                        let wrap = this.settings.word_wrap;
+                                        browser.tabs[i].read(content, wrap, w, cx);
+                                    }
                                 }
                                 browser.finish_jump(w, cx);
                                 cx.notify();

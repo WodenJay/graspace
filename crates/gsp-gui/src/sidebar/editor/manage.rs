@@ -237,7 +237,7 @@ impl Desktop {
             .editor
             .tabs
             .iter()
-            .any(|t| t.place.is_under(&source) && t.edits.dirty)
+            .any(|t| t.place.is_under(&source) && t.edits.dirty())
         {
             self.submit(source, Change::Delete, w, cx);
             return;
@@ -291,7 +291,7 @@ impl Desktop {
                     .editor
                     .tabs
                     .iter()
-                    .any(|t| t.place.is_under(&source) && t.edits.saving)
+                    .any(|t| t.place.is_under(&source) && t.edits.saving())
             {
                 w.open_alert_dialog(cx, |d, _, _| {
                     d.title("File busy")
@@ -346,7 +346,7 @@ impl Desktop {
                                 };
                             }
                         };
-                        for t in &mut browser.tabs {
+                        for t in browser.tabs.iter_mut() {
                             if t.place.is_under(&source) {
                                 retarget(&mut t.place.path);
                             }
@@ -364,12 +364,24 @@ impl Desktop {
                         browser.reveal = Some((id, dest));
                         this.store_tabs(cx);
                     }
-                    Ok(Change::Delete) => {}
+                    Ok(Change::Delete) => {
+                        // A late save would bring the file back.
+                        for t in browser.tabs.iter_mut() {
+                            if t.place.is_under(&source) {
+                                t.edits.take_owed();
+                            }
+                        }
+                    }
                     Err(_) => {
+                        // An automatic save would wait behind the message.
+                        this.resume_saves(w, cx);
                         w.open_alert_dialog(cx, move |d, _, _| d.title(title).child(message));
                     }
                 }
                 this.refresh_files(w, cx);
+                if moving {
+                    this.resume_saves(w, cx);
+                }
             });
         })
         .detach();

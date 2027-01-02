@@ -83,6 +83,7 @@ impl Browser {
         };
         if !self.active
             || self
+                .tabs
                 .current()
                 .is_none_or(|t| t.place.request() != place.request())
         {

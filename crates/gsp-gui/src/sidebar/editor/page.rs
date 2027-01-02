@@ -1,4 +1,4 @@
-use super::{Desktop, EditorState, FileContent, Preview, Tab};
+use super::{Desktop, EditorState, FileContent, Preview, Tab, edits::Shown};
 use crate::tokens::{Colors, space, type_size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -8,45 +8,29 @@ use gpui_kit::{
 use std::{io, sync::Arc};
 
 impl Tab {
-    pub(super) fn display(
+    pub(super) fn read(
         &mut self,
         content: io::Result<FileContent>,
-        draft: Option<String>,
         wrap: bool,
         w: &mut Window,
         cx: &mut Context<Desktop>,
     ) {
-        let edits = &mut self.edits;
-        if edits.saving {
-            return;
+        let composing =
+            matches!(&self.content, Some(Preview::Text(s)) if s.read(cx).is_composing());
+        if let Some(shown) = self.edits.read(content, composing, self.content.is_some()) {
+            self.show(shown, wrap, w, cx);
         }
-        edits.missing = matches!(content, Ok(FileContent::Missing));
-        let same = matches!((&content, &edits.original), (Ok(FileContent::Text(doc)),Some(original)) if original.revision==doc.revision);
-        if edits.dirty
-            || matches!(&self.content,Some(Preview::Text(s)) if s.read(cx).is_composing())
-        {
-            edits.changed = !same && content.is_ok();
-            return;
-        }
-        if same || (self.content.is_some() && (edits.missing || content.is_err())) {
-            return;
-        }
-        edits.changed = false;
-        edits.original = None;
-        self.content = Some(match content {
-            Ok(file @ (FileContent::Text(_) | FileContent::ReadOnly(_))) => {
-                let text = match file {
-                    FileContent::Text(doc) => {
-                        let text = doc.normalized();
-                        edits.original = Some(Arc::new(doc));
-                        text
-                    }
-                    FileContent::ReadOnly(text) => text,
-                    _ => unreachable!(),
-                };
-                edits.baseline = text.clone().into();
-                edits.dirty = draft.is_some();
-                let text = draft.unwrap_or(text);
+    }
+
+    pub(super) fn show(
+        &mut self,
+        shown: Shown,
+        wrap: bool,
+        w: &mut Window,
+        cx: &mut Context<Desktop>,
+    ) {
+        self.content = Some(match shown {
+            Shown::Text(text) => {
                 if let Some(Preview::Text(state)) = &self.content {
                     state.update(cx, |s, cx| {
                         if s.value().as_str() != text {
@@ -59,6 +43,7 @@ impl Tab {
                     });
                     return;
                 }
+                let id = self.id;
                 let language = self
                     .place
                     .path
@@ -76,10 +61,8 @@ impl Tab {
                 cx.subscribe_in(
                     &state,
                     w,
-                    |this, state, event: &component::input::InputEvent, w, cx| {
-                        let Some(i) = this.editor.tabs.iter().position(
-                            |t| matches!(&t.content, Some(Preview::Text(s)) if s == state),
-                        ) else {
+                    move |this, state, event: &component::input::InputEvent, w, cx| {
+                        let Some(i) = this.editor.tabs.position(id) else {
                             return;
                         };
                         if matches!(event, component::input::InputEvent::Blur) {
@@ -89,9 +72,7 @@ impl Tab {
                             let tab = &mut this.editor.tabs[i];
                             tab.preview = false;
                             let editor = state.read(cx);
-                            tab.edits.dirty = editor.text().len() != tab.edits.baseline.len()
-                                || editor.value() != tab.edits.baseline;
-                            if !tab.edits.dirty && tab.edits.changed {
+                            if tab.edits.typed(editor.text().len(), || editor.value()) {
                                 this.refresh_files(w, cx);
                             }
                             this.keep_tabs(cx);
@@ -105,7 +86,7 @@ impl Tab {
                 .detach();
                 Preview::Text(state)
             }
-            Ok(FileContent::Image(bytes)) => {
+            Shown::Image(bytes) => {
                 match image::guess_format(&bytes)
                     .ok()
                     .and_then(|f| ImageFormat::from_mime_type(f.to_mime_type()))
@@ -114,9 +95,7 @@ impl Tab {
                     None => Preview::Message("Binary file"),
                 }
             }
-            Ok(FileContent::Binary) => Preview::Message("Binary file"),
-            Ok(FileContent::TooLarge) => Preview::Message("File too large"),
-            Ok(FileContent::Missing) | Err(_) => Preview::Message("Cannot open file"),
+            Shown::Message(text) => Preview::Message(text),
         });
     }
 }
@@ -132,7 +111,8 @@ impl Desktop {
 
     pub(in crate::sidebar) fn file_page(&self) -> Div {
         let colors = self.colors();
-        let caption = self.editor.tabs[self.editor.current].caption();
+        let tab = &self.editor.tabs[self.editor.tabs.index()];
+        let caption = tab.caption();
         let body = div()
             .flex_1()
             .min_h_0()
@@ -147,12 +127,7 @@ impl Desktop {
             Some(Preview::Text(state)) => body.mt(px(-space::SM)).child(
                 div().id("editor-text").test_support().size_full().child(
                     Editor::new(state)
-                        .readonly(
-                            self.editor.tabs[self.editor.current]
-                                .edits
-                                .original
-                                .is_none(),
-                        )
+                        .readonly(!tab.edits.editable())
                         .appearance(false)
                         .bordered(false)
                         .h(relative(1.))
@@ -215,18 +190,15 @@ impl Desktop {
                             .child(caption),
                     )
                     .gap(px(space::SM))
-                    .when_some(
-                        self.editor.current().and_then(|t| t.place.tree.as_ref()),
-                        |el, tree| {
-                            el.child(self.branch_icon(tree)).child(
-                                div()
-                                    .id(SharedString::from(format!("branch-{}", tree.name)))
-                                    .test_support()
-                                    .truncate()
-                                    .child(tree.name.clone()),
-                            )
-                        },
-                    ),
+                    .when_some(tab.place.tree.as_ref(), |el, tree| {
+                        el.child(self.branch_icon(tree)).child(
+                            div()
+                                .id(SharedString::from(format!("branch-{}", tree.name)))
+                                .test_support()
+                                .truncate()
+                                .child(tree.name.clone()),
+                        )
+                    }),
             )
             .child(page)
     }

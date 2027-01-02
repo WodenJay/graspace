@@ -1,4 +1,7 @@
-use super::{Desktop, Preview};
+use super::{
+    Desktop, Preview,
+    edits::{Finish, Hold, Intent, Start},
+};
 use crate::sidebar::Page;
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{
@@ -9,16 +12,7 @@ use gpui_kit::{
     },
     *,
 };
-use gsp_core::{AutoSave, Revision, Save, Settings};
-use std::sync::Arc;
-
-enum Intent {
-    Automatic,
-    Manual {
-        overwrite: Option<Revision>,
-        close: bool,
-    },
-}
+use gsp_core::{AutoSave, Revision, Settings};
 
 impl Desktop {
     pub(in crate::sidebar) fn apply_editor_settings(
@@ -35,8 +29,8 @@ impl Desktop {
                 state.update(cx, |s, cx| s.set_soft_wrap(next.word_wrap, w, cx));
             }
             if self.settings.auto_save != next.auto_save {
-                tab.edits.delay = None;
-                tab.edits.save_again = false;
+                tab.delay = None;
+                tab.edits.forget_automatic();
                 if next.auto_save == AutoSave::AfterDelay {
                     self.delay_save(i, w, cx);
                 }
@@ -46,21 +40,15 @@ impl Desktop {
 
     pub(super) fn delay_save(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         let tab = &mut self.editor.tabs[i];
-        let Some(Preview::Text(state)) = &tab.content else {
-            return;
-        };
-        let id = state.entity_id();
-        tab.edits.save_again = false;
-        tab.edits.delay = (tab.edits.dirty || tab.edits.saving).then(|| {
+        let id = tab.id;
+        tab.delay = tab.edits.unsaved().then(|| {
             cx.spawn_in(w, async move |this, cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(1))
                     .await;
                 let _ = this.update_in(cx, |this, w, cx| {
-                    if let Some(i) = this.editor.tabs.iter().position(
-                        |t| matches!(&t.content, Some(Preview::Text(s)) if s.entity_id() == id),
-                    ) {
-                        this.auto_save(i, w, cx);
+                    if let Some(i) = this.editor.tabs.position(id) {
+                        this.save_tab(i, Intent::Automatic, w, cx);
                     }
                 });
             })
@@ -69,7 +57,7 @@ impl Desktop {
 
     pub(in crate::sidebar) fn save_on_blur(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.content() == Page::File {
-            self.blur_editor(self.editor.current, w, cx);
+            self.blur_editor(self.editor.tabs.index(), w, cx);
         }
     }
 
@@ -81,60 +69,61 @@ impl Desktop {
             state.update(cx, |s, cx| s.unmark_text(w, cx));
         }
         if self.settings.auto_save == AutoSave::OnFocusChange {
-            self.auto_save(i, w, cx);
+            self.save_tab(i, Intent::Automatic, w, cx);
         }
-    }
-
-    pub(super) fn auto_save(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let edits = &mut self.editor.tabs[i].edits;
-        if edits.changed || edits.missing || w.has_active_dialog(cx) {
-            return;
-        }
-        if edits.saving {
-            edits.save_again = true;
-            return;
-        }
-        self.save_tab(i, Intent::Automatic, w, cx);
     }
 
     pub(in crate::sidebar) fn save_current(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.save_tab(
-            self.editor.current,
-            Intent::Manual {
-                overwrite: None,
-                close: false,
-            },
-            w,
-            cx,
-        );
+        let intent = Intent::Manual {
+            overwrite: None,
+            close: false,
+        };
+        self.save_tab(self.editor.tabs.index(), intent, w, cx);
+    }
+
+    /// Starts the save that waited for the file, if there is one.
+    fn resume_save(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let tab = &mut self.editor.tabs[i];
+        if !tab.edits.saving()
+            && let Some(intent) = tab.edits.take_owed()
+        {
+            self.save_tab(i, intent, w, cx);
+        }
+    }
+
+    pub(super) fn resume_saves(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        for i in 0..self.editor.tabs.len() {
+            self.resume_save(i, w, cx);
+        }
     }
 
     fn save_tab(&mut self, i: usize, intent: Intent, w: &mut Window, cx: &mut Context<Self>) {
-        // A save to a missing path recreates it, so wait for the new key.
-        if self
-            .editor
-            .moving
-            .as_ref()
-            .is_some_and(|key| self.editor.tabs[i].place.is_under(key))
-        {
-            return;
-        }
+        let dialog = intent == Intent::Automatic && w.has_active_dialog(cx);
+        let moving = self.editor.moving.as_ref();
         let tab = &mut self.editor.tabs[i];
-        let (Some(Preview::Text(state)), Some(original)) =
-            (&tab.content, tab.edits.original.clone())
-        else {
+        let Some(Preview::Text(state)) = &tab.content else {
             return;
         };
-        if tab.edits.saving
-            || state.read(cx).is_composing()
-            || !(tab.edits.dirty || tab.edits.missing)
-        {
-            return;
-        }
-        tab.edits.delay = None;
-        tab.edits.saving = true;
+        let hold = if moving.is_some_and(|key| tab.place.is_under(key)) {
+            Hold::Moving
+        } else if dialog || state.read(cx).is_composing() {
+            Hold::Input
+        } else {
+            Hold::None
+        };
+        let (original, expected) = match tab.edits.save(intent, hold) {
+            Start::Write { original, expected } => (original, expected),
+            Start::Retry => {
+                if self.settings.auto_save == AutoSave::AfterDelay {
+                    self.delay_save(i, w, cx);
+                }
+                return;
+            }
+            Start::Nothing => return,
+        };
+        tab.delay = None;
+        let id = tab.id;
         let text = state.read(cx).value();
-        let editor = state.clone();
         let mut place = tab.place.clone();
         // The Playground may move before the background connection is opened.
         if place.workspace == gsp_core::PLAYGROUND {
@@ -142,18 +131,12 @@ impl Desktop {
         }
         let key = place.request();
         let client = self.client.clone();
-        let (automatic, close, expected) = match intent {
-            Intent::Automatic => (true, false, original.revision),
-            Intent::Manual { overwrite, close } => {
-                (false, close, overwrite.unwrap_or(original.revision))
-            }
-        };
         cx.spawn_in(w, async move |this, cx| {
             let (text, result) = cx
                 .background_executor()
                 .spawn(async move {
                     let result = client.files().and_then(|mut files| {
-                        if automatic {
+                        if intent == Intent::Automatic {
                             files.auto_save(key.0, &key.1, &original, &text)
                         } else {
                             files.save(key.0, &key.1, &original, &text, expected)
@@ -163,45 +146,23 @@ impl Desktop {
                 })
                 .await;
             let _ = this.update_in(cx, |this, w, cx| {
-                let Some(i) = this
-                    .editor
-                    .tabs
-                    .iter()
-                    .position(|t| matches!(&t.content, Some(Preview::Text(s)) if s == &editor))
-                else {
+                let Some(i) = this.editor.tabs.position(id) else {
                     return;
                 };
                 let tab = &mut this.editor.tabs[i];
-                tab.edits.saving = false;
-                let again = std::mem::take(&mut tab.edits.save_again);
-                match result {
-                    Ok(Save::Saved(doc)) => {
-                        tab.edits.original = Some(Arc::new(doc));
-                        tab.edits.baseline = text;
-                        tab.edits.changed = false;
-                        tab.edits.missing = false;
-                        if let Some(Preview::Text(state)) = &tab.content {
-                            tab.edits.dirty = state.read(cx).value() != tab.edits.baseline;
-                        }
-                        if close && !tab.edits.dirty {
-                            this.remove_tab(i, w, cx);
-                        } else {
-                            this.store_tabs(cx);
-                            this.refresh_files(w, cx);
-                            if again {
-                                this.auto_save(i, w, cx);
-                            }
-                        }
+                let Some(Preview::Text(state)) = &tab.content else {
+                    return;
+                };
+                match tab.edits.saved(result, text, state.read(cx).value()) {
+                    Finish::Close => this.remove_tab(i, w, cx),
+                    Finish::Saved => {
+                        this.store_tabs(cx);
+                        this.refresh_files(w, cx);
+                        this.resume_save(i, w, cx);
                     }
-                    Ok(Save::Changed(actual)) => {
-                        tab.edits.changed = true;
-                        if automatic {
-                            this.refresh_files(w, cx);
-                        } else {
-                            this.ask_save(i, Some(actual), close, w, cx);
-                        }
-                    }
-                    Err(error) => {
+                    Finish::Changed => this.refresh_files(w, cx),
+                    Finish::Ask { actual, close } => this.ask_save(i, Some(actual), close, w, cx),
+                    Finish::Failed(error) => {
                         // A delete can race the watcher between editing and committing.
                         this.refresh_files(w, cx);
                         let message = if error.kind() == std::io::ErrorKind::InvalidInput {
@@ -229,8 +190,13 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let tab = &self.editor.tabs[i];
-        let key = tab.place.request();
-        let name = key.1.file_name().unwrap_or_default().to_string_lossy();
+        let asked = tab.id;
+        let name = tab
+            .place
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
         let (title, message, discard, confirm) = if overwrite.is_some() {
             (
                 format!("{name} changed on disk"),
@@ -258,16 +224,10 @@ impl Desktop {
             };
             let action = |id, label: &'static str, save| {
                 let view = view.clone();
-                let key = key.clone();
                 button(id, label).on_click(move |_, w, cx| {
                     w.close_dialog(cx);
                     let _ = view.update(cx, |this, cx| {
-                        let Some(i) = this
-                            .editor
-                            .tabs
-                            .iter()
-                            .position(|t| t.place.request() == key)
-                        else {
+                        let Some(i) = this.editor.tabs.position(asked) else {
                             return;
                         };
                         if save {
@@ -276,9 +236,7 @@ impl Desktop {
                             this.remove_tab(i, w, cx);
                         } else {
                             let tab = &mut this.editor.tabs[i];
-                            tab.edits.dirty = false;
-                            tab.edits.changed = false;
-                            tab.edits.original = None;
+                            tab.edits = Default::default();
                             tab.content = None;
                             this.store_tabs(cx);
                             this.refresh_files(w, cx);

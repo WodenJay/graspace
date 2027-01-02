@@ -1,5 +1,5 @@
 use super::super::view::{Keyboard, focus_scroll, icon, workspace_icon};
-use super::{Desktop, Row, Tab};
+use super::{Desktop, Row};
 use crate::tokens::{radius, space, type_size};
 use gpui_kit::{prelude::FluentBuilder, *};
 
@@ -185,6 +185,7 @@ impl Desktop {
             .when(!root, |el| el.text_size(px(type_size::BODY)))
             .when(
                 browser
+                    .tabs
                     .current()
                     .is_some_and(|tab| tab.place.is(&browser.place(key))),
                 |el| el.bg(rgb(colors.selected)),
@@ -252,31 +253,15 @@ impl Desktop {
             if !browser.expanded.remove(&row.key) {
                 browser.expanded.insert(row.key.clone());
             }
-        } else if let Some(i) = browser
-            .tabs
-            .iter()
-            .position(|t| t.place.is(&browser.place(&row.key)))
-        {
+        } else if let Some(i) = browser.tabs.find(&browser.place(&row.key)) {
             self.select_tab(i, keep, w, cx);
             return;
         } else {
-            let tab = Tab {
-                place: browser.place(&row.key),
-                preview: !keep,
-                content: None,
-                edits: Default::default(),
-            };
+            let place = browser.place(&row.key);
             self.save_on_blur(w, cx);
             let browser = &mut self.editor;
-            browser.current = if let Some(i) = browser.tabs.iter().position(|t| t.preview) {
-                browser.tabs[i] = tab;
-                i
-            } else {
-                let i = (browser.current + 1).min(browser.tabs.len());
-                browser.tabs.insert(i, tab);
-                i
-            };
-            browser.tab_scroll.scroll_to_item(browser.current);
+            browser.tabs.replace_preview(place, !keep);
+            browser.tab_scroll.scroll_to_item(browser.tabs.index());
             self.keep_tabs(cx);
         }
         self.refresh_files(w, cx);

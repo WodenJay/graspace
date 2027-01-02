@@ -8,7 +8,7 @@ impl Browser {
     pub(in crate::sidebar) fn resize_tabs(&mut self, width: Pixels) {
         if self.tab_width != width {
             self.tab_width = width;
-            self.tab_scroll.scroll_to_item(self.current);
+            self.tab_scroll.scroll_to_item(self.tabs.index());
         }
     }
 }
@@ -34,19 +34,19 @@ impl Desktop {
     ) {
         let len = self.editor.tabs.len();
         let delta = if backward { len - 1 } else { 1 };
-        self.select_tab((self.editor.current + delta) % len, false, w, cx);
+        self.select_tab((self.editor.tabs.index() + delta) % len, false, w, cx);
     }
 
     pub(in crate::sidebar) fn close_current_tab(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.close_tab(self.editor.current, w, cx);
+        self.close_tab(self.editor.tabs.index(), w, cx);
     }
 
     fn close_tab(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         let tab = &self.editor.tabs[i];
-        if tab.edits.saving {
+        if tab.edits.saving() {
             return;
         }
-        if tab.edits.dirty {
+        if tab.edits.dirty() {
             self.ask_save(i, None, true, w, cx);
             return;
         }
@@ -56,10 +56,7 @@ impl Desktop {
     pub(super) fn remove_tab(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         let browser = &mut self.editor;
         browser.tabs.remove(i);
-        if i < browser.current || browser.current == browser.tabs.len() {
-            browser.current = browser.current.saturating_sub(1);
-        }
-        browser.tab_scroll.scroll_to_item(browser.current);
+        browser.tab_scroll.scroll_to_item(browser.tabs.index());
         self.store_tabs(cx);
         self.pane_focus(cx).focus(w, cx);
         self.refresh_files(w, cx);
@@ -73,14 +70,11 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.current != i {
+        if self.editor.tabs.index() != i {
             self.save_on_blur(w, cx);
         }
         let browser = &mut self.editor;
-        browser.current = i;
-        if keep {
-            browser.tabs[i].preview = false;
-        }
+        browser.tabs.select(i, keep);
         browser.tab_scroll.scroll_to_item(i);
         browser.content_focus(cx).focus(w, cx);
         self.keep_tabs(cx);
@@ -138,7 +132,7 @@ impl Desktop {
             .overflow_x_scroll()
             .track_scroll(&browser.tab_scroll)
             .children(browser.tabs.iter().enumerate().map(|(i, tab)| {
-                let active = i == browser.current;
+                let active = i == browser.tabs.index();
                 let name = self.tab_label(tab);
                 let caption = tab.caption();
                 client_area(div())
@@ -193,14 +187,14 @@ impl Desktop {
                             .when(tab.preview, |el| el.italic())
                             .id(SharedString::from(format!(
                                 "{}-{name}",
-                                if tab.edits.missing {
+                                if tab.edits.missing() {
                                     "missing"
                                 } else {
                                     "filename"
                                 }
                             )))
                             .test_support()
-                            .when(tab.edits.missing, |el| el.line_through())
+                            .when(tab.edits.missing(), |el| el.line_through())
                             .child(name.clone()),
                     )
                     .on_mouse_down(
@@ -227,11 +221,11 @@ impl Desktop {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(!active && !tab.edits.dirty, |el| {
+                            .when(!active && !tab.edits.dirty(), |el| {
                                 el.opacity(0.).group_hover("file-tab", |s| s.opacity(1.))
                             })
-                            .when(tab.edits.dirty, |el| {
-                                let (status, color) = if tab.edits.changed {
+                            .when(tab.edits.dirty(), |el| {
+                                let (status, color) = if tab.edits.conflict() {
                                     ("conflict", colors.syntax()[2])
                                 } else {
                                     ("dirty", colors.ink)
@@ -245,7 +239,7 @@ impl Desktop {
                                         .bg(rgb(color)),
                                 )
                             })
-                            .when(!tab.edits.dirty, |el| {
+                            .when(!tab.edits.dirty(), |el| {
                                 el.child(
                                     svg()
                                         .path("icons/x.svg")

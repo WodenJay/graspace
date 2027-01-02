@@ -1,4 +1,4 @@
-use super::{Desktop, FileContent, Preview, Tab};
+use super::{Desktop, Preview, edits::Shown};
 use crate::sidebar::Command;
 use gpui_kit::*;
 use gsp_core::Place;
@@ -7,8 +7,7 @@ use std::time::Duration;
 
 impl Desktop {
     pub(crate) fn restore_tabs(&mut self, tabs: Tabs, w: &mut Window, cx: &mut Context<Self>) {
-        self.editor.current = tabs.current;
-        for saved in tabs.open {
+        for (i, saved) in tabs.open.into_iter().enumerate() {
             let root = self
                 .sidebar
                 .workspaces
@@ -18,23 +17,13 @@ impl Desktop {
                 Some(root) => Place::new(root.id, &root.directory, saved.tree, saved.path),
                 None => Place::external(saved.path),
             };
-            let mut tab = Tab {
-                place,
-                preview: saved.preview,
-                content: None,
-                edits: Default::default(),
-            };
+            let current = i == tabs.current;
+            let tab = self.editor.tabs.restore(place, saved.preview, current);
             // Install every draft before a watch or a new checkpoint can replace it.
             if let Some((original, text)) = saved.draft {
-                tab.display(
-                    Ok(FileContent::Text(original)),
-                    Some(text),
-                    self.settings.word_wrap,
-                    w,
-                    cx,
-                );
+                tab.edits.restore(original);
+                tab.show(Shown::Text(text), self.settings.word_wrap, w, cx);
             }
-            self.editor.tabs.push(tab);
         }
         self.sync_roots(w, cx);
     }
@@ -64,9 +53,9 @@ impl Desktop {
             .tabs
             .iter()
             .map(|tab| {
-                let draft = match (&tab.content, &tab.edits.original) {
-                    (Some(Preview::Text(state)), Some(doc)) if tab.edits.dirty => {
-                        Some((doc.as_ref().clone(), state.read(cx).value().to_string()))
+                let draft = match (&tab.content, tab.edits.draft()) {
+                    (Some(Preview::Text(state)), Some(doc)) => {
+                        Some((doc.clone(), state.read(cx).value().to_string()))
                     }
                     _ => None,
                 };
@@ -81,7 +70,7 @@ impl Desktop {
             .collect();
         self.commands.send(Command::StoreTabs(
             Tabs {
-                current: self.editor.current,
+                current: self.editor.tabs.index(),
                 open,
             }
             .into(),
