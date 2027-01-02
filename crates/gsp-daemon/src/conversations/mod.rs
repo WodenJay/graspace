@@ -229,18 +229,26 @@ impl Observers {
                     let observer = self.terminals.get_mut(&terminal).unwrap();
 
                     let messages = &mut observer.messages;
-                    let (sound, desktop) =
-                        observer
-                            .tracker
-                            .check(records, &terminal, seen, &live, now, |row| {
-                                let kind = row.agent.as_ref().map(|a| a.kind);
-                                if messages.as_ref().map(|m| m.0) != kind {
-                                    *messages = kind.and_then(|k| {
-                                        Some((k, self.conversations.get(k)?.messages()))
-                                    });
-                                }
-                                messages.as_mut().is_some_and(|(_, m)| m.sent(row))
-                            });
+                    let (sound, desktop) = observer.tracker.check(
+                        records,
+                        &terminal,
+                        seen,
+                        &live,
+                        now,
+                        |row, window| {
+                            let kind = row.agent.as_ref().map(|a| a.kind);
+                            if messages.as_ref().map(|m| m.0) != kind {
+                                *messages = kind
+                                    .and_then(|k| Some((k, self.conversations.get(k)?.messages())));
+                            }
+                            let Some((_, messages)) = messages else {
+                                return false;
+                            };
+                            let sent = messages.sent(row);
+                            messages.name(row, window);
+                            sent
+                        },
+                    );
                     self.notifications.sound |= sound;
                     self.notifications.desktop.extend(desktop);
                     if let Some(agent) = records.at(&terminal).and_then(|r| r.agent.as_ref()) {
@@ -364,7 +372,10 @@ impl Observers {
                 }
                 Some(Event::Activity { id, title, working })
             }
-            Report::TerminalTitle(name) | Report::ShellTitle(name) => foreground
+            Report::TerminalTitle(title) => {
+                foreground.is_agent(kind).then_some(Event::Window(title))
+            }
+            Report::ShellTitle(name) => foreground
                 .is_agent(kind)
                 .then_some(Event::Title(Some(name))),
             Report::Clear { pid, .. } => in_foreground(pid).then_some(Event::Clear { pid }),

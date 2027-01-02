@@ -10,6 +10,7 @@ mod history;
 mod locks;
 mod messages;
 mod rollout;
+mod title;
 mod usage;
 
 pub struct Codex;
@@ -96,7 +97,7 @@ impl Adapter for Codex {
         if title.is_empty() || title.chars().any(char::is_control) {
             return None;
         }
-        Some(Report::TerminalTitle(title.chars().take(160).collect()))
+        Some(Report::TerminalTitle(title.into()))
     }
     fn history(&self, directory: Option<PathBuf>) -> Box<dyn History> {
         let home = directory.or_else(|| {

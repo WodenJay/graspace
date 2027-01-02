@@ -150,6 +150,9 @@ pub trait Transcripts {
 pub trait Messages {
     fn locations(&self) -> &[PathBuf];
     fn sent(&mut self, row: &Session) -> bool;
+    /// Corrects the conversation's title if the agent records it on disk.
+    /// `window` is the terminal's title. Call this after `sent`.
+    fn name(&mut self, _row: &mut Session, _window: Option<&str>) {}
     fn activity(&self, status: Status, message: Option<&str>) -> gsp_core::Activity;
 }
 

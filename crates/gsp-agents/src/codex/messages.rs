@@ -1,6 +1,7 @@
 use super::{
     history,
     rollout::{self, Rollout},
+    title::Title,
 };
 use crate::{
     history::Said,
@@ -20,6 +21,7 @@ pub(super) struct Messages {
     home: Option<PathBuf>,
     since: jiff::Timestamp,
     current: Option<Thread>,
+    title: Title,
 }
 
 /// Where Codex creates files now. Unchanged as long as there is no new one.
@@ -59,6 +61,7 @@ impl Messages {
             home,
             since: jiff::Timestamp::now(),
             current: None,
+            title: Title::default(),
         }
     }
 }
@@ -76,6 +79,13 @@ impl crate::Messages for Messages {
             .map(|t| &t.preview)
             .unwrap_or(&Preview::default())
             .activity(status, message)
+    }
+
+    fn name(&mut self, row: &mut Session, window: Option<&str>) {
+        if let Some(home) = &self.home {
+            let rollout = self.current.as_ref().map(|t| (t.path.as_path(), t.offset));
+            self.title.update(home, row, rollout, window);
+        }
     }
 
     fn sent(&mut self, row: &Session) -> bool {
