@@ -16,7 +16,7 @@ pub struct OpenCode;
 impl Adapter for OpenCode {
     fn environment(&self) -> io::Result<Vec<(&'static str, String)>> {
         const KEY: &str = "OPENCODE_CLI_CONFIG_CONTENT";
-        let value = std::env::var_os(KEY).unwrap_or_default();
+        let value = crate::environment::var_os(KEY).unwrap_or_default();
         let settings = config(value.to_str().ok_or(io::ErrorKind::InvalidData)?)?;
         Ok(vec![(KEY, settings.to_string())])
     }
@@ -137,15 +137,15 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn database_path() -> Option<PathBuf> {
-    let file =
-        env::var_os("OPENCODE_DB").map_or_else(|| PathBuf::from("opencode.db"), PathBuf::from);
+    let file = crate::environment::var_os("OPENCODE_DB")
+        .map_or_else(|| PathBuf::from("opencode.db"), PathBuf::from);
     if file == Path::new(":memory:") || file.as_os_str().is_empty() {
         return None;
     }
     if file.is_absolute() {
         return Some(file);
     }
-    let data = env::var_os("XDG_DATA_HOME")
+    let data = crate::environment::var_os("XDG_DATA_HOME")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::home_dir().map(|home| home.join(".local/share")))?;

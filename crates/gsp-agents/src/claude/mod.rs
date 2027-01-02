@@ -98,7 +98,7 @@ impl Adapter for Claude {
     }
     fn history(&self, directory: Option<PathBuf>) -> Box<dyn History> {
         let root = directory
-            .or_else(|| env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
+            .or_else(|| crate::environment::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
             .or_else(|| env::home_dir().map(|p| p.join(".claude")));
         Box::new(Projects(root.map(|p| p.join("projects"))))
     }

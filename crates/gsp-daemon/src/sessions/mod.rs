@@ -44,6 +44,10 @@ impl Sessions {
 }
 
 impl<B: Terminals> Sessions<B> {
+    pub fn follow(&mut self, conversations: gsp_agents::Conversations) {
+        self.observers.conversations = conversations;
+    }
+
     /// Follows the terminals that kept running without this daemon.
     pub fn resume(&mut self) -> io::Result<()> {
         if self.records.rows().iter().all(Session::is_dormant) {

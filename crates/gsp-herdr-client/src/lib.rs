@@ -145,7 +145,9 @@ impl Connection {
             env.insert((*name).to_owned(), json!(value));
         }
         let mut argv = Vec::new();
-        if let Some(value) = std::env::var_os(key) {
+        if env.contains_key(key) {
+            // The caller already replaces what herdr-core runs with.
+        } else if let Some(value) = std::env::var_os(key) {
             env.insert(key.to_owned(), json!(Path::new(&value)));
         } else {
             // The RPC can set but not unset variables. env execs in place.

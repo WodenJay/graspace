@@ -1,6 +1,6 @@
 mod backend;
-#[cfg(any(unix, test))]
 mod login;
+pub use login::login_ready;
 #[cfg(unix)]
 pub use login::prepare_desktop_environment;
 mod output;
@@ -144,6 +144,17 @@ impl Client {
     pub fn viewing(&self, id: u64) -> io::Result<Viewing> {
         let (_, stream) = self.exchange(Request::Viewing(id))?;
         Ok(Viewing { _stream: stream })
+    }
+    /// Hands over or asks for the login shell's exports, then waits for the PATH
+    /// agents start with. None if this window can rely on its own.
+    pub fn login_path(&self) -> io::Result<Option<std::ffi::OsString>> {
+        let Some(offer) = login::offer() else {
+            return Ok(None);
+        };
+        match self.request(Request::LoginEnvironment(offer))? {
+            Reply::LoginPath(path) => Ok(path),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
     }
     pub fn sessions(&self) -> io::Result<Vec<Session>> {
         match self.request(Request::Sessions)? {
@@ -413,8 +424,26 @@ pub fn serve(
     sessions.resume()?;
 
     cleanup::start();
+    let mut login = login::late();
+    let mut awaiting_login: Vec<Stream> = Vec::new();
     loop {
         updates.tick();
+        if let Some(found) = login.poll() {
+            gsp_agents::environment::adopt(found);
+            // The exports can move where agents keep their conversations.
+            let conversations = gsp_agents::Conversations::from_env();
+            history.follow(conversations.clone());
+            sessions.follow(conversations);
+        }
+        if !login.loading() {
+            for mut stream in awaiting_login.drain(..) {
+                let path = (!login.missing())
+                    .then(|| gsp_agents::environment::var_os("PATH"))
+                    .flatten();
+                let response = Response::Ok(Reply::LoginPath(path));
+                let _ = send(&mut stream, postcard::to_stdvec(&response).unwrap());
+            }
+        }
         let alerts = sessions.observe(std::time::Instant::now(), settings.shell.as_deref());
         if alerts.sound && settings.notification_sounds {
             cooldown.request(clock(), &mut play);
@@ -438,6 +467,11 @@ pub fn serve(
                 let response = Response::Ok(Reply::TerminalPath(link));
                 let _ = send(&mut stream, postcard::to_stdvec(&response).unwrap());
             });
+            continue;
+        }
+        if let Request::LoginEnvironment(offered) = request {
+            login.ask(offered);
+            awaiting_login.push(stream);
             continue;
         }
         if matches!(request, Request::Files) {
@@ -554,7 +588,9 @@ pub fn serve(
                 let session = sessions.create(workspace, Some(kind), settings.shell.as_deref())?;
                 Ok(Reply::Created(session))
             }
-            Request::Files | Request::TerminalPath(..) => unreachable!(),
+            Request::Files | Request::TerminalPath(..) | Request::LoginEnvironment(_) => {
+                unreachable!()
+            }
             // Unlike Quit All, release only the daemon and its observers.
             Request::PrepareUpgrade => {
                 history.flush(history::Shutdown::Upgrade)?;

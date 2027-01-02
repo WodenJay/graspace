@@ -11,8 +11,8 @@ pub(super) fn find(command: &str) -> io::Result<PathBuf> {
         .collect::<Vec<_>>();
     #[cfg(unix)]
     let suffixes = [""];
-    for dir in
-        env::split_paths(&env::var_os("PATH").unwrap_or_default()).filter(|dir| dir.is_absolute())
+    for dir in env::split_paths(&crate::environment::var_os("PATH").unwrap_or_default())
+        .filter(|dir| dir.is_absolute())
     {
         for suffix in &suffixes {
             let path = dir.join(format!("{command}{suffix}"));
