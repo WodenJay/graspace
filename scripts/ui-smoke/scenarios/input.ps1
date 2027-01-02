@@ -68,8 +68,9 @@ Invoke-Window @(
     'key shift-enter'
     'wait 27:91:49:51:59:50:117'
     'capture input'
+    # Pi enables bracketed paste before its unnamed title. Otherwise it looks like an exit.
     # A title sent before herdr sees the child is ignored as shell output.
-    'type pwsh -NoProfile -Command ''$null=[Console]::ReadKey($true); [Console]::Write("`e]0;π - Graspace`a"); "pi"+42; 1..2 | % { "p:$([int][console]::ReadKey($true).KeyChar)" }'''
+    'type pwsh -NoProfile -Command ''$null=[Console]::ReadKey($true); [Console]::Write("`e[?2004h`e]0;π - Graspace`a"); "pi"+42; 1..2 | % { "p:$([int][console]::ReadKey($true).KeyChar)" }'''
     'key enter'
     'wait-child'
     'type x'
