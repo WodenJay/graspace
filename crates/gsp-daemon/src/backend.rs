@@ -154,6 +154,13 @@ impl Backend {
         Ok(())
     }
 
+    /// Stop the core of a daemon that is gone.
+    pub fn stop_orphan(home: &Path) -> io::Result<()> {
+        let (socket, pid, _): (PathBuf, u32, String) =
+            postcard::from_bytes(&fs::read(home.join("owner"))?).map_err(io::Error::other)?;
+        Connection::connect(&socket)?.stop(pid)
+    }
+
     fn serve(
         owner: &Path,
         socket: PathBuf,

@@ -177,8 +177,8 @@ pub enum UpdateStatus {
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
-    // An installer sends Sessions and PrepareUpgrade to the previous daemon. Keep their wire
-    // indexes and that of Reply::Stopped stable.
+    // An installer sends Sessions and PrepareUpgrade to the previous daemon, and an uninstaller
+    // can send QuitAll to another version. Keep their wire indexes and that of Reply::Stopped stable.
     Sessions,
     Create(u64),
     QuitAll,

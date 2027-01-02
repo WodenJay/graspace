@@ -161,6 +161,62 @@ pub fn cleanup() -> io::Result<()> {
     Ok(())
 }
 
+pub fn uninstall() -> io::Result<()> {
+    let home = Home::new()?;
+    let root = home.path().join("Custom Apps");
+    let release = if cfg!(target_os = "macos") {
+        "v0.0.0/Graspace.app/Contents/MacOS"
+    } else if cfg!(windows) {
+        "0.0.0"
+    } else {
+        "v0.0.0"
+    };
+    let pin = gsp_herdr_client::VERSION;
+    let install = |source: &Path, dir: &str, name: &str| -> io::Result<_> {
+        let file = root
+            .join(dir)
+            .join(format!("{name}{}", env::consts::EXE_SUFFIX));
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::copy(source, &file)?;
+        Ok(file)
+    };
+    let stub = env::current_exe()?;
+    let exe = install(&super::daemon_exe(), release, "gsp-daemon")?;
+    fs::write(exe.with_file_name("herdr-version.txt"), pin)?;
+    install(&stub, &format!("herdr-{pin}"), "herdr-core")?;
+    let unrelated = install(&stub, "Other", "tool")?;
+    let mut unrelated = Daemon(
+        command(&unrelated, home.path())
+            .arg("--wait-for-cleanup")
+            .spawn()?,
+    );
+    let stop = |data: &Path| command(&exe, data).arg("--stop").status();
+
+    let mut daemon = Daemon(command(&exe, home.path()).spawn()?);
+    let client = connect(home.path())?;
+    let mut settings = client.settings()?;
+    settings.font_size = 18;
+    client.set_settings(&settings)?;
+    // Another data folder's daemon cannot be found, so its files stay in use.
+    assert!(!stop(&root)?.success());
+    assert!(daemon.0.try_wait()?.is_none());
+    assert!(stop(home.path())?.success());
+    assert!(daemon.0.try_wait()?.is_some_and(|exit| exit.success()));
+    assert!(Connection::connect(&client.socket).is_err());
+
+    let mut crashed = Daemon(command(&exe, home.path()).spawn()?);
+    let client = connect(home.path())?;
+    assert_eq!(client.settings()?, settings);
+    crashed.0.kill()?;
+    crashed.0.wait()?;
+    assert!(Connection::connect(&client.socket).is_ok());
+    assert!(stop(home.path())?.success());
+    assert!(Connection::connect(&client.socket).is_err());
+    assert!(stop(home.path())?.success(), "nothing left to stop");
+    assert!(unrelated.0.try_wait()?.is_none());
+    Ok(())
+}
+
 fn wait_removed(path: &Path) -> io::Result<()> {
     for _ in 0..200 {
         if !path.try_exists()? {
@@ -331,6 +387,27 @@ pub fn run(installer: &Path) -> io::Result<()> {
         let session = client.create(client.add_workspace(home.path())?.id)?;
         core.send(&session.terminal, "pwsh -NoProfile -File ./pulse.ps1\r")?;
         pulse(&client.socket, &session.terminal, "before:")?;
+        #[cfg(windows)]
+        if let Some(uninstaller) = env::var_os("GSP_TEST_UNINSTALLER") {
+            let stored = || {
+                gsp_daemon::STORED_FILES
+                    .into_iter()
+                    .filter(|name| home.path().join(name).is_file())
+                    .collect::<Vec<_>>()
+            };
+            let before = stored();
+            let status = command(Path::new(&uninstaller), home.path())
+                .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+                .status()?;
+            assert!(status.success(), "uninstall: {status}");
+            assert!(daemon.0.try_wait()?.is_some_and(|exit| exit.success()));
+            assert!(Connection::connect(&client.socket).is_err());
+            // The uninstaller exits just before it removes itself.
+            wait_removed(Path::new(&uninstaller).parent().unwrap())?;
+            assert!(before.contains(&"sessions"));
+            assert!(before.iter().all(|name| stored().contains(name)));
+            return Ok(());
+        }
         client.quit_all()?;
         assert!(daemon.0.wait()?.success());
         return Ok(());

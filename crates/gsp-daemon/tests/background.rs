@@ -185,7 +185,9 @@ fn main() -> io::Result<()> {
     ]);
     let names: Vec<_> = env::args().skip(2).collect();
     for name in &names {
-        if name != "cleanup" && !scenarios.iter().any(|(key, _)| key == name) {
+        if !["cleanup", "uninstall"].contains(&name.as_str())
+            && !scenarios.iter().any(|(key, _)| key == name)
+        {
             return Err(io::Error::other(format!(
                 "unknown background scenario: {name}"
             )));
@@ -195,6 +197,9 @@ fn main() -> io::Result<()> {
     // Copies executables. On Linux, a concurrent fork could still hold one open for writing.
     if selected("cleanup") {
         upgrade::cleanup()?;
+    }
+    if selected("uninstall") {
+        upgrade::uninstall()?;
     }
     scenarios.retain(|(key, _)| selected(key));
     run_all(scenarios)

@@ -68,30 +68,64 @@ begin
   Result := (Attributes(Path) and $400) = 0;
 end;
 
+// Every file must match this package. Setup repairs any other folder by copying over it.
+function Complete(Lines: TArrayOfString): Boolean;
+var
+  Receipt: String;
+  Hashes: TArrayOfString;
+  I: Integer;
+begin
+  Result := False;
+  Receipt := Runtime + '.graspace-installed';
+  if not FileExists(Receipt) then Receipt := Runtime + 'graspace-files.txt';
+  if not FileExists(Receipt) or not Plain(Receipt) then Exit;
+  if GetSHA256OfFile(ExpandConstant('{tmp}\runtime-inventory.txt')) <> GetSHA256OfFile(Receipt) then Exit;
+  if not LoadStringsFromFile(ExpandConstant('{tmp}\runtime-hashes.txt'), Hashes) then Exit;
+  for I := 1 to GetArrayLength(Lines) - 1 do begin
+    if Hashes[I - 1] = '-' then begin
+      if not DirExists(Runtime + Lines[I]) then Exit;
+    end else begin
+      if not FileExists(Runtime + Lines[I]) then Exit;
+      if CompareText(GetSHA256OfFile(Runtime + Lines[I]), Hashes[I - 1]) <> 0 then Exit;
+    end;
+  end;
+  Result := True;
+end;
+
+// Windows lets a folder be renamed while its programs run, but never lets them be opened for writing.
+function InUse(Path: String): Boolean;
+begin
+  Result := False;
+  if not FileExists(Path) then Exit;
+  try
+    TFileStream.Create(Path, fmOpenReadWrite or fmShareExclusive).Free;
+  except
+    Result := True;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Inventory, Receipt: String;
-  Lines, Hashes: TArrayOfString;
+  Lines: TArrayOfString;
   I: Integer;
 begin
   Runtime := ExpandConstant('{app}\herdr-{#Pin}\');
-  Reuse := DirExists(Runtime);
-  if not Reuse then Exit;
-  Result := 'Cannot reuse the existing herdr-core installation.';
-  if not Plain(RemoveBackslash(Runtime)) then Exit;
+  Reuse := False;
+  if not DirExists(Runtime) then Exit;
   ExtractTemporaryFile('runtime-inventory.txt');
   ExtractTemporaryFile('runtime-hashes.txt');
-  Inventory := ExpandConstant('{tmp}\runtime-inventory.txt');
-  Receipt := Runtime + '.graspace-installed';
-  if not FileExists(Receipt) then Receipt := Runtime + 'graspace-files.txt';
-  if not Plain(Receipt) or (GetSHA256OfFile(Inventory) <> GetSHA256OfFile(Receipt)) then Exit;
-  if not LoadStringsFromFile(Inventory, Lines) then Exit;
-  if not LoadStringsFromFile(ExpandConstant('{tmp}\runtime-hashes.txt'), Hashes) then Exit;
-  for I := 1 to GetArrayLength(Lines) - 1 do begin
-    if not Plain(Runtime + Lines[I]) then Exit;
-    if Hashes[I - 1] = '-' then begin
-      if not DirExists(Runtime + Lines[I]) then Exit;
-    end else if CompareText(GetSHA256OfFile(Runtime + Lines[I]), Hashes[I - 1]) <> 0 then Exit;
+  Result := 'Delete this folder, then run Setup again:' + #13#10 + RemoveBackslash(Runtime);
+  if not Plain(RemoveBackslash(Runtime)) then Exit;
+  if not LoadStringsFromFile(ExpandConstant('{tmp}\runtime-inventory.txt'), Lines) then Exit;
+  for I := 1 to GetArrayLength(Lines) - 1 do
+    if (FileExists(Runtime + Lines[I]) or DirExists(Runtime + Lines[I])) and not Plain(Runtime + Lines[I]) then Exit;
+  Reuse := Complete(Lines);
+  if not Reuse then begin
+    Result := 'Graspace is still running. Quit it or restart Windows, then run Setup again.';
+    for I := 1 to GetArrayLength(Lines) - 1 do
+      if InUse(Runtime + Lines[I]) then Exit;
+    // An old receipt would vouch for the folder before the copy finishes.
+    DeleteFile(Runtime + '.graspace-installed');
   end;
   Result := '';
 end;
@@ -155,4 +189,22 @@ end;
 function GetCustomSetupExitCode: Integer;
 begin
   if Failed then Result := 1 else Result := 0;
+end;
+
+// The daemon exits with 1 when something from this folder is still running. Any other
+// failure means the installation is damaged, which must not prevent its removal.
+function Stopped: Boolean;
+var
+  Status: Integer;
+begin
+  Result := not Exec(ExpandConstant('{app}\{#Version}\gsp-daemon.exe'), '--stop', ExpandConstant('{%USERPROFILE}'),
+                     SW_HIDE, ewWaitUntilTerminated, Status) or (Status <> 1);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep <> usUninstall then Exit;
+  while not Stopped do
+    if UninstallSilent or (MsgBox('Graspace is still running. Quit it, then try again.', mbError,
+                                  MB_RETRYCANCEL) <> IDRETRY) then Abort;
 end;
