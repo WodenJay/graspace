@@ -157,12 +157,15 @@ fn opencode_exit_counts_only_user_messages() {
         let file = desk.home.path().join("adapter/opencode.db");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         let db = rusqlite::Connection::open(file).unwrap();
-        db.execute_batch("CREATE TABLE session_v2(id TEXT); CREATE TABLE session_message(session_id TEXT,type TEXT);").unwrap();
+        db.execute_batch("CREATE TABLE session_v2(id TEXT); CREATE TABLE session_message(session_id TEXT,type TEXT,data TEXT);").unwrap();
         db.execute("INSERT INTO session_v2 VALUES (?)", [id])
             .unwrap();
         if used {
-            db.execute("INSERT INTO session_message VALUES (?, 'user')", [id])
-                .unwrap();
+            db.execute(
+                "INSERT INTO session_message VALUES (?,'user','{\"text\":\"Hi\"}')",
+                [id],
+            )
+            .unwrap();
         }
         desk.check_exit(&row, used);
     }

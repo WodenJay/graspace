@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Conversation, Event};
+use crate::{Conversation, Event, history::Said};
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Usage {
@@ -76,15 +76,19 @@ pub(super) fn scan(
         if entry.r#type == "session_info" {
             name = entry.name.as_deref().and_then(super::conversation_name);
         }
-        let message = entry.message.as_ref();
-        let turn =
-            entry.r#type == "message" && message.and_then(|m| m.role.as_deref()) == Some("user");
-        if turn && first.is_none() {
-            first = serde_json::from_slice::<serde_json::Value>(&line)
-                .ok()
-                .and_then(|entry| super::prompt_title(&entry["message"]["content"]));
-        }
-
+        // Only parse what was sent as the user in full.
+        let user = entry
+            .message
+            .as_ref()
+            .is_some_and(|m| m.role.as_deref() == Some("user"));
+        let row = user.then(|| serde_json::from_slice(&line).ok()).flatten();
+        let turn = match row.as_ref().and_then(super::said) {
+            Some(Said::Prompt(text)) => {
+                first = first.or_else(|| super::conversation_name(text));
+                true
+            }
+            _ => false,
+        };
         visit(entry, turn);
     }
     Ok(name.or(first))

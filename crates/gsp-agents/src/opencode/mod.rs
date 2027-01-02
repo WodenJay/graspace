@@ -1,7 +1,7 @@
 mod history;
 mod messages;
 
-use crate::{Adapter, History, Identity, Report, Resume, Scan};
+use crate::{Adapter, History, Identity, Report, Resume, Scan, history::Said};
 use gsp_core::{AgentKind, Failure};
 use rusqlite::{Connection, OpenFlags};
 use std::{
@@ -220,12 +220,20 @@ impl History for Database {
             return Some(false);
         }
         let db = Self::open(path).ok()?;
-        db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_message WHERE session_id = ? AND type='user')",
-            [id],
-            |row| row.get(0),
-        )
-        .ok()
+        let mut query = db
+            .prepare("SELECT data FROM session_message WHERE session_id = ? AND type='user'")
+            .ok()?;
+        let mut rows = query.query([id]).ok()?;
+        let mut used = Some(false);
+        while let Some(row) = rows.next().ok()? {
+            let data = serde_json::from_slice(row.get_ref(0).ok()?.as_bytes().ok()?).ok()?;
+            match messages::said(&db, &data, None).ok()? {
+                Said::Prompt(_) => return Some(true),
+                // OpenCode answers its own prompts too, so there can be work to keep.
+                Said::Injected | Said::Unknown => used = None,
+            }
+        }
+        used
     }
     fn start(&self) -> (Option<String>, Vec<&'static str>) {
         // OSC 7501 record ids have a 32-byte limit.

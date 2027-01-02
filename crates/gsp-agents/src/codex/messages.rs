@@ -1,5 +1,8 @@
 use super::{history, rollout};
-use crate::preview::{Preview, TAIL};
+use crate::{
+    history::Said,
+    preview::{Preview, TAIL},
+};
 use gsp_core::{Activity, Session, Status};
 use serde_json::{Value, json};
 use std::{
@@ -180,6 +183,9 @@ impl Thread {
     }
 
     fn record(&mut self, row: &Value) -> bool {
+        if let Some(said) = rollout::said(row) {
+            return self.user(said, true);
+        }
         let payload = &row["payload"];
         match row["type"].as_str() {
             Some("turn_context" | "session_meta") => {
@@ -193,7 +199,6 @@ impl Thread {
                     self.preview.finish();
                 }
                 Some("task_complete" | "turn_complete" | "turn_aborted") => self.preview.finish(),
-                Some("user_message") => return self.user(&payload["message"], true),
                 Some("agent_message") => {
                     self.display_agent = true;
                     self.preview.assistant(&payload["message"]);
@@ -201,7 +206,6 @@ impl Thread {
                 Some("item_completed") => {
                     let item = &payload["item"];
                     match item["type"].as_str() {
-                        Some("UserMessage") => return self.user(&parts(item, "text"), true),
                         Some("AgentMessage") => {
                             self.display_agent = true;
                             self.preview.assistant(&parts(item, "Text"));
@@ -227,27 +231,27 @@ impl Thread {
         false
     }
 
-    fn user(&mut self, text: &Value, display: bool) -> bool {
-        let Some(prompt) = text.as_str().and_then(user_text) else {
+    fn user(&mut self, said: Said<String>, display: bool) -> bool {
+        let Said::Prompt(prompt) = said else {
             return false;
         };
         if display {
             self.display_user = true;
-            if self.raw_user.take().as_deref() == Some(prompt) {
+            if self.raw_user.take().as_ref() == Some(&prompt) {
                 return false;
             }
         }
-        let sent = self.preview.prompt(&Value::String(prompt.into()));
-        if sent && !display {
-            self.raw_user = Some(prompt.into());
+        self.preview.prompt(&prompt);
+        if !display {
+            self.raw_user = Some(prompt);
         }
-        sent
+        true
     }
 
     fn response(&mut self, item: &Value) -> bool {
         match item["type"].as_str() {
             Some("message") if item["role"] == "user" && !self.display_user => {
-                return self.user(&parts(item, "input_text"), false);
+                return self.user(rollout::said_in(item, "input_text"), false);
             }
             Some("message") if item["role"] == "assistant" && !self.display_agent => {
                 self.preview.assistant(&parts(item, "output_text"));
@@ -299,49 +303,7 @@ fn parts(item: &Value, kind: &str) -> Value {
         .flatten()
         .filter(|part| part["type"] == kind)
         .filter_map(|part| part["text"].as_str())
-        .filter_map(|text| {
-            if matches!(kind, "text" | "input_text") {
-                user_text(text)
-            } else {
-                Some(text)
-            }
-        })
         .collect::<Vec<_>>()
         .join("\n");
     Value::String(text)
-}
-
-fn user_text(text: &str) -> Option<&str> {
-    let text = text.trim();
-    if text.starts_with("# Context from my IDE setup:") {
-        return Some(text.split_once("## My request for Codex:")?.1.trim());
-    }
-    (![
-        "# AGENTS.md instructions",
-        "<INSTRUCTIONS>",
-        "<environment_context>",
-        "<subagent_notification>",
-        "<turn_aborted>",
-        "<user_shell_command>",
-        "<agent_message_board_notification>",
-        "<recommended_plugins>",
-        "<additional_context>",
-        "<codex_internal_context",
-        "<goal_context>",
-        "<hook_prompt",
-        "<hook_context>",
-        "<hook_additional_context>",
-        "Warning: apply_patch was requested via ",
-        "Warning: The maximum number of unified exec processes",
-        "Warning: Your account was flagged for potentially high-risk cyber activity",
-        "<permissions instructions>",
-        "<collaboration_mode>",
-        "<user_instructions>",
-        "<skill>",
-        "<app-context>",
-        "<realtime_conversation>",
-    ]
-    .iter()
-    .any(|prefix| text.starts_with(prefix)))
-    .then_some(text)
 }

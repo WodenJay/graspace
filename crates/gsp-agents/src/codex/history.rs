@@ -149,7 +149,10 @@ mod tests {
             "payload":{"id":ID,"cwd":std::env::temp_dir()}})
     }
 
-    struct Fixture(tempfile::TempDir);
+    struct Fixture {
+        home: tempfile::TempDir,
+        turns: std::cell::Cell<usize>,
+    }
     impl Fixture {
         fn new(rows: &[Value]) -> Self {
             let home = tempfile::tempdir().unwrap();
@@ -161,22 +164,26 @@ mod tests {
                 text,
             )
             .unwrap();
-            Self(home)
+            Self {
+                home,
+                turns: Default::default(),
+            }
         }
 
         /// The title history lists, which live lookup must also report.
         fn title(&self) -> String {
-            let listed = crate::history::listed(self.0.path(), Codex.kind());
+            let listed = crate::history::listed(self.home.path(), Codex.kind());
             let resume = Resume {
                 argv: Vec::new(),
                 cwd: std::env::temp_dir(),
                 id: ID.into(),
             };
             let live = Codex
-                .history(Some(self.0.path().to_owned()))
-                .identify(self.0.path(), &resume)
+                .history(Some(self.home.path().to_owned()))
+                .identify(self.home.path(), &resume)
                 .unwrap();
             assert_eq!(live.title.as_ref(), Some(&listed[0].title));
+            self.turns.set(listed[0].events.len());
             listed[0].title.clone()
         }
     }
@@ -187,7 +194,7 @@ mod tests {
         assert_eq!(fixture.title(), "Review code");
         let names = ["First", "Audit"].map(|name| json!({"id":ID,"thread_name":name}));
         fs::write(
-            fixture.0.path().join("session_index.jsonl"),
+            fixture.home.path().join("session_index.jsonl"),
             format!("{}\n{}\n", names[0], names[1]),
         )
         .unwrap();
@@ -203,5 +210,27 @@ mod tests {
         let mut own = prompt("Child");
         own["ordinal"] = json!(2);
         assert_eq!(Fixture::new(&[meta, copied, own]).title(), "Child");
+    }
+
+    #[test]
+    fn text_codex_adds_is_not_part_of_the_prompt() {
+        let hook = prompt("<hook_prompt hook_run_id=\"1\">retry</hook_prompt>");
+        let request = "# Context from my IDE setup:\n## My request for Codex:\nTrace the hang";
+        let fixture = Fixture::new(&[header(), hook.clone(), prompt(request), prompt("")]);
+        assert_eq!(fixture.title(), "Trace the hang");
+        // The last prompt holds only an image.
+        assert_eq!(fixture.turns.get(), 2);
+        let live = crate::history::live(fixture.home.path(), Codex.kind(), ID);
+        assert_eq!(live.as_deref(), Some("Trace the hang"));
+
+        let used = |rows: &[Value]| {
+            let fixture = Fixture::new(rows);
+            let history = Codex.history(Some(fixture.home.path().to_owned()));
+            history.has_user_message(fixture.home.path(), Some(ID))
+        };
+        assert_eq!(used(&[header()]), Some(false));
+        assert_eq!(used(&[header(), prompt("")]), Some(true));
+        // Codex answers its own prompts, so there can be work to keep.
+        assert_eq!(used(&[header(), hook]), None);
     }
 }

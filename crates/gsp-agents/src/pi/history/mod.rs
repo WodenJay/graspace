@@ -9,7 +9,7 @@ use std::{
 mod record;
 use crate::{
     Conversation,
-    history::{conversation_name, next_line},
+    history::{Said, conversation_name, next_line},
     preview::{Messages, Preview, Source},
 };
 
@@ -22,13 +22,17 @@ impl crate::History for Conversations {
     fn has_user_message(&self, workspace: &Path, id: Option<&str>) -> Option<bool> {
         // pi creates a session only on the first prompt.
         let Some(id) = id else { return Some(false) };
+        let mut injected = false;
         for line in self.open(workspace, id)?.lines() {
             let entry: Value = serde_json::from_str(&line.ok()?).ok()?;
-            if entry["type"] == "message" && entry["message"]["role"] == "user" {
-                return Some(true);
+            match said(&entry) {
+                Some(Said::Prompt(_)) => return Some(true),
+                Some(_) => injected = true,
+                None => {}
             }
         }
-        Some(false)
+        // pi answers prompts from extensions too, so there can be work to keep.
+        (!injected).then_some(false)
     }
     fn scan(&self, directories: &[PathBuf]) -> Box<dyn crate::Scan> {
         Box::new(self.roots(directories.to_vec()))
@@ -206,13 +210,14 @@ impl Source for Conversations {
         match message.role {
             "user" | "assistant" => {
                 let entry = serde_json::from_slice::<Value>(line).ok()?;
-                let content = &entry["message"]["content"];
-                if message.role == "user" {
-                    // pi's user envelope signals submission even without displayable content.
-                    preview.prompt(content);
-                    return Some(message.timestamp.unwrap_or_default());
+                match said(&entry) {
+                    Some(Said::Prompt(text)) => {
+                        preview.prompt(text);
+                        return Some(message.timestamp.unwrap_or_default());
+                    }
+                    Some(_) => {}
+                    None => preview.assistant(&entry["message"]["content"]),
                 }
-                preview.assistant(content);
             }
             "toolResult" => preview.result(message.tool_call_id?),
             _ => {}
@@ -221,13 +226,25 @@ impl Source for Conversations {
     }
 }
 
-fn prompt_title(content: &Value) -> Option<String> {
-    let text = crate::history::prompt_text(content)?.trim();
+/// None if the record was not sent as the user. A prompt leaves out the
+/// instructions of a skill it used.
+fn said(entry: &Value) -> Option<Said<&str>> {
+    let message = &entry["message"];
+    if entry["type"] != "message" || message["role"] != "user" {
+        return None;
+    }
+    let text = crate::history::prompt_text(&message["content"])
+        .unwrap_or_default()
+        .trim();
+    // Extensions send these as the user.
+    if text.starts_with("<system-reminder>") {
+        return Some(Said::Injected);
+    }
     let text = text
         .strip_prefix("<skill ")
         .and_then(|s| s.split_once("</skill>"))
-        .map_or(text, |(_, body)| body);
-    conversation_name(text)
+        .map_or(text, |(_, body)| body.trim());
+    Some(Said::Prompt(text))
 }
 
 #[cfg(test)]
@@ -242,6 +259,41 @@ mod tests {
         let bytes = first.to_string();
         let header = record::header(&mut bytes.as_bytes()).unwrap().unwrap();
         assert_eq!(header.cwd, cwd);
+    }
+
+    #[test]
+    fn text_an_extension_adds_is_not_a_prompt() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = dunce::canonicalize(home.path()).unwrap();
+        let pi = Conversations::in_agent_directory(cwd.clone());
+        let dir = pi.storage(None).unwrap().directory(&cwd).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let header = serde_json::json!({"type":"session","id":"one","cwd":cwd,"timestamp":"2026-01-02T11:00:00Z"});
+        let user = |id, content: Value| serde_json::json!({"type":"message","id":id,"timestamp":"2026-01-02T11:01:00Z","message":{"role":"user","content":content}});
+        let injected = user("a", "<system-reminder>Be brief</system-reminder>".into());
+        let write = |rows: &[&Value]| {
+            let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+            fs::write(dir.join("one.jsonl"), text).unwrap();
+        };
+        let used = || crate::History::has_user_message(&pi, &cwd, Some("one"));
+        write(&[&header]);
+        assert_eq!(used(), Some(false));
+        write(&[&header, &injected]);
+        // The agent answers it, so there can be work to keep.
+        assert_eq!(used(), None);
+        let request = user(
+            "b",
+            "<skill name=\"read\">Read</skill>\n\nFind tests".into(),
+        );
+        let image = user("c", serde_json::json!([{"type":"image"}]));
+        write(&[&header, &injected, &request, &image]);
+        assert_eq!(used(), Some(true));
+        let kind = crate::Adapter::kind(&crate::pi::Pi);
+        let listed = crate::history::listed(&cwd, kind).pop().unwrap();
+        assert_eq!(listed.title, "Find tests");
+        assert_eq!(listed.events.iter().filter(|e| e.turn).count(), 2);
+        let live = crate::history::live(&cwd, kind, "one");
+        assert_eq!(live.as_deref(), Some("Find tests"));
     }
 
     #[test]

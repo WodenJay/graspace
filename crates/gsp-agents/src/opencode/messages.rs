@@ -1,5 +1,5 @@
 use super::Database;
-use crate::preview::Preview;
+use crate::{history::Said, preview::Preview};
 use gsp_core::{Activity, Session, Status};
 use rusqlite::{Connection, Result, params};
 use serde_json::Value;
@@ -83,35 +83,18 @@ impl Messages {
             let Ok(data) = serde_json::from_slice::<Value>(row.get_ref(4)?.as_bytes()?) else {
                 continue;
             };
-            if data["summary"] == true || !visible(&data) {
-                continue;
-            }
             if role == "user" {
-                let prompt = if current {
-                    data["text"].clone()
-                } else {
-                    let mut text = String::new();
-                    read_parts(&tx, false, &self.session, &key.1, |part| {
-                        if part["type"] == "text"
-                            && let Some(s) = part["text"].as_str()
-                        {
-                            if !text.is_empty() {
-                                text.push(' ');
-                            }
-                            text.push_str(s);
-                        }
-                    })?;
-                    Value::String(text)
-                };
+                let parts = (!current && parts).then_some((self.session.as_str(), key.1.as_str()));
                 // Legacy OpenCode can write the text part in a later transaction.
                 // Don't count the message as seen until the prompt is readable.
-                if !self.preview.prompt(&prompt) {
+                let Said::Prompt(text) = said(&tx, &data, parts)? else {
                     continue;
-                }
+                };
+                self.preview.prompt(&text);
                 if self.cursor.as_ref() != Some(&key) {
                     sent |= !initial || time >= self.since;
                 }
-            } else if role == "assistant" {
+            } else if role == "assistant" && visible(&data) {
                 // Tool state and streamed text can change without a new message id.
                 self.preview.location.directory(&data["path"]["cwd"]);
                 self.preview.finish();
@@ -121,7 +104,9 @@ impl Messages {
                     }
                 } else if parts {
                     read_parts(&tx, current, &self.session, &key.1, |part| {
-                        assistant(&mut self.preview, part)
+                        if visible(part) {
+                            assistant(&mut self.preview, part);
+                        }
                     })?;
                 }
             }
@@ -132,8 +117,42 @@ impl Messages {
     }
 }
 
+/// Reads a message sent as the user. Before session_v2, `legacy` names the
+/// session and message whose parts hold its content.
+pub(super) fn said(
+    db: &Connection,
+    data: &Value,
+    legacy: Option<(&str, &str)>,
+) -> Result<Said<String>> {
+    if !visible(data) {
+        return Ok(Said::Injected);
+    }
+    let mut texts = Vec::new();
+    let mut attached = data["files"].as_array().is_some_and(|f| !f.is_empty());
+    let mut injected = false;
+    let mut read = |part: &Value| match part["text"].as_str().map(str::trim) {
+        _ if !visible(part) => injected = true,
+        // Old versions sent these without marking them.
+        Some(text) if text.starts_with("<system-reminder>") => injected = true,
+        Some(text) if !text.is_empty() => texts.push(text.to_owned()),
+        _ => attached |= part["type"] == "file",
+    };
+    match legacy {
+        Some((session, message)) => read_parts(db, false, session, message, read)?,
+        None => read(data),
+    }
+    Ok(if !texts.is_empty() || attached {
+        Said::Prompt(texts.join(" "))
+    } else if injected {
+        Said::Injected
+    } else {
+        Said::Unknown
+    })
+}
+
+/// Whether the user would see it as part of the conversation.
 fn visible(part: &Value) -> bool {
-    part["synthetic"] != true && part["ignored"] != true
+    part["synthetic"] != true && part["ignored"] != true && part["summary"] != true
 }
 
 fn read_parts(
@@ -153,9 +172,7 @@ fn read_parts(
     })?;
     let mut records = query.query([session, message])?;
     while let Some(record) = records.next()? {
-        if let Ok(part) = serde_json::from_slice::<Value>(record.get_ref(0)?.as_bytes()?)
-            && visible(&part)
-        {
+        if let Ok(part) = serde_json::from_slice::<Value>(record.get_ref(0)?.as_bytes()?) {
             visit(&part);
         }
     }

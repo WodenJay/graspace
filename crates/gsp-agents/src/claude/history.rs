@@ -1,7 +1,7 @@
 use super::{Claude, Projects};
 use crate::{
     Adapter, Conversation, Event, Scan,
-    history::{conversation_name, local, next_line, prompt_text},
+    history::{Said, conversation_name, local, next_line},
 };
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -29,23 +29,73 @@ impl Projects {
 /// Stops at the first prompt. None if a record before it cannot be read.
 pub(super) fn has_prompt(transcript: &Path) -> Option<bool> {
     for line in BufReader::new(fs::File::open(transcript).ok()?).lines() {
-        if is_prompt(&serde_json::from_str(&line.ok()?).ok()?)? {
+        let row = serde_json::from_str(&line.ok()?).ok()?;
+        match said(&row) {
+            Some(Said::Prompt(_)) => return Some(true),
+            Some(Said::Unknown) => return None,
+            Some(Said::Injected) | None => {}
+        }
+        // As in a listing, an answer is worth keeping whoever asked for it.
+        if Response::deserialize(&row).is_ok_and(|r| r.event(0).tokens > 0) {
             return Some(true);
         }
     }
     Some(false)
 }
 
-fn is_prompt(row: &Value) -> Option<bool> {
-    if row["type"].as_str()? != "user" || row["isMeta"] == true {
-        return Some(false);
+/// None if the record was not sent as the user.
+fn said(row: &Value) -> Option<Said<&str>> {
+    match row["type"].as_str() {
+        Some("user") => {}
+        Some(_) => return None,
+        None => return Some(Said::Unknown),
     }
+    if row["isMeta"] == true
+        || row["isCompactSummary"] == true
+        || aside(row)
+        || matches!(
+            row["origin"]["kind"].as_str(),
+            Some("agent" | "task" | "teammate")
+        )
+    {
+        return Some(Said::Injected);
+    }
+    Some(match &row["message"]["content"] {
+        Value::String(text) if typed(text) => Said::Prompt(text),
+        Value::String(_) => Said::Injected,
+        Value::Array(parts) if parts.iter().any(|p| p["type"] == "tool_result") => Said::Injected,
+        Value::Array(parts) => {
+            let mut texts = parts.iter().filter_map(|part| part["text"].as_str());
+            match texts.find(|text| typed(text)) {
+                Some(text) => Said::Prompt(text),
+                None if parts.iter().any(|part| part["type"] != "text") => Said::Prompt(""),
+                None => Said::Injected,
+            }
+        }
+        _ => Said::Unknown,
+    })
+}
+
+/// Whether a subagent wrote the record into its parent's transcript.
+fn aside(row: &Value) -> bool {
+    row["isSidechain"] == true || !row["agentId"].is_null()
+}
+
+fn typed(text: &str) -> bool {
+    let text = text.trim_start();
     // Claude Code writes the name first for commands it runs itself. Skills and
     // custom commands prompt the model, and start with <command-message>.
-    let local = prompt_text(row["message"].get("content")?).is_some_and(|text| {
-        text.starts_with("<command-name>") || text.starts_with("<local-command-")
-    });
-    Some(!local)
+    !text.is_empty()
+        && ![
+            "<command-name>",
+            "<local-command-",
+            "<task-notification",
+            "<teammate-message",
+            "<system-reminder>",
+            "[Request interrupted by user",
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
 }
 
 impl crate::preview::Source for Projects {
@@ -62,12 +112,7 @@ impl crate::preview::Source for Projects {
 
     fn record(line: &[u8], id: &str, preview: &mut crate::preview::Preview) -> Option<u64> {
         let row = serde_json::from_slice::<Value>(line).ok()?;
-        if row["sessionId"] != id
-            || row["isSidechain"] == true
-            || row["isMeta"] == true
-            || row["isCompactSummary"] == true
-            || !row["agentId"].is_null()
-        {
+        if row["sessionId"] != id || aside(&row) {
             return None;
         }
         let content = &row["message"]["content"];
@@ -77,25 +122,17 @@ impl crate::preview::Source for Projects {
                 preview.assistant(content);
             }
             "user" => {
-                let mut result = false;
                 for part in content.as_array().into_iter().flatten() {
-                    if part["type"] == "tool_result" {
-                        result = true;
-                        if let Some(key) = part["tool_use_id"].as_str() {
-                            preview.result(key);
-                        }
+                    if part["type"] == "tool_result"
+                        && let Some(key) = part["tool_use_id"].as_str()
+                    {
+                        preview.result(key);
                     }
                 }
-                if result
-                    || !is_prompt(&row)?
-                    || matches!(
-                        row["origin"]["kind"].as_str(),
-                        Some("agent" | "task" | "teammate")
-                    )
-                    || !preview.prompt(content)
-                {
+                let Some(Said::Prompt(text)) = said(&row) else {
                     return None;
-                }
+                };
+                preview.prompt(text);
                 let timestamp = row["timestamp"]
                     .as_str()
                     .and_then(|t| t.parse::<Timestamp>().ok())
@@ -175,8 +212,8 @@ impl Scan for Projects {
             let user = (row.r#type == "user" && !nested)
                 .then(|| serde_json::from_slice::<Value>(&line).ok())
                 .flatten();
-            let is_prompt = user.as_ref().map_or(Some(false), is_prompt);
-            unused &= is_prompt == Some(false);
+            let said = user.as_ref().and_then(said);
+            unused &= matches!(said, None | Some(Said::Injected));
             if row.session_id != Some(id) {
                 continue;
             }
@@ -206,9 +243,7 @@ impl Scan for Projects {
                 "ai-title" => generated = row.ai_title.as_deref().and_then(conversation_name),
                 _ => {}
             }
-            if let Some(value) = user.filter(|_| is_prompt == Some(true))
-                && let Some(text) = prompt_text(&value["message"]["content"])
-            {
+            if let Some(Said::Prompt(text)) = said {
                 if prompt.is_none() {
                     prompt = conversation_name(text);
                 }
@@ -373,6 +408,9 @@ mod tests {
             .history(Some(home.path().to_owned()))
             .has_user_message(home.path(), Some(ID));
         assert_eq!(listed.is_some(), used != Some(false), "{used:?}: {text}");
+        if let Some(task) = crate::history::live(home.path(), Claude.kind(), ID) {
+            assert_eq!(listed.as_ref().unwrap().title, task);
+        }
         listed
     }
 
@@ -398,6 +436,39 @@ mod tests {
         // Claude Code puts the message first for commands that prompt the model.
         let skill = "<command-message>plan</command-message>\n<command-name>/plan</command-name>";
         assert_eq!(prompted(skill.into()).events.len(), 1);
-        prompted(json!([{"type":"image"}]));
+        let image = prompted(json!([{"type":"image"}]));
+        assert_eq!(image.events.iter().filter(|e| e.turn).count(), 1);
+    }
+
+    #[test]
+    fn text_claude_code_sends_itself_is_not_a_prompt() {
+        let mut summary = user("This session is being continued");
+        summary["isCompactSummary"] = json!(true);
+        let mut background = user("Background task");
+        background["origin"] = json!({"kind":"task"});
+        let injected = [
+            summary,
+            background,
+            user("<task-notification>done</task-notification>"),
+            user("<teammate-message teammate_id=\"a\">done</teammate-message>"),
+            user("[Request interrupted by user]"),
+            user(json!([{"type":"tool_result","tool_use_id":"1"},{"type":"text","text":"Output"}])),
+        ];
+        for row in injected {
+            assert!(list(std::slice::from_ref(&row), "").is_none(), "{row}");
+            // Its work must survive even if the user's own prompt is gone.
+            let answer = json!({"type":"assistant","sessionId":ID,"cwd":std::env::temp_dir(),
+                "timestamp":"2026-12-29T08:01:00Z",
+                "message":{"id":"m","usage":{"input_tokens":1}}});
+            let record = list(&[row.clone(), answer], "").unwrap();
+            assert!(record.events.iter().all(|e| !e.turn), "{row}");
+
+            let request = user(json!([
+                {"type":"text","text":"<system-reminder>Be brief</system-reminder>"},
+                {"type":"text","text":"Trace the retry"}]));
+            let record = list(&[row.clone(), request], "").unwrap();
+            assert_eq!(record.title, "Trace the retry", "{row}");
+            assert_eq!(record.events.iter().filter(|e| e.turn).count(), 1, "{row}");
+        }
     }
 }

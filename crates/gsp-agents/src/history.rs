@@ -33,6 +33,15 @@ pub(crate) fn prompt_text(content: &serde_json::Value) -> Option<&str> {
     })
 }
 
+/// Who wrote a message sent as the user.
+pub(crate) enum Said<T> {
+    /// Empty for a prompt without text, such as an image.
+    Prompt(T),
+    /// The agent itself, for example to report on a background task.
+    Injected,
+    Unknown,
+}
+
 pub(crate) fn conversation_name(text: &str) -> Option<String> {
     let text: String = text
         .trim()
@@ -239,4 +248,23 @@ pub(crate) fn listed(directory: &Path, kind: AgentKind) -> Vec<Conversation> {
         );
     });
     found
+}
+
+/// The request a Session on this conversation shows.
+#[cfg(test)]
+pub(crate) fn live(directory: &Path, kind: AgentKind, id: &str) -> Option<String> {
+    let conversations = Conversations::in_agent_directory(directory.to_owned());
+    let mut messages = conversations.get(kind).unwrap().messages();
+    messages.sent(&Session {
+        id: 1,
+        workspace_id: 1,
+        workspace: directory.to_owned(),
+        terminal: String::new(),
+        agent: Some(gsp_core::Agent {
+            kind,
+            conversation: Some(id.into()),
+            ..Default::default()
+        }),
+    });
+    messages.activity(Status::None, None).task
 }

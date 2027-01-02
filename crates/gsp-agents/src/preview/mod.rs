@@ -154,31 +154,13 @@ fn continuation(text: &str) -> bool {
 }
 
 impl Preview {
-    pub fn prompt(&mut self, content: &Value) -> bool {
-        let Some(text) = crate::history::prompt_text(content) else {
-            // Image-only prompts still count for session order.
-            return content
-                .as_array()
-                .is_some_and(|parts| parts.iter().any(|p| p["type"] == "image"));
-        };
-        let text = text.trim();
-        let text = text
-            .strip_prefix("<skill ")
-            .and_then(|s| s.split_once("</skill>"))
-            .map_or(text, |(_, body)| body.trim());
-        if text.is_empty()
-            || [
-                "<task-notification",
-                "<teammate-message",
-                "<system-reminder>",
-                "[Request interrupted by user",
-            ]
-            .iter()
-            .any(|prefix| text.starts_with(prefix))
-        {
-            return false;
-        }
+    /// `text` is empty for a prompt that holds only an image.
+    pub fn prompt(&mut self, text: &str) {
         self.tools.clear();
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
         if !continuation(text) || self.task.as_deref().is_none_or(continuation) {
             self.task = Some(
                 text.chars()
@@ -187,7 +169,6 @@ impl Preview {
                     .collect(),
             );
         }
-        true
     }
 
     pub fn assistant(&mut self, content: &Value) {

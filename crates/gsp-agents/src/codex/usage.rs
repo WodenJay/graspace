@@ -1,5 +1,5 @@
 use super::rollout;
-use crate::{Event, pricing::Tokens};
+use crate::{Event, history::Said, pricing::Tokens};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -141,8 +141,10 @@ impl<'a> Usage<'a> {
                     self.responses.push((total.total(), usage));
                 }
             }
-            Some("event_msg") if rollout::prompt(row).is_some() => event.turn = true,
-            _ => return,
+            _ => match rollout::said(row) {
+                Some(Said::Prompt(_)) => event.turn = true,
+                _ => return,
+            },
         }
         self.events.push(event);
     }

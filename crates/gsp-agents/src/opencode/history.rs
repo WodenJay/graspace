@@ -1,6 +1,7 @@
-use super::{Database, OpenCode};
+use super::{Database, OpenCode, messages::said};
 use crate::{
-    Adapter, Conversation, Event, Scan, Snapshot, conversation_name, local, pricing::Tokens,
+    Adapter, Conversation, Event, Scan, Snapshot, conversation_name, history::Said, local,
+    pricing::Tokens,
 };
 use rusqlite::{Connection, Result};
 use serde::Deserialize;
@@ -43,7 +44,7 @@ fn read(db: &Connection) -> Result<Snapshot> {
             )?;
             let mut sql = String::from(
                 "SELECT m.session_id,m.id,m.time_created,m.type,
-                        CASE WHEN m.type='assistant' THEN m.data ELSE '{}' END
+                        m.data
                  FROM session_message m WHERE m.type IN ('user','assistant')",
             );
             if fork {
@@ -84,6 +85,7 @@ fn read(db: &Connection) -> Result<Snapshot> {
 }
 
 fn messages(db: &Connection, records: &mut HashMap<String, Conversation>, sql: &str) -> Result<()> {
+    let parts = db.table_exists(None, "part")?;
     let mut stmt = db.prepare(sql)?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -107,6 +109,15 @@ fn messages(db: &Connection, records: &mut HashMap<String, Conversation>, sql: &
             id.insert_str(0, "event:");
         }
         let turn = role == "user";
+        if turn {
+            let data = serde_json::from_slice(row.get_ref(4)?.as_bytes()?).unwrap_or_default();
+            let parts = (kind == "legacy" && parts)
+                .then(|| Ok::<_, rusqlite::Error>((row.get_ref(0)?.as_str()?, id.as_str())))
+                .transpose()?;
+            if let Said::Injected = said(db, &data, parts)? {
+                continue;
+            }
+        }
         let event = data.event(id, row.get(2)?, turn);
         record.events.push(event);
     }
@@ -237,4 +248,68 @@ fn sessions(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_opencode_adds_is_not_a_prompt() {
+        let home = tempfile::tempdir().unwrap();
+        let db = Connection::open(home.path().join("opencode.db")).unwrap();
+        let columns = "id TEXT PRIMARY KEY, directory TEXT, title TEXT, parent_id TEXT,
+             time_created INTEGER, time_updated INTEGER";
+        db.execute_batch(&format!(
+            r#"CREATE TABLE session_v2({columns});
+            CREATE TABLE session({columns});
+            CREATE TABLE session_message(id TEXT,session_id TEXT,seq INTEGER,type TEXT,time_created INTEGER,data TEXT);
+            CREATE TABLE message(id TEXT,session_id TEXT,time_created INTEGER,data TEXT);
+            CREATE TABLE part(id TEXT,session_id TEXT,message_id TEXT,data TEXT);
+            INSERT INTO session_message VALUES
+                ('a','ses_new',1,'user',1,'{{"text":"Trace the hang"}}'),
+                ('b','ses_new',2,'user',2,'{{"text":"Continue","synthetic":true}}'),
+                ('c','ses_only',1,'user',1,'{{"text":"Continue","synthetic":true}}');
+            INSERT INTO message VALUES
+                ('d','ses_old',1,'{{"role":"user","summary":{{"diffs":[]}}}}'),
+                ('e','ses_old',2,'{{"role":"user"}}'),
+                ('f','ses_old',3,'{{"role":"user"}}');
+            INSERT INTO part VALUES
+                ('1','ses_old','d','{{"type":"text","text":"Trace the hang"}}'),
+                ('2','ses_old','e','{{"type":"text","text":"Continue","synthetic":true}}'),
+                ('3','ses_old','f','{{"type":"file","url":"data:"}}');"#
+        ))
+        .unwrap();
+        for (table, id) in [
+            ("session_v2", "ses_new"),
+            ("session_v2", "ses_only"),
+            ("session", "ses_old"),
+        ] {
+            db.execute(
+                &format!("INSERT INTO {table} VALUES (?,?,NULL,NULL,1,1)"),
+                [id, std::env::temp_dir().to_str().unwrap()],
+            )
+            .unwrap();
+        }
+        let history = OpenCode.history(Some(home.path().to_owned()));
+        let found = history.scan(&[]).snapshot().unwrap();
+        let turns = |id: &str| {
+            let mut records = found.current.iter().chain(&found.usage_only);
+            let record = records.find(|record| record.id == id).unwrap();
+            let turns = record.events.iter().filter(|event| event.turn);
+            turns.map(|event| event.id.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(turns("ses_new"), ["a"]);
+        assert!(turns("ses_only").is_empty());
+        assert_eq!(turns("ses_old"), ["d", "f"]);
+        for id in ["ses_new", "ses_old"] {
+            let live = crate::history::live(home.path(), OpenCode.kind(), id);
+            assert_eq!(live.as_deref(), Some("Trace the hang"));
+        }
+        let used = |id| history.has_user_message(home.path(), Some(id));
+        assert_eq!(used("ses_new"), Some(true));
+        // OpenCode answers its own prompts, so there can be work to keep.
+        assert_eq!(used("ses_only"), None);
+        assert_eq!(used("ses_empty"), Some(false));
+    }
 }

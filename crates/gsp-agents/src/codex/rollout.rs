@@ -1,4 +1,4 @@
-use crate::{Identity, conversation_name, next_line};
+use crate::{Identity, conversation_name, history::Said, next_line};
 use serde_json::Value;
 use std::{
     fs::{self, File},
@@ -62,14 +62,18 @@ pub(super) fn lookup(home: &Path, id: &str) -> Option<Identity> {
 }
 
 pub(super) fn has_user_message(home: &Path, id: &str) -> Option<bool> {
+    let mut injected = false;
     for line in locate(home, id)?.reader.lines() {
         let row: Value = serde_json::from_str(&line.ok()?).ok()?;
         row["type"].as_str()?;
-        if user_message(&row).is_some() {
-            return Some(true);
+        match said(&row) {
+            Some(Said::Prompt(_)) => return Some(true),
+            Some(_) => injected = true,
+            None => {}
         }
     }
-    Some(false)
+    // Codex answers its own prompts too, so there can be work to keep.
+    (!injected).then_some(false)
 }
 
 pub(super) fn locate(home: &Path, id: &str) -> Option<Rollout> {
@@ -180,25 +184,82 @@ pub(super) fn inherited(payload: &Value, row: &Value) -> bool {
 
 /// What an unnamed thread is called if this is its first prompt.
 pub(super) fn title(payload: &Value, row: &Value) -> Option<String> {
-    (!inherited(payload, row)).then(|| prompt(row))?
+    match said(row)? {
+        Said::Prompt(text) if !inherited(payload, row) => conversation_name(&text),
+        _ => None,
+    }
 }
 
-pub(super) fn prompt(row: &Value) -> Option<String> {
-    conversation_name(user_message(row)?)
-}
-
-/// Its text, empty for one without any, such as an image.
-fn user_message(row: &Value) -> Option<&str> {
+/// None if the record was not sent as the user.
+pub(super) fn said(row: &Value) -> Option<Said<String>> {
     if row["type"] != "event_msg" {
         return None;
     }
     let payload = &row["payload"];
-    let text = match payload["type"].as_str()? {
-        "user_message" => payload["message"].as_str(),
-        "item_completed" if payload["item"]["type"] == "UserMessage" => {
-            crate::prompt_text(&payload["item"]["content"])
+    match payload["type"].as_str()? {
+        "user_message" => {
+            let text = payload["message"].as_str().unwrap_or_default();
+            Some(typed(text).map_or(Said::Injected, |text| Said::Prompt(text.into())))
         }
-        _ => return None,
-    };
-    Some(text.unwrap_or_default())
+        "item_completed" if payload["item"]["type"] == "UserMessage" => {
+            Some(said_in(&payload["item"], "text"))
+        }
+        _ => None,
+    }
+}
+
+/// Reads an item sent as the user, whose text is in parts of this type.
+pub(super) fn said_in(item: &Value, kind: &str) -> Said<String> {
+    let mut texts = Vec::new();
+    let mut injected = false;
+    for part in item["content"].as_array().into_iter().flatten() {
+        if part["type"] == kind
+            && let Some(text) = part["text"].as_str()
+        {
+            match typed(text) {
+                Some(text) => texts.push(text),
+                None => injected = true,
+            }
+        }
+    }
+    if injected && texts.is_empty() {
+        return Said::Injected;
+    }
+    Said::Prompt(texts.join("\n"))
+}
+
+/// The user's part of the text. None if Codex wrote all of it.
+fn typed(text: &str) -> Option<&str> {
+    let text = text.trim();
+    if text.starts_with("# Context from my IDE setup:") {
+        return Some(text.split_once("## My request for Codex:")?.1.trim());
+    }
+    (![
+        "# AGENTS.md instructions",
+        "<INSTRUCTIONS>",
+        "<environment_context>",
+        "<subagent_notification>",
+        "<turn_aborted>",
+        "<user_shell_command>",
+        "<agent_message_board_notification>",
+        "<recommended_plugins>",
+        "<additional_context>",
+        "<codex_internal_context",
+        "<goal_context>",
+        "<hook_prompt",
+        "<hook_context>",
+        "<hook_additional_context>",
+        "Warning: apply_patch was requested via ",
+        "Warning: The maximum number of unified exec processes",
+        "Warning: Your account was flagged for potentially high-risk cyber activity",
+        "<permissions instructions>",
+        "<collaboration_mode>",
+        "<user_instructions>",
+        "<skill>",
+        "<app-context>",
+        "<realtime_conversation>",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix)))
+    .then_some(text)
 }
