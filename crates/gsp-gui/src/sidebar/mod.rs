@@ -258,6 +258,7 @@ impl Desktop {
                 Outcome::Confirm(action) => confirm.push(action),
                 Outcome::Activate(action) => {
                     effects::raise(window, cx);
+                    self.send(Command::Shown, cx);
                     match action {
                         Activation::Session(id) => {
                             window.close_all_dialogs(cx);

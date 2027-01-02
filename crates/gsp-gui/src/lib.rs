@@ -77,16 +77,26 @@ pub fn run() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     let hidden = hidden || std::env::var_os("GSP_TEST_BUNDLE").is_some();
     let reopening = std::env::var_os("GSP_UPGRADE_REOPEN").is_some();
-    let startup = shell::open(reopening).and_then(|(client, rows, home)| {
-        Ok((
-            client.settings()?,
-            client.shells()?,
-            client.files()?.tabs()?,
-            client,
-            rows,
-            home,
-        ))
-    });
+    let claim = shell::home().and_then(|home| Ok(gsp_daemon::window::claim(&home)?));
+    let (startup, _claim) = match claim {
+        Ok(None) => return Ok(()),
+        Ok(Some(claim)) => {
+            let startup = shell::open(reopening).and_then(|(client, rows, home)| {
+                Ok((
+                    client.settings()?,
+                    client.shells()?,
+                    client.files()?.tabs()?,
+                    client,
+                    rows,
+                    home,
+                ))
+            });
+            // The error window saves nothing and must not block another try.
+            let claim = startup.is_ok().then_some(claim);
+            (startup, claim)
+        }
+        Err(error) => (Err(error), None),
+    };
     // The installer owns rollback and reports the failure in the previous version.
     if reopening && let Err(error) = startup {
         return Err(error);
@@ -187,6 +197,7 @@ pub fn run() -> anyhow::Result<()> {
                 let (_handle, _pane) = open.await?;
                 // The installer treats the lease as proof the window opened.
                 let lease = gsp_daemon::upgrade::WindowLease::acquire(&home)?;
+                let _ = gsp_daemon::window::shown(&home);
                 cx.spawn(async move |cx| {
                     while !lease.closing() {
                         cx.background_executor()

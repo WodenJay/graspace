@@ -30,7 +30,11 @@ pub(super) enum Command {
     CheckForUpdates,
     InstallUpdate(String),
     StoreTabs(Arc<gsp_daemon::Tabs>),
-    Quit { confirmed: bool },
+    /// The UI thread handled an activation.
+    Shown,
+    Quit {
+        confirmed: bool,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -82,7 +86,10 @@ impl Command {
     fn automatic(&self) -> bool {
         matches!(
             self,
-            Self::Activity(_) | Self::Viewing(_) | Self::Organize(Organize::Select(_))
+            Self::Activity(_)
+                | Self::Viewing(_)
+                | Self::Shown
+                | Self::Organize(Organize::Select(_))
         )
     }
 
@@ -136,6 +143,15 @@ pub(super) struct Connection {
     // The window can show other values than the daemon saved, such as a font
     // replacing one that is no longer installed.
     settings: Settings,
+    /// Idle polls since an activation the UI thread has yet to handle.
+    unanswered: Option<u32>,
+}
+
+/// About ten seconds.
+const STUCK_POLLS: u32 = 20;
+
+fn home() -> io::Result<PathBuf> {
+    crate::shell::home().map_err(io::Error::other)
 }
 
 impl Connection {
@@ -144,6 +160,7 @@ impl Connection {
             client,
             viewing: None,
             settings,
+            unanswered: None,
         }
     }
 }
@@ -224,6 +241,11 @@ impl Daemon for Connection {
                 client.files()?.store_tabs(&tabs)?;
                 Outcome::Updated
             }
+            Command::Shown => {
+                self.unanswered = None;
+                gsp_daemon::window::shown(&home()?)?;
+                Outcome::Updated
+            }
             Command::CheckForUpdates => Outcome::Updates(client.check_for_updates()?),
             Command::InstallUpdate(version) => Outcome::Updates(client.install_update(&version)?),
             Command::Quit { confirmed: false } => match client.request_quit()? {
@@ -238,8 +260,20 @@ impl Daemon for Connection {
     }
 
     fn idle(&mut self) -> io::Result<Outcome> {
-        Ok(match self.client.take_activation()? {
-            Some(action) => Outcome::Activate(action),
+        let activation = self.client.take_activation()?;
+        if let Some(polls) = &mut self.unanswered {
+            *polls += 1;
+            // The user opened Graspace again and the UI thread is stuck. This
+            // thread has already sent every draft, so make way for a new window.
+            if *polls >= STUCK_POLLS && gsp_daemon::window::requested(&home()?) {
+                std::process::exit(0);
+            }
+        }
+        Ok(match activation {
+            Some(action) => {
+                self.unanswered.get_or_insert(0);
+                Outcome::Activate(action)
+            }
             // Retry only on idle polls, never on every frame or RPC error.
             None if self.viewing.is_none() => Outcome::Unsubscribed,
             None => Outcome::Updated,
@@ -247,7 +281,12 @@ impl Daemon for Connection {
     }
 
     fn sidebar(&mut self) -> io::Result<Sidebar> {
-        self.client.sidebar()
+        let sidebar = self.client.sidebar();
+        // The UI thread hears of an activation only together with the list.
+        if let (Err(_), Some(polls)) = (&sidebar, &mut self.unanswered) {
+            *polls = 0;
+        }
+        sidebar
     }
 }
 

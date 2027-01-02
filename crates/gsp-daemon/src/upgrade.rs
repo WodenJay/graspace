@@ -49,7 +49,7 @@ pub(super) fn hidden(path: &Path) -> Command {
     command
 }
 
-fn available(lock: &File) -> io::Result<bool> {
+pub(super) fn available(lock: &File) -> io::Result<bool> {
     match lock.try_lock() {
         Ok(()) => Ok(true),
         Err(std::fs::TryLockError::WouldBlock) => Ok(false),
@@ -245,7 +245,10 @@ fn start(home: &Path, binary: &Path, reopen: bool) -> io::Result<()> {
                     .env("GSP_UPGRADE_REOPEN", "1")
                     .spawn()?;
             let ready = wait(|| {
-                check_running(&mut gui, "window")?;
+                // It exits successfully when the user opened a window first.
+                if !gui.try_wait()?.is_some_and(|status| status.success()) {
+                    check_running(&mut gui, "window")?;
+                }
                 Ok(!available(&File::open(home.join("window.lock"))?)?)
             });
             if ready.is_err() {
