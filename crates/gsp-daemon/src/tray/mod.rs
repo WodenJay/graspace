@@ -11,7 +11,7 @@ fn install() -> Result<TrayIcon, Box<dyn std::error::Error>> {
     let menu = Menu::new();
     menu.append(&MenuItem::with_id("open", "Open Graspace", true, None))?;
     menu.append(&MenuItem::with_id("quit", "Quit All", true, None))?;
-    let pixels = include_bytes!("../../../icons/tray.rgba").to_vec();
+    let pixels = include_bytes!("../../../../icons/tray.rgba").to_vec();
     Ok(TrayIconBuilder::new()
         .with_tooltip("Graspace")
         .with_icon(Icon::from_rgba(pixels, 32, 32)?)

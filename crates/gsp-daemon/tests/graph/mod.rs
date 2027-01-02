@@ -383,7 +383,7 @@ fn check_unreadable(client: &Client, dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     std::fs::set_permissions(
         dir.join("secret"),
-        std::os::unix::fs::PermissionsExt::from_mode(0),
+        std::os::unix::fs::PermissionsExt::from_mode(0o000),
     )?;
     assert!(std::fs::File::open(dir.join("secret")).is_err());
 
