@@ -62,8 +62,42 @@ impl Files {
     }
 }
 
+// Only restore descendants of an existing root. Resolve each ancestor before
+// creating its children so a directory link cannot redirect creation outside.
+fn restore_path(root: &Path, path: &Path) -> io::Result<PathBuf> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
+    // A nested drive prefix becomes rooted when pushed on its own.
+    #[cfg(windows)]
+    if relative
+        .iter()
+        .any(|name| name.as_encoded_bytes().contains(&b':'))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let parent = relative.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let root = root.canonicalize()?;
+    let mut dir = root.clone();
+    for name in parent {
+        dir.push(name);
+        if !dir.try_exists()? {
+            match fs::create_dir(&dir) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                result => result?,
+            }
+        }
+        dir = dir.canonicalize()?;
+        if !dir.starts_with(&root) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    Ok(dir.join(relative.file_name().ok_or(io::ErrorKind::InvalidInput)?))
+}
+
 pub(super) fn replace(
     path: PathBuf,
+    root: Option<&Path>,
     expected: Revision,
     bytes: Vec<u8>,
     recreate: bool,
@@ -75,7 +109,10 @@ pub(super) fn replace(
     // must never be replaced with a regular file.
     let target = match fs::symlink_metadata(&path) {
         Ok(_) => path.canonicalize()?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => path.clone(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match root {
+            Some(root) if recreate => restore_path(root, &path)?,
+            _ => path.clone(),
+        },
         Err(e) => return Err(e),
     };
     let mut tmp =

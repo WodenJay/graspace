@@ -65,7 +65,11 @@ impl Places {
 
     /// Relative paths belong to the Workspace's own folder. An absolute path must be in one of
     /// its Worktrees.
-    pub fn resolve(&mut self, (id, path): Location) -> io::Result<PathBuf> {
+    pub fn resolve(&mut self, location: Location) -> io::Result<PathBuf> {
+        self.resolve_rooted(location).map(|(path, _)| path)
+    }
+
+    fn resolve_rooted(&mut self, (id, path): Location) -> io::Result<(PathBuf, &Path)> {
         let (base, path) = if path.is_absolute() {
             self.load(id, &Git(Instant::now() + Duration::from_secs(3)))?;
             let base = self
@@ -83,15 +87,23 @@ impl Places {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        Ok(base.join(path))
+        Ok((base.join(path), base))
     }
 
     /// Like `resolve`, but also accepts a file outside every Workspace.
     pub fn file(&mut self, location: Location) -> io::Result<PathBuf> {
+        self.file_with_root(location).map(|(path, _)| path)
+    }
+
+    pub(crate) fn file_with_root(
+        &mut self,
+        location: Location,
+    ) -> io::Result<(PathBuf, Option<&Path>)> {
         if location.0 == EXTERNAL_FILE && location.1.is_absolute() {
-            return Ok(location.1);
+            return Ok((location.1, None));
         }
-        self.resolve(location)
+        self.resolve_rooted(location)
+            .map(|(path, root)| (path, Some(root)))
     }
 
     /// The loaded Worktree that holds a physical path, or None outside them all.
