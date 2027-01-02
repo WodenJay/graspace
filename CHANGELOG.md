@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.5.0
+
+### Added
+
+- Search across workspaces, preview files and edit them in tabs. Graspace restores open tabs and unsaved edits when you restart.
+- Choose a worktree to browse without switching branches. In the file tree, create or rename files and folders, or move them to the trash.
+- Customize the editor font, text size and line wrapping. Save manually, after a delay or when the editor loses focus.
+- Open files directly from diffs and jump to a line and column from a terminal path.
+- Explore branches, worktrees and commits in the Overview graph. Select a worktree or commit to review its files and diffs.
+
+### Changed
+
+- Overview groups sessions by worktree and shows the task, latest progress and current action for pi, Claude, Codex and OpenCode sessions.
+
+### Fixed
+
+- OpenCode sessions now recognize prompts even when OpenCode saves the message text separately.
+
 ## v0.4.1
 
 ### Added
