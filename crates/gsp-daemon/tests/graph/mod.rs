@@ -359,5 +359,45 @@ pub fn check() -> io::Result<()> {
         details(&client, id, Selection::Tree(fresh))?.standing,
         "No commits"
     );
+    check_unreadable(&client, &root.with_file_name("unreadable"))?;
     client.quit_all()
+}
+
+fn check_unreadable(client: &Client, dir: &Path) -> io::Result<()> {
+    std::fs::create_dir(dir)?;
+    git(dir, &["init", "-b", "main"]);
+    git(dir, &["commit", "--allow-empty", "-m", "Start"]);
+    std::fs::write(dir.join("readable"), "one\ntwo\n")?;
+    std::fs::write(dir.join("secret"), "secret\n")?;
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    let _locked = options.open(dir.join("secret"))?;
+    #[cfg(unix)]
+    std::fs::set_permissions(
+        dir.join("secret"),
+        std::os::unix::fs::PermissionsExt::from_mode(0),
+    )?;
+    assert!(std::fs::File::open(dir.join("secret")).is_err());
+
+    let id = client.add_workspace(dir)?.id;
+    let graph = read(client, id, 100)?;
+    let Graph::Ready(repo) = graph else {
+        panic!("{graph:?}")
+    };
+    let changes = repo.trees[0].changes.as_ref().unwrap();
+    assert_eq!((changes.files, changes.added), (2, 2));
+    let key = Selection::Tree(dir.into());
+    let files = details(client, id, key.clone())?.files;
+    assert_eq!(
+        files
+            .iter()
+            .map(|f| (f.path.as_str(), f.lines))
+            .collect::<Vec<_>>(),
+        [("readable", Some((2, 0))), ("secret", None)]
+    );
+    // An unknown line count must not present the file as binary.
+    assert!(diff(client, id, key, "Untracked", "secret").is_err());
+    Ok(())
 }
