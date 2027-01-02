@@ -110,10 +110,19 @@ pub(super) fn locate(home: &Path, id: &str) -> Option<Rollout> {
 /// A thread's files by revision, oldest first. Editing an earlier prompt
 /// continues the thread in a new file, and leaves the old one as it is.
 fn files(home: &Path, id: &str) -> BTreeMap<String, PathBuf> {
+    revisions(home, id, None)
+}
+
+pub(super) fn revisions(home: &Path, id: &str, day: Option<&Path>) -> BTreeMap<String, PathBuf> {
     let mut found = BTreeMap::new();
-    walk(home, Some(id), &mut |_, revision, entry| {
+    let mut add = |_, revision, entry: fs::DirEntry| {
         found.insert(revision, entry.path());
-    });
+    };
+    if let Some(dir) = day {
+        collect(dir, 0, Some(id), &mut add);
+    } else {
+        walk(home, Some(id), &mut add);
+    }
     found
 }
 
@@ -128,7 +137,7 @@ pub(super) fn walk(
     collect(&home.join("sessions"), 3, only, add);
 }
 
-pub(super) fn collect(
+fn collect(
     dir: &Path,
     depth: usize,
     only: Option<&str>,

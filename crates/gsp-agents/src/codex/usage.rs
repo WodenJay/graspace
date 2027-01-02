@@ -15,12 +15,14 @@ pub(super) struct Usage<'a> {
     /// Every running total and its ordinal, for a file that continues this one.
     totals: Vec<(u64, Counts)>,
     itemized: Vec<i64>,
+    /// Unmatched delta if the immediately preceding row was a snapshot.
+    snapshot: Option<Counts>,
     /// Responses recorded since the last snapshot.
     responses: Vec<Counts>,
     seen: HashSet<String>,
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, PartialEq)]
 pub(super) struct Counts {
     input: u64,
     output: u64,
@@ -92,12 +94,14 @@ impl<'a> Usage<'a> {
             events: Vec::new(),
             injected: Vec::new(),
             itemized: Vec::new(),
+            snapshot: None,
             responses: Vec::new(),
             seen: HashSet::new(),
         }
     }
 
     pub fn observe(&mut self, row: &Value, timestamp: i64) {
+        let preceding = self.snapshot.take();
         let p = &row["payload"];
         let inherited = rollout::inherited(self.meta, row);
         let mut event = Event {
@@ -139,6 +143,7 @@ impl<'a> Usage<'a> {
                 }
                 event.model = self.model.clone();
                 delta.apply(&mut event);
+                self.snapshot = Some(delta);
             }
             _ if inherited => return,
             Some("turn_context") => {
@@ -166,7 +171,16 @@ impl<'a> Usage<'a> {
                 });
                 event.cost = p["cost_usd"].as_f64().filter(|v| *v >= 0.);
                 usage.apply(&mut event);
-                self.responses.push(usage);
+                // Some logs have the pair reversed. Replace only an adjacent
+                // snapshot with identical counters at the same instant.
+                if preceding == Some(usage)
+                    && self.events.last().is_some_and(|e| e.timestamp == timestamp)
+                {
+                    self.events.pop();
+                    self.itemized.push(timestamp);
+                } else {
+                    self.responses.push(usage);
+                }
             }
             _ => match rollout::said(row) {
                 Some(Said::Prompt(_)) => event.turn = true,

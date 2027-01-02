@@ -315,6 +315,20 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_can_precede_its_record_even_after_compaction() {
+        let rows = [
+            header(),
+            total(2000, 10),
+            response("a", 2000, counts(2000, 10)),
+            response("compaction", 2500, counts(4500, 20)),
+            total(2000, 10),
+            total(2300, 20),
+            response("b", 300, counts(4800, 30)),
+        ];
+        assert_eq!(tokens(&rows), 4830);
+    }
+
+    #[test]
     fn a_compacted_thread_counts_each_response_once() {
         let mut rows = vec![
             header(),

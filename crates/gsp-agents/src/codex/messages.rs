@@ -10,7 +10,6 @@ use crate::{
 use gsp_core::{Activity, Session, Status};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -148,15 +147,8 @@ impl Thread {
         if self.checked.as_ref() == Some(&today) {
             return None;
         }
-        let mut files = BTreeMap::new();
-        let mut add = |_, revision, entry: std::fs::DirEntry| {
-            files.insert(revision, entry.path());
-        };
-        if self.checked.as_ref().is_some_and(|t| t.dir == today.dir) {
-            rollout::collect(&today.dir, 0, Some(&self.id), &mut add);
-        } else {
-            rollout::walk(home, Some(&self.id), &mut add);
-        }
+        let same_day = self.checked.as_ref().is_some_and(|t| t.dir == today.dir);
+        let mut files = rollout::revisions(home, &self.id, same_day.then_some(&today.dir));
         if let Some((revision, path)) = files.pop_last()
             && Some(revision) > rollout::revision(&self.path)
         {
