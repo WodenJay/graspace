@@ -49,14 +49,15 @@ impl Git {
                         if names.split_terminator('\0').next() != Some(&file.path) {
                             return Err(io::ErrorKind::InvalidInput.into());
                         }
-                        // The count is also missing when the file could not be read.
-                        if file.lines.is_none() && untracked(root, &file.path, self)?.is_none() {
-                            return Ok(binary());
-                        }
-                        return self.preview(open_untracked(root, &file.path)?, true);
+                        return self.whole(root, file);
                     }
                     "Staged" => args.push("--cached"),
-                    "Unstaged" => {}
+                    // A conflict that starts after the list was read would print a combined
+                    // diff, which the window cannot show. Other files ignore this option.
+                    "Unstaged" => args.push("--ours"),
+                    super::conflicts::GROUP => {
+                        return self.conflict_patch(root, file, &args, &path);
+                    }
                     _ => return Err(io::ErrorKind::InvalidInput.into()),
                 }
                 root.as_path()
@@ -88,7 +89,16 @@ impl Git {
         self.preview(self.output(root, &args)?, false)
     }
 
-    fn preview(&self, file: std::fs::File, untracked: bool) -> io::Result<Diff> {
+    /// Show every line of a file as added.
+    pub(super) fn whole(&self, root: &Path, file: &FileChange) -> io::Result<Diff> {
+        // The count is also missing when the file could not be read.
+        if file.lines.is_none() && untracked(root, &file.path, self)?.is_none() {
+            return Ok(binary());
+        }
+        self.preview(open_untracked(root, &file.path)?, true)
+    }
+
+    pub(super) fn preview(&self, file: std::fs::File, untracked: bool) -> io::Result<Diff> {
         let mut reader = BufReader::new(file);
         let mut result = Diff::default();
         let mut hunk = false;

@@ -19,6 +19,7 @@ impl Git {
                 self.check_tree(dir, root)?;
                 self.diff(root, "Staged", &["--cached"], &mut data)?;
                 self.diff(root, "Unstaged", &[], &mut data)?;
+                self.group_conflicts(root, &mut data)?;
                 for name in self
                     .run(root, &["ls-files", "--others", "--exclude-standard", "-z"])?
                     .split_terminator('\0')
@@ -163,7 +164,7 @@ impl Git {
         ))
     }
 
-    fn diff(
+    pub(super) fn diff(
         &self,
         dir: &Path,
         group: &str,
