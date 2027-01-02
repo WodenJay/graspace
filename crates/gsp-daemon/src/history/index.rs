@@ -1,9 +1,10 @@
 use gsp_agents::{Conversation, Event, HistoryRoots, Scan};
-use gsp_core::AgentKind;
+use gsp_core::{AgentKind, Revision};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    io,
+    io::{self, Seek, Write},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -142,19 +143,32 @@ fn legacy(bytes: &[u8]) -> io::Result<Cache> {
 /// Scans and answers on the caller's thread.
 pub(super) struct Index {
     cache: PathBuf,
+    revision: Option<Revision>,
+    migrate: bool,
     dirty: bool,
-    data: Cache,
+    data: Option<Cache>,
     snapshots: HashMap<AgentKind, Vec<Conversation>>,
+}
+
+// A damaged or inaccessible replacement must not be overwritten by a later scan.
+fn revision(file: &mut std::fs::File) -> io::Result<Revision> {
+    let mut digest = Sha256::new();
+    io::copy(file, &mut digest)?;
+    Ok(digest.finalize().into())
 }
 
 impl Index {
     pub fn load(home: &Path) -> io::Result<Self> {
         let cache = home.join("history-v7");
-        let current = crate::storage::load(&cache, |bytes| match bytes.strip_prefix(FORMAT) {
-            Some(payload) => Ok((crate::storage::decode(payload)?, false)),
-            None => Ok((legacy(bytes)?, true)),
+        let mut revision = None;
+        let current = crate::storage::load(&cache, |bytes| {
+            revision = Some(Sha256::digest(bytes).into());
+            match bytes.strip_prefix(FORMAT) {
+                Some(payload) => Ok((crate::storage::decode(payload)?, false)),
+                None => Ok((legacy(bytes)?, true)),
+            }
         })?;
-        let (data, dirty) = match current {
+        let (data, migrate) = match current {
             Some(index) => index,
             None => match crate::storage::load(&home.join("history-v6"), legacy)? {
                 Some(old) => (old, true),
@@ -162,21 +176,23 @@ impl Index {
             },
         };
         Ok(Self {
+            revision,
             cache,
-            data,
-            dirty,
+            data: Some(data),
+            migrate,
+            dirty: false,
             snapshots: HashMap::new(),
         })
     }
 
     pub fn spending(&self) -> impl Iterator<Item = (&(AgentKind, String), &UsageRecord)> {
-        self.data.usage.iter()
+        self.data.iter().flat_map(|data| &data.usage)
     }
 
     pub fn resumable(&self, roots: &HistoryRoots) -> impl Iterator<Item = &Conversation> {
         self.data
-            .files
             .iter()
+            .flat_map(|data| &data.files)
             .filter_map(|((kind, path), file)| {
                 file.record.as_ref().filter(|c| match roots.get(kind) {
                     Some(Scan::Files(scan)) => scan.resumable(path, c),
@@ -186,8 +202,26 @@ impl Index {
             .chain(self.snapshots.values().flatten().filter(|c| !c.subagent))
     }
 
-    pub fn refresh(&mut self, roots: &HistoryRoots, mut progress: impl FnMut(usize)) -> bool {
-        let Cache { files, usage } = &mut self.data;
+    pub fn release(&mut self) -> io::Result<()> {
+        self.save()?;
+        // Database scans can fail. Keep their last resumable rows, which no longer
+        // contain the usage events and aren't stored in the file.
+        self.data = None;
+        Ok(())
+    }
+
+    pub fn refresh(
+        &mut self,
+        roots: &HistoryRoots,
+        mut progress: impl FnMut(usize),
+    ) -> io::Result<bool> {
+        let reloaded = self.data.is_none();
+        if reloaded {
+            let mut next = Self::load(self.cache.parent().unwrap())?;
+            next.snapshots = std::mem::take(&mut self.snapshots);
+            *self = next;
+        }
+        let Cache { files, usage } = self.data.as_mut().unwrap();
         let mut old = std::mem::take(files);
         let mut changed = false;
         for (&kind, scan) in roots {
@@ -246,12 +280,44 @@ impl Index {
             });
         }
         changed |= !old.is_empty();
-        self.dirty |= changed;
-        if self.dirty
-            && let Ok(bytes) = crate::storage::encode(FORMAT, &self.data)
-        {
-            self.dirty = crate::save(&self.cache, bytes).is_err();
+        self.dirty |= changed || self.migrate;
+        Ok(changed || reloaded)
+    }
+
+    pub fn check_file(&self) -> io::Result<()> {
+        let current = match std::fs::File::open(&self.cache) {
+            Ok(mut file) => {
+                Some(revision(&mut file).map_err(|e| crate::storage::unreadable(&self.cache, e))?)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(crate::storage::unreadable(&self.cache, e)),
+        };
+        if current != self.revision {
+            return Err(crate::storage::unreadable(
+                &self.cache,
+                io::Error::other("History changed on disk"),
+            ));
         }
-        changed
+        Ok(())
+    }
+
+    pub fn save(&mut self) -> io::Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        let written = crate::save_with(&self.cache, |file| {
+            let mut writer = io::BufWriter::new(file);
+            writer.write_all(FORMAT)?;
+            postcard::to_io(self.data.as_ref().unwrap(), &mut writer).map_err(io::Error::other)?;
+            let file = writer.into_inner().map_err(|e| e.into_error())?;
+            file.rewind()?;
+            let written = revision(file)?;
+            self.check_file()?;
+            Ok(written)
+        })?;
+        self.revision = Some(written);
+        self.migrate = false;
+        self.dirty = false;
+        Ok(())
     }
 }

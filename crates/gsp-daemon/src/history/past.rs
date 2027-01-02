@@ -53,7 +53,7 @@ impl History {
         directory: &Path,
         removed: &BTreeSet<(gsp_core::AgentKind, String)>,
     ) -> Option<Vec<PastConversation>> {
-        let _ = self.refresh.try_send(directories);
+        self.refresh(directories);
         let Ok(key) = crate::records::directory_key(directory) else {
             return Some(Vec::new());
         };

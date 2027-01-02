@@ -10,11 +10,15 @@ fn pi_png_survives_chunking_and_replacement_without_reupload() {
     let frame = screen.frame().unwrap().unwrap();
     let image = &frame.images[0];
     assert_eq!(image.width, 32);
-    assert_eq!(&*image.rgba, &[255, 0, 0, 255, 0, 255, 0, 255]);
+    let pixels = [0, 0, 255, 255, 0, 255, 0, 255];
+    assert_eq!(image.take_bgra().unwrap(), pixels);
+    assert!(image.clone().take_bgra().is_none());
     screen.write(b"\x1b_Ga=d,d=a,q=2\x1b\\");
     assert!(screen.frame().unwrap().unwrap().images.is_empty());
     screen.write(b"\x1b_Ga=p,i=7,c=4,r=1,q=2\x1b\\");
-    assert_eq!(screen.frame().unwrap().unwrap().images.len(), 1);
+    let frame = screen.frame().unwrap().unwrap();
+    assert_eq!(frame.images.len(), 1);
+    assert_eq!(frame.images[0].take_bgra().unwrap(), pixels);
 }
 
 #[test]

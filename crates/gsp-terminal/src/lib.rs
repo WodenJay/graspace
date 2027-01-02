@@ -157,10 +157,32 @@ impl Screen {
     }
 
     pub fn from_snapshot(bytes: &[u8]) -> Result<Self> {
+        Self::join_shells(bytes, [])
+    }
+
+    /// Count decoded pages at their saved widths, newest first. Reflow can
+    /// require more space, so never impose the join budget on the resized PTY.
+    pub fn join_shells(newest: &[u8], earlier: impl IntoIterator<Item = Vec<u8>>) -> Result<Self> {
+        use libghostty_vt::snapshot::Decoder;
         images::init();
-        let terminal = libghostty_vt::snapshot::Decoder::new_buf(bytes)?.decode()?;
-        // Reflow can need far more space than the original terminal's history.
-        Self::with_terminal(terminal, usize::MAX)
+        let newest = Decoder::new_buf(newest)?.decode()?;
+        let mut used = newest.memory_usage()?.primary.virtual_bytes;
+        let mut shells = vec![newest];
+        for bytes in earlier {
+            let Ok(shell) = Decoder::new_buf(&bytes).and_then(Decoder::decode) else {
+                continue;
+            };
+            used += shell.memory_usage()?.primary.virtual_bytes;
+            if used > 40 << 20 {
+                break;
+            }
+            shells.push(shell);
+        }
+        let mut screen = Self::with_terminal(shells.pop().unwrap(), usize::MAX)?;
+        while let Some(next) = shells.pop() {
+            screen.append_shell(&next)?;
+        }
+        Ok(screen)
     }
 
     fn with_terminal(mut terminal: Terminal<'static>, limit: usize) -> Result<Self> {
@@ -196,10 +218,9 @@ impl Screen {
         Ok(screen)
     }
     /// Each new shell has its own PTY, so its final snapshot starts at row zero.
-    pub fn append_snapshot(&mut self, bytes: &[u8]) -> Result<()> {
+    fn append_shell(&mut self, next: &Terminal<'_>) -> Result<()> {
         use libghostty_vt::fmt::{Extras, Format, Formatter};
-        let next = libghostty_vt::snapshot::Decoder::new_buf(bytes)?.decode()?;
-        let mut formatter = Formatter::new(&next)?;
+        let mut formatter = Formatter::new(next)?;
         let vt = formatter
             .set_format(Format::Vt)?
             .set_unwrap(true)?

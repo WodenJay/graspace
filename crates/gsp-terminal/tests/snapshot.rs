@@ -111,10 +111,11 @@ fn narrow_and_wide_continuations_keep_wrapped_lines_in_order() {
 
 #[test]
 fn successive_shells_keep_colors_and_order_after_both_exit() {
-    let mut screen = Screen::from_snapshot(&snapshot(b"old\x1b[H")).unwrap();
-    screen
-        .append_snapshot(&snapshot(b"\x1b[38;2;10;20;30mnew"))
-        .unwrap();
+    let mut screen = Screen::join_shells(
+        &snapshot(b"\x1b[38;2;10;20;30mnew"),
+        [snapshot(b"old\x1b[H")],
+    )
+    .unwrap();
     let frame = screen.frame().unwrap().unwrap();
     assert_eq!(frame.rows[0][0].text, "o");
     assert_eq!(frame.rows[1][0].text, "n");
@@ -123,10 +124,11 @@ fn successive_shells_keep_colors_and_order_after_both_exit() {
 
 #[test]
 fn find_reaches_the_first_shell_while_the_third_is_running() {
-    let mut screen = Screen::from_snapshot(&snapshot(b"one\r\ntwo\r\nthree\x1b[H")).unwrap();
-    screen
-        .append_snapshot(&snapshot(b"four\r\nfive\r\nsix\r\nseven\r\neight"))
-        .unwrap();
+    let mut screen = Screen::join_shells(
+        &snapshot(b"four\r\nfive\r\nsix\r\nseven\r\neight"),
+        [snapshot(b"one\r\ntwo\r\nthree\x1b[H")],
+    )
+    .unwrap();
     screen.begin_shell().unwrap();
     screen.write(b"\x1b[2J\x1b[H>");
     assert_eq!(rows(&mut screen), ["six", "seven", "eight", ">"]);
@@ -134,6 +136,29 @@ fn find_reaches_the_first_shell_while_the_third_is_running() {
     assert_eq!(rows(&mut screen), ["one", "two", "three", "four"]);
     screen.scroll(4).unwrap();
     assert_eq!(rows(&mut screen), ["five", "six", "seven", "eight"]);
+}
+
+#[test]
+fn joined_shells_keep_the_newest_output_before_reflow() {
+    let full = snapshot(&b"old\r\n".repeat(180_000));
+    let newest = snapshot(format!("latest\r\n{}end", "line\r\n".repeat(80_000)).as_bytes());
+    let mut screen = Screen::join_shells(
+        &newest,
+        [
+            snapshot(b"prior"),
+            snapshot(&b"other\r\n".repeat(180_000)),
+            full,
+        ],
+    )
+    .unwrap();
+    screen.scroll(-300_000).unwrap();
+    assert_eq!(rows(&mut screen)[0], "other");
+    screen.scroll(300_000).unwrap();
+    assert!(rows(&mut screen).iter().any(|row| row == "end"));
+    screen.scroll(-80_000).unwrap();
+    let near = rows(&mut screen);
+    assert!(near.iter().any(|row| row == "latest"), "{near:?}");
+    assert!(near.iter().any(|row| row == "prior"), "{near:?}");
 }
 
 #[test]

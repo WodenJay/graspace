@@ -18,7 +18,7 @@ pub(super) struct Past {
     hits: Vec<usize>,
     list: ListState,
     focused: Option<((gsp_core::AgentKind, String), FocusHandle)>,
-    _poll: Task<()>,
+    _poll: Subscription,
 }
 
 impl Past {

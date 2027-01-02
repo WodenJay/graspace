@@ -20,14 +20,57 @@ pub(super) fn folders(client: &Client, count: usize) -> io::Result<Vec<HistoryFo
 }
 
 pub(super) fn totals(client: &Client) -> io::Result<Vec<gsp_core::UsageRow>> {
+    wait_for_totals(client, |_| true)
+}
+
+fn wait_for_totals(
+    client: &Client,
+    ready: impl Fn(&[gsp_core::UsageRow]) -> bool,
+) -> io::Result<Vec<gsp_core::UsageRow>> {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        if let gsp_core::Usage::Ready(rows) = client.usage()? {
+        if let gsp_core::Usage::Ready(rows) = client.usage()?
+            && ready(&rows)
+        {
             return Ok(rows);
         }
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(25));
     }
+}
+
+pub(super) fn pending_spend() -> io::Result<()> {
+    use std::io::Write;
+    let home = Home::new()?;
+    let root = home.path();
+    let binary = env::current_exe()?;
+    for upgrade in [false, true] {
+        let mut daemon = start(root, &binary)?;
+        let client = connect(root)?;
+        // The first scan saves immediately. Only later changes exercise the shutdown flush.
+        totals(&client)?;
+        let id = if upgrade { "handover" } else { "quit" };
+        super::saved(root, id, "hello")?;
+        let path = super::history(root, root, id);
+        let answer = serde_json::json!({"type":"message","id":id,"timestamp":"2026-12-30T09:02:00Z","message":{"role":"assistant","model":id,"usage":{"input":100}}});
+        writeln!(fs::OpenOptions::new().append(true).open(&path)?, "{answer}")?;
+        let recorded = wait_for_totals(&client, |rows| {
+            rows.iter().any(|r| r.model == id && r.tokens == 100)
+        })?;
+        fs::remove_file(path)?;
+        if upgrade {
+            assert!(super::upgrade_command(root, &binary)?.status()?.success());
+        } else {
+            client.quit_all()?;
+            daemon.0.wait()?;
+            daemon = start(root, &binary)?;
+        }
+        let next = connect(root)?;
+        assert_eq!(totals(&next)?, recorded);
+        next.quit_all()?;
+        daemon.0.wait()?;
+    }
+    Ok(())
 }
 
 fn usage() -> io::Result<()> {
@@ -96,7 +139,9 @@ fn usage() -> io::Result<()> {
             .sum::<u64>(),
         74
     );
-    let before = totals(&client)?;
+    let before = wait_for_totals(&client, |rows| {
+        rows.iter().any(|r| r.workspace == Some(child_only.id))
+    })?;
     fs::remove_file(root.join("subagents/child.jsonl"))?;
     fs::remove_file(&path)?;
     let deadline = Instant::now() + Duration::from_secs(8);

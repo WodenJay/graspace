@@ -4,11 +4,11 @@ use gpui_kit::{App, ClipboardItem, PathPromptOptions, Window};
 use std::{future::Future, path::PathBuf};
 
 #[cfg(all(debug_assertions, feature = "ui-smoke"))]
-fn smoke() -> bool {
+pub(crate) fn smoke() -> bool {
     std::env::var_os("GSP_SMOKE").is_some()
 }
 #[cfg(not(all(debug_assertions, feature = "ui-smoke")))]
-const fn smoke() -> bool {
+pub(crate) const fn smoke() -> bool {
     false
 }
 

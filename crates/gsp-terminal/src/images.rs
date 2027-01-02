@@ -4,7 +4,7 @@ use libghostty_vt::{
     render::{ImageIterator, Snapshot},
     sys,
 };
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Mutex, Once};
 
 pub fn init() {
     // libghostty freezes global handlers on first use, even a version query.
@@ -20,7 +20,7 @@ pub fn init() {
 #[derive(Clone)]
 pub struct Image {
     pub key: (u32, u64),
-    pub rgba: Arc<[u8]>,
+    bgra: Arc<Mutex<Option<Vec<u8>>>>,
     pub size: (u32, u32),
     pub col: i32,
     pub row: i32,
@@ -29,6 +29,13 @@ pub struct Image {
     pub height: u32,
     pub source: (u32, u32, u32, u32),
     pub z: i32,
+}
+
+impl Image {
+    /// All placements and frames share one upload for the renderer's texture cache.
+    pub fn take_bgra(&self) -> Option<Vec<u8>> {
+        self.bgra.lock().unwrap().take()
+    }
 }
 
 pub struct Images {
@@ -61,24 +68,30 @@ impl Images {
                 continue;
             };
             let key = (id, image.generation()?);
-            let rgba = if let Some(prev) = next.iter().chain(images.iter()).find(|i| i.key == key) {
-                prev.rgba.clone()
+            let bgra = if let Some(prev) = next.iter().chain(images.iter()).find(|i| i.key == key) {
+                prev.bgra.clone()
             } else {
                 let Some(data) = image.data()? else { continue };
-                match image.format()? {
-                    ImageFormat::Rgba => Arc::from(data),
+                let pixels = match image.format()? {
+                    ImageFormat::Rgba => data
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .flat_map(|&[r, g, b, a]| [b, g, r, a])
+                        .collect(),
                     ImageFormat::Rgb => data
                         .as_chunks::<3>()
                         .0
                         .iter()
-                        .flat_map(|p| [p[0], p[1], p[2], 255])
+                        .flat_map(|&[r, g, b]| [b, g, r, 255])
                         .collect(),
                     _ => continue,
-                }
+                };
+                Arc::new(Mutex::new(Some(pixels)))
             };
             next.push(Image {
                 key,
-                rgba,
+                bgra,
                 size: (image.width()?, image.height()?),
                 col: p.viewport_col()?,
                 row: p.viewport_row()?,

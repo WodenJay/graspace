@@ -318,11 +318,15 @@ impl Client {
 }
 
 fn save(path: &Path, bytes: Vec<u8>) -> io::Result<()> {
+    save_with(path, |file| file.write_all(&bytes))
+}
+
+fn save_with<T>(path: &Path, write: impl FnOnce(&mut fs::File) -> io::Result<T>) -> io::Result<T> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-    tmp.write_all(&bytes)?;
+    let result = write(tmp.as_file_mut())?;
     tmp.as_file().sync_all()?;
     tmp.persist(path)?;
-    Ok(())
+    Ok(result)
 }
 
 #[cfg(windows)]
@@ -551,16 +555,18 @@ pub fn serve(
             }
             Request::Files | Request::TerminalPath(..) => unreachable!(),
             // Unlike Quit All, release only the daemon and its observers.
-            Request::PrepareUpgrade => Ok(Reply::Stopped),
-            Request::RequestQuit => {
-                let running = sessions.running()?;
-                if running > 0 {
-                    return Ok(Reply::ConfirmQuit(running));
-                }
-                sessions.stop()?;
+            Request::PrepareUpgrade => {
+                history.flush(history::Shutdown::Upgrade)?;
                 Ok(Reply::Stopped)
             }
-            Request::QuitAll => {
+            Request::RequestQuit | Request::QuitAll => {
+                if matches!(request, Request::RequestQuit) {
+                    let running = sessions.running()?;
+                    if running > 0 {
+                        return Ok(Reply::ConfirmQuit(running));
+                    }
+                }
+                history.flush(history::Shutdown::Quit)?;
                 sessions.stop()?;
                 Ok(Reply::Stopped)
             }

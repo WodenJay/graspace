@@ -144,6 +144,7 @@ fn main() -> io::Result<()> {
         ("conversations", Box::new(conversations)),
         ("sounds", Box::new(sounds::check)),
         ("history", Box::new(history::check)),
+        ("pending_spend", Box::new(history::pending_spend)),
         ("graph", Box::new(graph::check)),
         ("files", Box::new(files::check)),
         ("editor_tabs", Box::new(editor_tabs)),
@@ -641,6 +642,16 @@ fn editor_tabs() -> io::Result<()> {
 }
 
 fn damaged_data() -> io::Result<()> {
+    let home = Home::new()?;
+    let binary = env::current_exe()?;
+    let _daemon = start(home.path(), &binary)?;
+    let client = connect(home.path())?;
+    let path = home.path().join("history-v7");
+    std::fs::write(&path, b"broken")?;
+    assert!(!upgrade_command(home.path(), &binary)?.status()?.success());
+    assert_eq!(std::fs::read(path)?, b"broken");
+    client.quit_all()?;
+
     let output = ["output/GSP11-1.gz", "output/GSP11-1.shells/0"];
     for name in gsp_daemon::STORED_FILES.into_iter().chain(output) {
         let home = Home::new()?;

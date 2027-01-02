@@ -18,7 +18,7 @@ pub(super) struct Picker {
     hits: Vec<usize>,
     selected: usize,
     scroll: UniformListScrollHandle,
-    _poll: Task<()>,
+    _poll: Subscription,
 }
 
 impl Picker {

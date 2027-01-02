@@ -14,6 +14,7 @@ use std::time::Duration;
 
 pub(super) struct Dashboard {
     data: Option<Usage>,
+    failed: bool,
     agent: Option<AgentKind>,
     today: Date,
     date: Date,
@@ -25,7 +26,7 @@ pub(super) struct Dashboard {
     bars: FocusHandle,
     chart_offset: std::rc::Rc<std::cell::Cell<Pixels>>,
     pub scroll: ScrollHandle,
-    _poll: Task<()>,
+    _poll: Subscription,
 }
 
 fn current(desktop: &mut Desktop) -> Option<&mut Dashboard> {
@@ -33,9 +34,13 @@ fn current(desktop: &mut Desktop) -> Option<&mut Dashboard> {
 }
 
 impl Dashboard {
-    pub fn start(client: gsp_daemon::Client, cx: &mut Context<Desktop>) -> Self {
+    pub fn start(
+        client: gsp_daemon::Client,
+        window: &mut Window,
+        cx: &mut Context<Desktop>,
+    ) -> Self {
         let today = Zoned::now().date();
-        let poll = cx.spawn(async move |this, cx| {
+        let poll = Desktop::while_visible(window, cx, async move |this, cx| {
             loop {
                 let client = client.clone();
                 let data = cx
@@ -48,10 +53,11 @@ impl Dashboard {
                     2500
                 };
                 if this
-                    .update(cx, |desktop, cx| {
+                    .update_in(cx, |desktop, _, cx| {
                         let Some(page) = current(desktop) else { return };
                         let now = Zoned::now().date();
-                        if page.today != now || page.data != data {
+                        if page.today != now || page.data != data || page.failed != data.is_none() {
+                            page.failed = data.is_none();
                             if page.date == page.today {
                                 page.date = now;
                             }
@@ -78,7 +84,8 @@ impl Dashboard {
             date: today,
             period: Period::Month,
             measure: Measure::Tokens,
-            data: Some(Usage::Scanning(0)),
+            data: None,
+            failed: false,
             agent: None,
             bar: 0,
             day: today,
@@ -95,7 +102,8 @@ impl Dashboard {
         let root = div().mt(px(space::XL));
         let rows =
             match &self.data {
-                None => return root.child("Couldn’t load usage. Retrying…"),
+                None if self.failed => return root.child("Couldn’t load usage. Retrying…"),
+                None => return root,
                 Some(Usage::Scanning(n)) => {
                     return root.child(format!("Scanning history… {n} files checked"));
                 }
@@ -355,4 +363,33 @@ fn breakdown(
         );
     }
     list
+}
+
+#[cfg(all(test, feature = "ui-smoke"))]
+mod tests {
+    use super::{Dashboard, Duration, current};
+    use gpui_kit::{TestAppContext, VisualContext as _, VisualTestContext, WindowVisibility};
+    #[gpui_kit::test]
+    fn hidden_usage_waits_for_restore_before_reading(cx: &mut TestAppContext) {
+        use crate::sidebar::tests::{list, offline};
+        let (desktop, mut cx) = offline(list(&[]), cx);
+        cx.simulate_visibility_change(WindowVisibility::Hidden);
+        cx.update_window_entity(&desktop, |desktop, window, cx| {
+            desktop.open_settings(window, cx);
+            let page = desktop.sidebar.settings_mut().unwrap();
+            page.section = super::super::Section::Usage;
+            page.usage = Some(Dashboard::start(desktop.client.clone(), window, cx));
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        // In the offline fixture every attempt shows the retry message.
+        let attempted = |cx: &mut VisualTestContext| {
+            cx.update_window_entity(&desktop, |d, _, _| current(d).unwrap().failed)
+        };
+        assert!(!attempted(&mut cx));
+        cx.simulate_visibility_change(WindowVisibility::Visible);
+        cx.run_until_parked();
+        assert!(attempted(&mut cx));
+    }
 }

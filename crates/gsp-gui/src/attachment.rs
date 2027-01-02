@@ -156,28 +156,16 @@ impl Source {
     /// Joins the output of the shells this session has had.
     fn saved(&self, home: &Path) -> Result<Screen> {
         let id = self.session.id;
-        let mut previous: Option<Screen> = None;
-        if self.session.agent.is_none() {
-            for bytes in gsp_daemon::previous_shells(home, id).flatten() {
-                if let Some(screen) = &mut previous {
-                    let _ = screen.append_snapshot(&bytes);
-                } else {
-                    previous = Screen::from_snapshot(&bytes).ok();
-                }
-            }
+        if self.session.agent.is_some() {
+            return Screen::from_snapshot(&gsp_daemon::saved_output(home, id)?);
         }
+        let mut earlier = gsp_daemon::previous_shells(home, id).rev().flatten();
         if self.live
-            && let Some(screen) = previous
+            && let Some(newest) = earlier.next()
         {
-            return Ok(screen);
+            return Screen::join_shells(&newest, earlier);
         }
-        let bytes = gsp_daemon::saved_output(home, id)?;
-        if let Some(mut screen) = previous {
-            screen.append_snapshot(&bytes)?;
-            Ok(screen)
-        } else {
-            Screen::from_snapshot(&bytes)
-        }
+        Screen::join_shells(&gsp_daemon::saved_output(home, id)?, earlier)
     }
 }
 

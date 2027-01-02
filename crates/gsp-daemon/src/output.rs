@@ -27,12 +27,15 @@ pub(crate) fn remove(home: &Path, id: u64) {
 }
 
 /// Stream earlier shells in launch order without loading all snapshots at once.
-pub fn previous_shells(home: &Path, id: u64) -> impl Iterator<Item = io::Result<Vec<u8>>> {
+pub fn previous_shells(
+    home: &Path,
+    id: u64,
+) -> impl DoubleEndedIterator<Item = io::Result<Vec<u8>>> {
     let dir = path(home, id).with_extension("shells");
-    (0u64..)
-        .map(move |n| dir.join(n.to_string()))
-        .take_while(|p| p.is_file())
-        .map(decode)
+    let count = (0u64..)
+        .take_while(|n| dir.join(n.to_string()).is_file())
+        .count();
+    (0..count).map(move |n| decode(dir.join(n.to_string())))
 }
 
 const FORMAT: &[u8] = b"GSP-output-1";
