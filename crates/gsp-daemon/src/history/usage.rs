@@ -14,7 +14,13 @@ use std::{
 pub(super) struct Snapshot {
     scanned: AtomicUsize,
     requested: Mutex<Option<Vec<Workspace>>>,
-    ready: Mutex<Option<(Vec<Workspace>, Vec<UsageRow>)>>,
+    ready: Mutex<Option<Totals>>,
+}
+
+struct Totals {
+    workspaces: Vec<Workspace>,
+    rows: Vec<UsageRow>,
+    stale: bool,
 }
 
 impl Snapshot {
@@ -23,11 +29,9 @@ impl Snapshot {
     }
 
     pub fn read(&self, workspaces: Vec<Workspace>) -> Usage {
-        *self.requested.lock().unwrap() = Some(workspaces.clone());
-        if let Some((current, rows)) = &*self.ready.lock().unwrap()
-            && *current == workspaces
-        {
-            return Usage::Ready(rows.clone());
+        *self.requested.lock().unwrap() = Some(workspaces);
+        if let Some(totals) = &*self.ready.lock().unwrap() {
+            return Usage::Ready(totals.rows.clone());
         }
         Usage::Scanning(self.scanned.load(Ordering::Relaxed))
     }
@@ -35,22 +39,23 @@ impl Snapshot {
     pub fn update(&self, index: &Index, changed: bool) {
         let request = self.requested.lock().unwrap().take();
         let mut ready = self.ready.lock().unwrap();
-        let Some(workspaces) = request else {
-            if changed {
-                *ready = None;
-            }
-            return;
-        };
-        if !changed
-            && ready
-                .as_ref()
-                .is_some_and(|(current, _)| *current == workspaces)
+        if let Some(totals) = ready.as_mut() {
+            totals.stale |= changed;
+        }
+        let Some(workspaces) = request else { return };
+        if ready
+            .as_ref()
+            .is_some_and(|t| !t.stale && t.workspaces == workspaces)
         {
             return;
         }
         drop(ready);
         let rows = index.usage(&workspaces);
-        *self.ready.lock().unwrap() = Some((workspaces, rows));
+        *self.ready.lock().unwrap() = Some(Totals {
+            workspaces,
+            rows,
+            stale: false,
+        });
     }
 }
 

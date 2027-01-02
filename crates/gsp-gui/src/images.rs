@@ -22,10 +22,7 @@ impl Textures {
                 self.0
                     .entry(i.key)
                     .or_insert_with(|| {
-                        let mut bgra = i.rgba.to_vec();
-                        for pixel in bgra.as_chunks_mut::<4>().0 {
-                            pixel.swap(0, 2);
-                        }
+                        let bgra = i.take_bgra().expect("first upload for this texture");
                         let data = image::RgbaImage::from_raw(i.size.0, i.size.1, bgra)
                             .expect("decoded RGBA");
                         Arc::new(RenderImage::new([image::Frame::new(data)]))

@@ -357,11 +357,12 @@ impl Desktop {
                     .when(!selected, |el| {
                         el.hover(move |el| el.bg(rgba(colors.hover)))
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(page) = this.sidebar.settings_mut() {
                             if page.section != section {
-                                page.usage = (section == Section::Usage)
-                                    .then(|| usage::Dashboard::start(this.client.clone(), cx));
+                                page.usage = (section == Section::Usage).then(|| {
+                                    usage::Dashboard::start(this.client.clone(), window, cx)
+                                });
                                 page.section = section;
                                 page.scroll.set_offset(Default::default());
                             }

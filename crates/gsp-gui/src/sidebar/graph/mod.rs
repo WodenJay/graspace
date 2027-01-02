@@ -19,7 +19,7 @@ const WIDTH: f32 = 1180.;
 pub(super) struct Graphs {
     pages: HashMap<u64, Page>,
     pub(super) colors: HashMap<PathBuf, usize>,
-    pub poll: Option<Task<()>>,
+    pub poll: Option<Subscription>,
 }
 
 struct Page {
@@ -140,9 +140,9 @@ impl Desktop {
         id: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Task<()> {
+    ) -> Subscription {
         let client = self.client.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        Self::while_visible(window, cx, async move |this, cx| {
             let mut next_poll = std::time::Instant::now();
             let mut previous = None;
             loop {

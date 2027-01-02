@@ -12,41 +12,122 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use summary::Snapshot;
+
+pub(super) enum Shutdown {
+    Quit,
+    Upgrade,
+}
+
+enum Request {
+    Refresh(Vec<PathBuf>),
+    Flush {
+        shutdown: Shutdown,
+        reply: mpsc::Sender<io::Result<()>>,
+    },
+}
 
 // The daemon loop only reads complete snapshots. Coalesce requests during a
 // scan, and don't keep walking the disk when no window is using history.
 pub(super) struct History {
     usage: Arc<usage::Snapshot>,
-    refresh: mpsc::SyncSender<Vec<PathBuf>>,
+    requests: mpsc::SyncSender<Request>,
     snapshot: Arc<Mutex<Option<Snapshot>>>,
 }
 
 impl History {
     pub fn start(home: &Path, conversations: gsp_agents::Conversations) -> io::Result<Self> {
+        Self::with_intervals(
+            home,
+            conversations,
+            Duration::from_secs(2),
+            Duration::from_secs(300),
+            Duration::from_secs(120),
+        )
+    }
+
+    fn with_intervals(
+        home: &Path,
+        conversations: gsp_agents::Conversations,
+        scan: Duration,
+        save: Duration,
+        idle: Duration,
+    ) -> io::Result<Self> {
+        // Startup must fail before announcing the daemon if history is unreadable.
         let mut index = Index::load(home)?;
-        let (refresh, requests) = mpsc::sync_channel(1);
+        let (requests, rx) = mpsc::sync_channel(1);
         let snapshot = Arc::new(Mutex::new(None));
         let published = snapshot.clone();
         let usage = Arc::new(usage::Snapshot::default());
         let worker = usage.clone();
         thread::spawn(move || {
-            while let Ok(directories) = requests.recv() {
+            let mut next_scan = Instant::now();
+            let mut next_save = next_scan;
+            let mut pending = None;
+            loop {
+                let delay = if pending.is_some() {
+                    next_scan.saturating_duration_since(Instant::now())
+                } else {
+                    idle
+                };
+                match rx.recv_timeout(delay) {
+                    Ok(Request::Refresh(directories)) => {
+                        pending = Some(directories);
+                        if Instant::now() < next_scan {
+                            continue;
+                        }
+                    }
+                    Ok(Request::Flush { shutdown, reply }) => {
+                        // No deferred scan may run after the handover acknowledgement.
+                        pending = None;
+                        let result = match shutdown {
+                            Shutdown::Upgrade => index.save().and_then(|()| index.check_file()),
+                            Shutdown::Quit => index.save(),
+                        };
+                        let _ = reply.send(result);
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                let Some(directories) = pending.take() else {
+                    let _ = index.release();
+                    continue;
+                };
                 let roots = conversations.roots(directories);
-                let changed = index.refresh(&roots, |n| worker.progress(n));
+                let Ok(changed) = index.refresh(&roots, |n| worker.progress(n)) else {
+                    next_scan = Instant::now() + scan;
+                    continue;
+                };
+                if Instant::now() >= next_save {
+                    let _ = index.save();
+                    next_save = Instant::now() + save;
+                }
                 let summary = index.summary(&roots);
                 *published.lock().unwrap() = Some(summary);
                 worker.update(&index, changed);
-                thread::sleep(Duration::from_secs(2));
+                next_scan = Instant::now() + scan;
             }
         });
         Ok(Self {
-            refresh,
+            requests,
             snapshot,
             usage,
         })
+    }
+
+    fn refresh(&self, directories: Vec<PathBuf>) {
+        let _ = self.requests.try_send(Request::Refresh(directories));
+    }
+
+    pub fn flush(&self, shutdown: Shutdown) -> io::Result<()> {
+        let (reply, result) = mpsc::channel();
+        self.requests
+            .send(Request::Flush { shutdown, reply })
+            .map_err(io::Error::other)?;
+        result.recv().map_err(io::Error::other)?
     }
 
     pub fn usage(
@@ -55,12 +136,12 @@ impl History {
         workspaces: Vec<gsp_core::Workspace>,
     ) -> gsp_core::Usage {
         let data = self.usage.read(workspaces);
-        let _ = self.refresh.try_send(directories);
+        self.refresh(directories);
         data
     }
 
     pub fn folders(&self, directories: Vec<PathBuf>) -> Option<Vec<HistoryFolder>> {
-        let _ = self.refresh.try_send(directories);
+        self.refresh(directories);
         self.snapshot
             .lock()
             .unwrap()

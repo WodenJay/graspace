@@ -34,8 +34,7 @@ const WIDTH: f32 = 269.;
 
 fn workspace_label(path: &std::path::Path) -> String {
     // Smoke fixtures live under the user's temp directory. Keep it out of screenshots.
-    #[cfg(all(debug_assertions, feature = "ui-smoke"))]
-    if std::env::var_os("GSP_SMOKE").is_some() && std::env::var_os("GSP_SMOKE_OVERVIEW").is_none() {
+    if effects::smoke() && std::env::var_os("GSP_SMOKE_OVERVIEW").is_none() {
         return format!(
             r"C:\Demo\{}",
             path.file_name().unwrap_or_default().to_string_lossy()
@@ -77,6 +76,25 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    // Dropping the task cancels both its timer and any follow-up reads.
+    // A fresh task on restore reads immediately, without resetting page state.
+    fn while_visible(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        poll: impl AsyncFnOnce(WeakEntity<Self>, &mut AsyncWindowContext) + Clone + 'static,
+    ) -> Subscription {
+        // The smoke driver draws into a permanently hidden window.
+        let smoke = effects::smoke();
+        let mut task = (smoke || window.is_visible()).then(|| cx.spawn_in(window, poll.clone()));
+        cx.observe_window_visibility(window, move |_, visibility, window, cx| {
+            if visibility.is_visible() || smoke {
+                task.get_or_insert_with(|| cx.spawn_in(window, poll.clone()));
+            } else {
+                task = None;
+            }
+        })
+    }
+
     /// A failed read changes nothing: the next one may succeed. Until `apply`
     /// returns true the page cannot take the rows yet, so it is offered them again.
     fn poll_history<T: Send + 'static>(
@@ -84,10 +102,12 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
         read: impl Fn(&Client) -> io::Result<Option<Vec<T>>> + Copy + Send + 'static,
-        apply: impl Fn(&mut Self, &mut Vec<T>, &mut Window, &mut Context<Self>) -> bool + 'static,
-    ) -> Task<()> {
+        apply: impl Fn(&mut Self, &mut Vec<T>, &mut Window, &mut Context<Self>) -> bool
+        + Clone
+        + 'static,
+    ) -> Subscription {
         let client = self.client.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        Self::while_visible(window, cx, async move |this, cx| {
             loop {
                 let reader = client.clone();
                 let result = cx
@@ -657,6 +677,39 @@ mod tests {
             desktop,
             gpui_kit::VisualTestContext::from_window(window, cx),
         )
+    }
+
+    #[cfg(feature = "ui-smoke")]
+    #[gpui_kit::test]
+    fn hidden_pages_stop_reading_until_restored(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{VisualContext as _, WindowVisibility};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let mut sidebar = list(&[]);
+        sidebar.selected_workspace = Some(1);
+        let (desktop, mut cx) = offline(sidebar, cx);
+        let _poll = cx.update_window_entity(&desktop, |desktop, window, cx| {
+            desktop.poll_history(
+                window,
+                cx,
+                |_| {
+                    READS.fetch_add(1, Ordering::Relaxed);
+                    Ok(Some(vec![()]))
+                },
+                |_, _, _, _| true,
+            )
+        });
+        cx.run_until_parked();
+        assert_eq!(READS.load(Ordering::Relaxed), 1);
+        cx.simulate_visibility_change(WindowVisibility::Hidden);
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(5));
+        cx.run_until_parked();
+        assert_eq!(READS.load(Ordering::Relaxed), 1);
+        cx.simulate_visibility_change(WindowVisibility::Visible);
+        cx.run_until_parked();
+        assert_eq!(READS.load(Ordering::Relaxed), 2);
     }
 
     #[cfg(feature = "ui-smoke")]
