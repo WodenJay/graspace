@@ -262,6 +262,18 @@ pub fn check() -> io::Result<()> {
     fs::remove_dir_all(root.join("feature"))?;
     assert!(files.auto_save(id, nested, &doc, "automatic").is_err());
     assert!(files.save(id, nested, &doc, "stale", actual).is_err());
+    // Detached tabs have no root under which it is safe to recreate folders.
+    let error = files
+        .save(
+            gsp_core::EXTERNAL_FILE,
+            &root.join(nested),
+            &doc,
+            "outside",
+            doc.revision,
+        )
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
     assert!(!root.join("feature").exists());
     let (first, second) = std::thread::scope(|scope| {
         let first = scope.spawn(|| other.save(id, nested, &doc, "first", doc.revision));

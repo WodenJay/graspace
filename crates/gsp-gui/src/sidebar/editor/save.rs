@@ -171,10 +171,10 @@ impl Desktop {
                     Finish::Failed(error) => {
                         // A delete can race the watcher between editing and committing.
                         this.refresh_files(w, cx);
-                        let message = if error.kind() == std::io::ErrorKind::InvalidInput {
-                            ENCODING
-                        } else {
-                            "Your edits are still open. Check the file and folder permissions, then try again."
+                        let message = match error.kind() {
+                            std::io::ErrorKind::InvalidInput => ENCODING,
+                            std::io::ErrorKind::NotFound => "The file or its folder is missing. Your edits are still open. Restore the folder and save again.",
+                            _ => "Your edits are still open. Check the file and folder permissions, then try again.",
                         };
                         w.open_alert_dialog(cx, move |d, _, _| {
                             d.title("Cannot save file").child(message)

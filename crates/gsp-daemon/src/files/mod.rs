@@ -173,7 +173,10 @@ pub(super) fn serve(mut stream: Stream, workspaces: Vec<Workspace>, home: &Path)
                 places
                     .file_with_root(loc)
                     .and_then(|(path, root)| save::replace(path, root, expected, bytes, recreate))
-                    .map_err(Failure::from),
+                    .map_err(|error| match error.kind() {
+                        io::ErrorKind::NotFound => Failure::SaveTargetMissing,
+                        _ => Failure::from(error),
+                    }),
             )?,
             Query::Create(loc, name, folder) => write(
                 &mut stream,

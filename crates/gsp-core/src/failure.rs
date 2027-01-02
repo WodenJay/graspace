@@ -11,6 +11,7 @@ pub enum Failure {
     ConversationNotFound,
     Other(String),
     WorkspaceConflict,
+    SaveTargetMissing,
 }
 
 impl fmt::Display for Failure {
@@ -27,6 +28,7 @@ impl fmt::Display for Failure {
                 "Cannot find this conversation. Restore its history and retry, or start a new session.",
             ),
             Self::WorkspaceConflict => f.write_str("This folder already belongs to a workspace. Choose another folder."),
+            Self::SaveTargetMissing => f.write_str("The file or its folder is missing."),
             Self::Other(detail) => f.write_str(detail),
         }
     }
@@ -42,7 +44,10 @@ impl From<&str> for Failure {
 
 impl From<Failure> for io::Error {
     fn from(failure: Failure) -> Self {
-        Self::other(failure)
+        match failure {
+            Failure::SaveTargetMissing => Self::new(io::ErrorKind::NotFound, failure),
+            _ => Self::other(failure),
+        }
     }
 }
 

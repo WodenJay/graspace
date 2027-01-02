@@ -115,7 +115,9 @@ fn log(error: io::Error) -> io::Error {
 
 fn message(error: io::Error) -> String {
     match Failure::from(error) {
-        Failure::WorkspaceConflict => return Failure::WorkspaceConflict.to_string(),
+        failure @ (Failure::WorkspaceConflict | Failure::SaveTargetMissing) => {
+            return failure.to_string();
+        }
         Failure::InvalidName => "Enter a name without line breaks.",
         Failure::AgentNotFound => "Install the agent or open a terminal instead.",
         Failure::WorkspaceNotFound(_) => {
