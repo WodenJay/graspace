@@ -14,6 +14,8 @@ use gpui_kit::{
 };
 use gsp_core::{AutoSave, Revision, Settings};
 
+const ENCODING: &str = "Some characters can’t be saved in this file’s encoding.";
+
 impl Desktop {
     pub(in crate::sidebar) fn apply_editor_settings(
         &mut self,
@@ -119,6 +121,10 @@ impl Desktop {
                 }
                 return;
             }
+            Start::Refuse => {
+                w.open_alert_dialog(cx, |d, _, _| d.title("Cannot save file").child(ENCODING));
+                return;
+            }
             Start::Nothing => return,
         };
         tab.delay = None;
@@ -166,7 +172,7 @@ impl Desktop {
                         // A delete can race the watcher between editing and committing.
                         this.refresh_files(w, cx);
                         let message = if error.kind() == std::io::ErrorKind::InvalidInput {
-                            "Some characters can’t be saved in this file’s encoding."
+                            ENCODING
                         } else {
                             "Your edits are still open. Check the file and folder permissions, then try again."
                         };

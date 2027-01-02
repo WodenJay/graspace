@@ -113,6 +113,8 @@ impl Desktop {
         let colors = self.colors();
         let tab = &self.editor.tabs[self.editor.tabs.index()];
         let caption = tab.caption();
+        let read_only =
+            matches!(self.editor.content(), Some(Preview::Text(_))) && !tab.edits.editable();
         let body = div()
             .flex_1()
             .min_h_0()
@@ -197,6 +199,15 @@ impl Desktop {
                                 .test_support()
                                 .truncate()
                                 .child(tree.name.clone()),
+                        )
+                    })
+                    .when(read_only, |el| {
+                        el.child(
+                            div()
+                                .id("read-only")
+                                .test_support()
+                                .flex_none()
+                                .child("Read-only"),
                         )
                     }),
             )
