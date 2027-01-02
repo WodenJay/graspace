@@ -15,6 +15,8 @@ const PRINT: &str = r"printf '\000GSP\000'; exec /usr/bin/env -0";
 // Login Bash can skip .bashrc entirely, including nvm's PATH setup, but most profiles load it
 // themselves. Reading the startup files here, in Bash's own order, shows whether one did.
 const BASH: &str = r#"
+# Keep profile jobs in the shell's process group so cancellation reaches them.
+set +m
 trap 'if [[ ${BASH_SOURCE[0]-} != "${GSP_FILE-}" ]]; then GSP_FILE=${BASH_SOURCE[0]-}; if [[ $GSP_FILE -ef ~/.bashrc ]]; then GSP_BASHRC=1; trap - DEBUG; set +T; fi; fi' DEBUG
 set -T
 if [[ -r /etc/profile ]]; then . /etc/profile; fi
