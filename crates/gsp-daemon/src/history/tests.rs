@@ -87,6 +87,7 @@ fn conversation(kind: AgentKind, id: &str, events: Vec<Event>) -> Conversation {
         title: String::new(),
         events,
         injected: Vec::new(),
+        itemized: Vec::new(),
     }
 }
 
@@ -103,7 +104,8 @@ fn database(responses: &'static [(&'static str, u64)]) -> Scan {
     }))
 }
 
-/// The first rules count the text in "injected" as a turn.
+/// The first rules count the text in "injected" as a turn, and a running total
+/// on top of the answer it covers.
 struct Corrected {
     rules: u8,
     files: &'static [&'static str],
@@ -129,10 +131,12 @@ impl Transcripts for Corrected {
         let first = self.rules == 0;
         if first {
             events.extend([event(&injected.0, true, 0), event(&named("lost"), true, 0)]);
+            events.push(event("", false, 7));
         }
         let mut record = conversation(AgentKind(1), id, events);
         if !first {
             record.injected.push(injected);
+            record.itemized.push(1);
         }
         Ok(Some(record))
     }
@@ -142,7 +146,7 @@ impl Transcripts for Corrected {
 }
 
 #[test]
-fn new_rules_correct_the_turns_of_transcripts_that_still_exist() {
+fn new_rules_correct_the_usage_of_transcripts_that_still_exist() {
     let home = tempfile::tempdir().unwrap();
     let counted = |rules, files| {
         let scan = Scan::Files(Box::new(Corrected { rules, files }));
@@ -151,9 +155,10 @@ fn new_rules_correct_the_turns_of_transcripts_that_still_exist() {
         let rows = Index::load(home.path()).unwrap().usage(&[]);
         (tokens, rows.iter().map(|row| row.turns).sum::<u64>())
     };
-    assert_eq!(counted(0, &["here", "deleted"]), (20, 6));
-    // Only the turn now known to be injected goes. The lost one may be real.
-    assert_eq!(counted(1, &["here"]), (20, 5));
+    assert_eq!(counted(0, &["here", "deleted"]), (34, 6));
+    // Only the turn now known to be injected and the total now known to be
+    // covered go. The lost turn may be real.
+    assert_eq!(counted(1, &["here"]), (27, 5));
 }
 
 #[test]

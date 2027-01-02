@@ -39,12 +39,18 @@ fn remember(usage: &mut HashMap<(AgentKind, String), UsageRecord>, c: &mut Conve
     let key = (c.kind, c.id.clone());
     let mut current = UsageRecord::take(c);
     let injected: HashSet<_> = std::mem::take(&mut c.injected).into_iter().collect();
+    let itemized: HashSet<_> = std::mem::take(&mut c.itemized).into_iter().collect();
     if let Some(old) = usage.get_mut(&key) {
-        // Earlier rules could count these. Any other turn that is gone may be
+        // Earlier rules could count these. Any other event that is gone may be
         // real, like one from a deleted transcript.
         let before = old.events.len();
-        old.events
-            .retain(|e| !(e.turn && injected.contains(&(e.id.clone(), e.timestamp))));
+        old.events.retain(|e| {
+            if e.turn {
+                !injected.contains(&(e.id.clone(), e.timestamp))
+            } else {
+                !(e.id.is_empty() && itemized.contains(&e.timestamp))
+            }
+        });
         let corrected = old.events.len() != before;
         if old == &current
             || (old.events.len() > current.events.len() && old.events.starts_with(&current.events))

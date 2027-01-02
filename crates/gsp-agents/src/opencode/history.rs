@@ -277,6 +277,7 @@ fn sessions(
                 last_used: row.get(5)?,
                 events: vec![],
                 injected: vec![],
+                itemized: vec![],
             },
         );
     }

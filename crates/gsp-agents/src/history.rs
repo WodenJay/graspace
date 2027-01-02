@@ -70,6 +70,10 @@ pub struct Conversation {
     /// rules could have counted it as a turn.
     #[serde(skip)]
     pub injected: Vec<(String, i64)>,
+    /// The time of each running total that itemized responses cover, though
+    /// earlier rules could have counted it on top of them.
+    #[serde(skip)]
+    pub itemized: Vec<i64>,
 }
 
 // Adapters supply an agent-wide identity shared by copies and forks.

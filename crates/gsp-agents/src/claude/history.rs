@@ -296,6 +296,7 @@ impl Transcripts for Projects {
                 .unwrap_or_else(|| "Untitled".into()),
             events,
             injected,
+            itemized: Vec::new(),
         }))
     }
 
