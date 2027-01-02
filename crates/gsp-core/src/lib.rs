@@ -213,7 +213,7 @@ pub enum Request {
     Details(u64, Selection),
     Diff(u64, Selection, String, String),
     Files,
-    TerminalPath(u64, String),
+    TerminalPath(u64, Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

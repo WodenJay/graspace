@@ -385,11 +385,14 @@ impl Decoder {
                     if open {
                         self.report(Event::Link(url));
                     }
-                } else if let Some(word) = screen.file_word(x, y)? {
-                    self.report(Event::File(crate::pane::FileLink {
-                        word,
-                        hover: (!open).then_some((x, y)),
-                    }));
+                } else {
+                    let paths = screen.file_paths(x, y)?;
+                    if !paths.is_empty() {
+                        self.report(Event::File(crate::pane::FileLink {
+                            paths,
+                            hover: (!open).then_some((x, y)),
+                        }));
+                    }
                 }
             }
             Input::ScrollTo(target) => screen.scroll_to(target)?,

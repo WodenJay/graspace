@@ -1,4 +1,5 @@
 //! Terminal emulation for the desktop client.
+mod file_path;
 mod images;
 mod reading;
 mod web_address;
