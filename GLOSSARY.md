@@ -41,7 +41,7 @@ A directory in the **Sidebar** that its **Sessions** start in. A directory has a
 _Avoid_: Project, folder, root
 
 **Overview**:
-The page for one **Workspace**. It shows the state of its open **Sessions** first, then its past agent conversations. For a git repository, it also shows its **Worktrees**.
+The page for one **Workspace**. It shows the state of its open **Sessions** first, then its past agent conversations. For a git repository, it also shows its **Worktrees**. For a repository on GitHub, it also shows its issues, pull requests, workflow runs and releases.
 _Avoid_: Home, dashboard
 
 **Worktree**:
