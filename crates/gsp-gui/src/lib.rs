@@ -103,7 +103,14 @@ pub fn run() -> anyhow::Result<()> {
     }
     let failure = Rc::new(RefCell::new(None));
     let result = failure.clone();
-    gpui_kit::application().with_assets(Assets).run(move |cx| {
+    let app = gpui_kit::application().with_assets(Assets);
+    #[cfg(target_os = "macos")]
+    app.on_reopen(move |cx| {
+        if !hidden && let Some(window) = cx.windows().first() {
+            let _ = window.update(cx, |_, window, cx| effects::raise(window, cx));
+        }
+    });
+    app.run(move |cx| {
         gpui_kit::init(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

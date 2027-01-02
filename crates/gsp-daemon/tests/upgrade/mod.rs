@@ -337,12 +337,15 @@ fn wait_for(mut ready: impl FnMut() -> io::Result<bool>) -> io::Result<()> {
 // Go through Launch Services: executing Contents/MacOS/gsp-gui directly
 // would not establish that the installed unsigned bundle can open.
 #[cfg(target_os = "macos")]
-fn open_bundle(home: &Path) -> io::Result<()> {
+fn open_bundle(home: &Path, new_instance: bool) -> io::Result<()> {
     let link = Path::new(&env::var_os("HOME").unwrap()).join("Applications/Graspace.app");
     fs::File::create(home.join("window.lock"))?;
+    let mut open = Command::new("/usr/bin/open");
+    if new_instance {
+        open.arg("-n");
+    }
     assert!(
-        Command::new("/usr/bin/open")
-            .args(["-g", "-j", "-n", "--env", "GSP_TEST_BUNDLE=1", "--env"])
+        open.args(["-g", "-j", "--env", "GSP_TEST_BUNDLE=1", "--env"])
             .arg(format!("GSP_DATA_DIR={}", home.display()))
             .arg("--env")
             .arg(format!("PI_CODING_AGENT_DIR={}/adapter", home.display()))
@@ -379,7 +382,11 @@ pub fn run(installer: &Path) -> io::Result<()> {
     }
     if env::var("GSP_TEST_UPGRADE").as_deref() == Ok("fresh") {
         let home = Home::new()?;
-        let mut daemon = Daemon(command(installer, home.path()).spawn()?);
+        let mut launch = command(installer, home.path());
+        if cfg!(target_os = "macos") {
+            launch.env("GSP_TEST_BUNDLE", "reopen");
+        }
+        let mut daemon = Daemon(launch.spawn()?);
         let client = connect(home.path())?;
         let mut core = Connection::connect(&client.socket)?;
         assert_eq!(core.identity()?.1, gsp_herdr_client::VERSION);
@@ -408,8 +415,23 @@ pub fn run(installer: &Path) -> io::Result<()> {
             assert!(before.iter().all(|name| stored().contains(name)));
             return Ok(());
         }
+        #[cfg(target_os = "macos")]
+        {
+            open_bundle(home.path(), true)?;
+            // Ask only the GUI to exit. Wait for its claim, not just the window lease.
+            let close = fs::File::open(home.path().join("upgrade.lock"))?;
+            close.lock()?;
+            wait_for_window(home.path(), false)?;
+            fs::File::open(home.path().join("window-owner.lock"))?.lock()?;
+            drop(close);
+
+            open_bundle(home.path(), false)?;
+            assert!(daemon.0.try_wait()?.is_none());
+        }
         client.quit_all()?;
         assert!(daemon.0.wait()?.success());
+        #[cfg(target_os = "macos")]
+        wait_for_window(home.path(), false)?;
         return Ok(());
     }
     let old = env::var_os("GSP_TEST_OLD_DAEMON").unwrap();
@@ -497,7 +519,7 @@ pub fn run(installer: &Path) -> io::Result<()> {
         // Exercise the handoff of an already open bundle on upgrade and rollback.
         #[cfg(target_os = "macos")]
         if !same_pin {
-            open_bundle(home.path())?;
+            open_bundle(home.path(), true)?;
         }
         assert!(daemon.0.try_wait()?.is_none());
         assert_eq!(
@@ -585,7 +607,7 @@ pub fn run(installer: &Path) -> io::Result<()> {
     assert_eq!(after.rows[0].label, before.rows[0].label);
     #[cfg(target_os = "macos")]
     if mode == "app" && same_pin {
-        open_bundle(home.path())?;
+        open_bundle(home.path(), true)?;
     }
     if !rollback {
         let new = next.create(session.workspace_id)?;

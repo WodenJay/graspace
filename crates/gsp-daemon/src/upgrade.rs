@@ -59,12 +59,16 @@ pub(super) fn available(lock: &File) -> io::Result<bool> {
 
 pub(super) fn show(home: &Path) -> io::Result<()> {
     if available(&File::create(home.join("window.lock"))?)? {
-        let mut child = hidden(
-            &env::current_exe()?.with_file_name(format!("gsp-gui{}", env::consts::EXE_SUFFIX)),
-        )
-        .spawn()?;
-        thread::spawn(move || child.wait());
+        launch_gui()?;
     }
+    Ok(())
+}
+
+pub(super) fn launch_gui() -> io::Result<()> {
+    let mut child =
+        hidden(&env::current_exe()?.with_file_name(format!("gsp-gui{}", env::consts::EXE_SUFFIX)))
+            .spawn()?;
+    thread::spawn(move || child.wait());
     Ok(())
 }
 

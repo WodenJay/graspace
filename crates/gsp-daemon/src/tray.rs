@@ -70,7 +70,10 @@ fn events(home: &Path) -> io::Result<()> {
     }
 }
 
-pub(super) fn run(home: &Path) -> io::Result<()> {
+#[cfg(target_os = "macos")]
+mod reopen;
+
+pub(super) fn run(home: &Path, hidden: bool) -> io::Result<()> {
     let dir = home.to_owned();
     let (tx, ready) = mpsc::channel();
     let daemon = thread::spawn(move || -> io::Result<()> {
@@ -80,7 +83,11 @@ pub(super) fn run(home: &Path) -> io::Result<()> {
                 let _ = tx.send(());
             },
             std::time::Instant::now,
-            crate::sound::play,
+            move |cue, tx| {
+                if !hidden {
+                    crate::sound::play(cue, tx);
+                }
+            },
         );
         #[cfg(target_os = "macos")]
         {
@@ -102,11 +109,16 @@ pub(super) fn run(home: &Path) -> io::Result<()> {
             app
         };
         // Desktops without a status area still receive notifications.
-        let _tray = install().ok();
-        let dir = home.to_owned();
-        thread::spawn(move || events(&dir));
+        let _tray = if hidden {
+            None
+        } else {
+            let tray = install().ok();
+            let dir = home.to_owned();
+            thread::spawn(move || events(&dir));
+            tray
+        };
         #[cfg(target_os = "macos")]
-        app.run();
+        reopen::run(&app);
         #[cfg(windows)]
         while !daemon.is_finished() {
             use windows_sys::Win32::UI::WindowsAndMessaging::*;
