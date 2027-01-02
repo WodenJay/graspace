@@ -1,6 +1,7 @@
 //! Terminal emulation for the desktop client.
 mod images;
 mod reading;
+mod web_address;
 pub use images::Image;
 mod input;
 pub use input::KeyPress;
