@@ -161,9 +161,15 @@ pub(crate) enum Pasted {
     Nothing,
 }
 
-pub(crate) fn paste(item: &ClipboardItem, state: State) -> Pasted {
+pub(crate) fn paste(item: &ClipboardItem, state: State, windows: bool) -> Pasted {
     if !state.accepts_text() {
         return Pasted::Nothing;
+    }
+    // Finder adds the bare file names as text, so the paths come first.
+    if !state.finding
+        && let Some(paths) = file_paths(item, windows)
+    {
+        return Pasted::Text(paths);
     }
     // Spreadsheets can include a bitmap alongside the copied cells.
     match item.text().filter(|text| !text.is_empty()) {
@@ -182,9 +188,48 @@ pub(crate) fn paste(item: &ClipboardItem, state: State) -> Pasted {
     }
 }
 
+/// Copied files as shell words, which agents also read as paths.
+fn file_paths(item: &ClipboardItem, windows: bool) -> Option<String> {
+    let words: Vec<_> = item
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            ClipboardEntry::ExternalPaths(files) => Some(files.paths()),
+            _ => None,
+        })
+        .flatten()
+        .map(|path| quote(&path.to_string_lossy(), windows))
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+fn quote(path: &str, windows: bool) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+:".contains(c) || windows && c == '\\';
+    if path.chars().all(plain) {
+        return path.into();
+    }
+    if !windows {
+        return format!("'{}'", path.replace('\'', r"'\''"));
+    }
+    // cmd only understands double quotes, but PowerShell expands `$` and backticks
+    // inside them. It also treats curly quotes as straight ones.
+    if !path.contains(['$', '`', '“', '”', '„']) {
+        return format!("\"{path}\"");
+    }
+    let mut word = String::from("'");
+    for c in path.chars() {
+        word.push(c);
+        if matches!(c, '\'' | '‘' | '’' | '‚' | '‛') {
+            word.push(c);
+        }
+    }
+    word + "'"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::ExternalPaths;
 
     const US: Platform = Platform::Mac("com.apple.keylayout.US");
     const GERMAN: Platform = Platform::Mac("com.apple.keylayout.German");
@@ -234,9 +279,55 @@ mod tests {
             assert_eq!(press(keys, ENDED, platform), Act::Pass);
         }
         let text = ClipboardItem::new_string("row".into());
-        assert_eq!(paste(&text, ended), Pasted::Find("row".into()));
-        assert_eq!(paste(&text, LIVE), Pasted::Text("row".into()));
-        assert_eq!(paste(&text, ENDED), Pasted::Nothing);
+        assert_eq!(paste(&text, ended, false), Pasted::Find("row".into()));
+        assert_eq!(paste(&text, LIVE, false), Pasted::Text("row".into()));
+        assert_eq!(paste(&text, ENDED, false), Pasted::Nothing);
+    }
+
+    #[test]
+    fn copied_files_paste_as_full_paths_a_shell_can_read() {
+        let pasted = |files: &[&str], names: Option<&str>, windows| {
+            let files = files.iter().map(Into::into).collect();
+            let mut entries = vec![ClipboardEntry::ExternalPaths(ExternalPaths(files))];
+            entries.extend(names.map(|text| ClipboardEntry::from(text.to_owned())));
+            match paste(&ClipboardItem { entries }, LIVE, windows) {
+                Pasted::Text(text) => text,
+                other => panic!("{other:?}"),
+            }
+        };
+        for (files, expected) in [
+            (
+                &[r"C:\docs\My Spec.pdf", r"C:\docs\b.png"][..],
+                r#""C:\docs\My Spec.pdf" C:\docs\b.png"#,
+            ),
+            (&[r"\\nas\文档\b.png"], r"\\nas\文档\b.png"),
+            (&[r"C:\it's.txt"], r#""C:\it's.txt""#),
+            // PowerShell expands `$` and ends a string at a curly quote.
+            (&[r"C:\$it's.txt"], r"'C:\$it''s.txt'"),
+            (&[r"C:\“it’s”.txt"], r"'C:\“it’’s”.txt'"),
+        ] {
+            assert_eq!(pasted(files, None, true), expected);
+        }
+        // Finder adds the bare file names as text.
+        assert_eq!(
+            pasted(
+                &["/docs/My Spec.pdf", "/docs/b.png"],
+                Some("My Spec.pdf\nb.png"),
+                false
+            ),
+            "'/docs/My Spec.pdf' /docs/b.png"
+        );
+        assert_eq!(
+            pasted(&[r"/it's $5\.txt"], None, false),
+            r"'/it'\''s $5\.txt'"
+        );
+        // Nothing in Find needs quotes.
+        let file =
+            ClipboardEntry::ExternalPaths(ExternalPaths(vec![r"C:\My Spec.pdf".into()].into()));
+        assert_eq!(
+            paste(&file.into(), FINDING, true),
+            Pasted::Find(r"C:\My Spec.pdf".into())
+        );
     }
 
     #[test]
