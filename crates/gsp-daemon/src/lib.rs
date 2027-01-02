@@ -27,6 +27,7 @@ mod storage;
 pub use storage::FILES as STORED_FILES;
 mod updates;
 pub use updates::install_update;
+pub mod uninstall;
 pub mod upgrade;
 use backend::Backend;
 pub use backend::set_detached_size;
@@ -612,12 +613,13 @@ mod tests {
         Ok(())
     }
 
-    // An installer and the daemon it replaces are different builds, so these
+    // An installer or uninstaller and the daemon it stops can be different builds, so these
     // bytes can never change.
     #[test]
     fn upgrade_requests_match_released_daemons() {
         let bytes = |request: Request| postcard::to_stdvec(&request).unwrap();
         assert_eq!(bytes(Request::Sessions), [0]);
+        assert_eq!(bytes(Request::QuitAll), [2]);
         assert_eq!(bytes(Request::PrepareUpgrade), [3]);
         let stopped = postcard::from_bytes::<Response>(&[0, 2]).unwrap();
         assert!(matches!(stopped, Ok(Reply::Stopped)));

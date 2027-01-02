@@ -18,7 +18,7 @@ pub fn validating(home: &Path) -> bool {
         .is_some_and(|age| age < Duration::from_secs(5))
 }
 
-fn wait(ready: impl FnMut() -> io::Result<bool>) -> io::Result<()> {
+pub(super) fn wait(ready: impl FnMut() -> io::Result<bool>) -> io::Result<()> {
     wait_until(None, ready)
 }
 
@@ -49,7 +49,7 @@ pub(super) fn hidden(path: &Path) -> Command {
     command
 }
 
-fn available(lock: &File) -> io::Result<bool> {
+pub(super) fn available(lock: &File) -> io::Result<bool> {
     match lock.try_lock() {
         Ok(()) => Ok(true),
         Err(std::fs::TryLockError::WouldBlock) => Ok(false),
@@ -283,12 +283,7 @@ fn validate(home: &Path, binary: &Path, lock: &File) -> io::Result<()> {
     })();
     if result.is_err() {
         stop(&mut probe);
-        if let Ok(bytes) = fs::read(dir.join("owner"))
-            && let Ok((socket, pid, _)) = postcard::from_bytes::<(PathBuf, u32, String)>(&bytes)
-            && let Ok(mut core) = gsp_herdr_client::Connection::connect(&socket)
-        {
-            let _ = core.stop(pid);
-        }
+        let _ = super::Backend::stop_orphan(dir);
     }
     result
 }

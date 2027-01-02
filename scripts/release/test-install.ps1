@@ -58,6 +58,37 @@ function Test-Fresh($daemon) {
     Invoke-Probe
 }
 
+# Uninstalls while a session is running, after repairing what an earlier uninstall left behind.
+function Test-Uninstall($setup, $options) {
+    $app = "$root\Custom Apps\Graspace"
+    $core = "$app\herdr-$expected\herdr-core.exe"
+    $null = New-Item -ItemType Directory (Split-Path $core)
+    Copy-Item upgrade/background.exe $core
+    $leftover = (Get-FileHash $core).Hash
+    try {
+        $running = Start-Process $core '--wait-for-cleanup' -NoNewWindow -PassThru
+        try {
+            $blocked = $false
+            try { Invoke-Setup $setup $options } catch { $blocked = $true }
+            if (!$blocked -or (Get-ChildItem $app).Count -ne 1 -or (Get-FileHash $core).Hash -ne $leftover) {
+                throw 'Setup changed a runtime in use'
+            }
+        } finally {
+            $running.Kill()
+            $running.WaitForExit()
+        }
+        Invoke-Setup $setup $options
+        Test-Core $core
+        & "$PSScriptRoot/check.ps1" "$app\$($tag.Substring(1))" -Installed
+        $env:GSP_TEST_UNINSTALLER = "$app\unins000.exe"
+        Test-Fresh "$app\$($tag.Substring(1))\gsp-daemon.exe"
+    } finally {
+        Remove-Item Env:GSP_TEST_UNINSTALLER -ErrorAction SilentlyContinue
+        if (Test-Path "$app\unins000.exe") { Invoke-Setup "$app\unins000.exe" }
+        if (Test-Path $app) { Remove-Item -LiteralPath $app -Recurse -Force }
+    }
+}
+
 function Test-Upgrade($case, $oldBin, $newBin, $installer) {
     $suffix = $IsWindows ? '.exe' : ''
     $pin = $case.Fixture -eq 'changed' ? '0.1.22' : $expected
@@ -180,6 +211,7 @@ try {
         Test-WindowsInstall $custom "$dir /TASKS=desktopicon" 'Desktop'
         Test-WindowsInstall $custom "$dir /TASKS=startmenuicon,desktopicon" @('Programs', 'Desktop')
         Test-WindowsInstall $custom "$dir /MERGETASKS=!startmenuicon,!desktopicon" @()
+        Test-Uninstall "dist/Graspace-$tag-windows-x64.exe" "$dir /MERGETASKS=!startmenuicon,!desktopicon"
         Test-WindowsInstall $custom "$dir /TASKS=desktopicon" 'Desktop' dormant
         Test-WindowsInstall $custom "$dir /TASKS=desktopicon" 'Desktop' legacy
         Test-WindowsInstall $custom "$dir /TASKS=desktopicon" 'Desktop' same

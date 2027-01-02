@@ -29,6 +29,41 @@ fn version(dir: &Path) -> Option<Version> {
     Version::parse(name).ok()
 }
 
+fn runtime_pin(dir: &Path) -> Option<&str> {
+    let pin = dir.file_name()?.to_str()?.strip_prefix("herdr-")?;
+    Version::parse(pin).is_ok().then_some(pin)
+}
+
+/// The process ID and executable of everything running.
+fn running() -> Vec<(u32, PathBuf)> {
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        ProcessRefreshKind::new().with_exe(UpdateKind::Always),
+    );
+    system
+        .processes()
+        .values()
+        .filter_map(|p| {
+            let exe = p.exe()?;
+            let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_owned());
+            Some((p.pid().as_u32(), exe))
+        })
+        .collect()
+}
+
+/// Whether any release or core installed under `root` is running. A custom
+/// install folder can also hold the uninstaller and unrelated programs.
+pub(super) fn in_use(root: &Path) -> bool {
+    running().iter().any(|(pid, exe)| {
+        *pid != std::process::id()
+            && exe
+                .ancestors()
+                .find(|dir| dir.parent() == Some(root))
+                .is_some_and(|dir| version(dir).is_some() || runtime_pin(dir).is_some())
+    })
+}
+
 fn manifest(dir: &Path, header: &str) -> io::Result<String> {
     let path = dir.join(INSTALLED);
     if plain(dir)?.is_dir()
@@ -99,12 +134,8 @@ fn sweep(root: &Path, current: &Version) -> io::Result<bool> {
             && old.cmp_precedence(current).is_lt()
         {
             format!("Graspace {old}")
-        } else if let Some(pin) = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.strip_prefix("herdr-"))
+        } else if let Some(pin) = runtime_pin(&path)
             && pin != gsp_herdr_client::VERSION
-            && Version::parse(pin).is_ok()
         {
             format!("herdr-core {pin}")
         } else {
@@ -132,24 +163,14 @@ fn sweep(root: &Path, current: &Version) -> io::Result<bool> {
     }
     // The old server can outlive several daemons. Its helpers and any windows
     // have independent lifetimes, so inspect all executable paths, not just PIDs.
-    let mut system = System::new();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        ProcessRefreshKind::new().with_exe(UpdateKind::Always),
-    );
-    let running: Vec<_> = system
-        .processes()
-        .values()
-        .filter_map(|p| p.exe())
-        .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_owned()))
-        .collect();
+    let running = running();
     let me = env::current_exe()?.canonicalize()?;
-    if !running.contains(&me) {
+    if !running.iter().any(|(_, exe)| *exe == me) {
         return Ok(true);
     }
     let mut retry = false;
     for (dir, old) in candidates {
-        if running.iter().any(|exe| exe.starts_with(&dir)) || remove(&dir, &old).is_err() {
+        if running.iter().any(|(_, exe)| exe.starts_with(&dir)) || remove(&dir, &old).is_err() {
             retry = true;
         }
     }
