@@ -94,7 +94,10 @@ pub fn commands() -> Result<Vec<String>> {
 
 /// Opens Graspace again while this window runs. Steps are separated by `;`.
 fn start_again(steps: &str) -> Result<std::process::Child> {
-    Ok(std::process::Command::new(std::env::current_exe()?)
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+    Ok(command
         .env("GSP_SMOKE_REOPEN", steps.replace(';', "\n"))
         .stdin(std::process::Stdio::null())
         .spawn()?)
@@ -1008,6 +1011,10 @@ pub async fn drive(
             "start" => drop(start_again(value)?),
             "raises-on-start" => {
                 let mut child = start_again("capture second-window")?;
+                if value == "slow" {
+                    // A slow UI must keep its draft and its claim.
+                    std::thread::sleep(Duration::from_secs(12));
+                }
                 let deadline = Instant::now() + Duration::from_secs(20);
                 let status = loop {
                     if let Some(status) = child.try_wait()? {
@@ -1027,11 +1034,6 @@ pub async fn drive(
                 ensure!(!image.exists(), "a second window opened");
                 let raised = cx.update(|cx| cx.try_global::<Raised>().map_or(0, |r| r.0));
                 ensure!(raised == 1, "raised {raised} times");
-            }
-            "hang" => {
-                // Blocks the UI thread on purpose.
-                std::thread::sleep(Duration::from_secs(40));
-                bail!("hung window was not replaced");
             }
             "reduce-motion" => cx.update(|cx| cx.set_reduce_motion(true)),
             "settle" => {

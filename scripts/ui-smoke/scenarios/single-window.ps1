@@ -15,11 +15,10 @@ $null = Wait-Capture 'race-a', 'race-b'
 Start-Sleep -Seconds 5
 if (@(Wait-Capture 'race-a', 'race-b').Count -ne 1) { throw 'Both starts opened a window' }
 
-# A window that stops responding gives way without losing the draft.
+# A slow window must not be killed by a second start.
 Set-Content "$fixture/Graspace/notes.md" 'original'
 Invoke-Window @(
     'wait PS >', 'click mode-editor', 'settle', 'click files-1', 'settle 36', 'click entry-1-notes.md', 'settle 24',
     'click editor-text', 'key ctrl-a', 'type draft', 'settle 36',
-    'start wait PS >;click mode-editor;settle 36;shown dirty-notes.md;capture after-hang', 'hang'
+    'raises-on-start slow', 'shown dirty-notes.md', 'capture after-hang'
 )
-$null = Wait-Capture 'after-hang'

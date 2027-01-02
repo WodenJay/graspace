@@ -21,7 +21,7 @@ fn request(home: &Path) -> PathBuf {
     home.join("window.show")
 }
 
-pub fn requested(home: &Path) -> bool {
+fn requested(home: &Path) -> bool {
     request(home).exists()
 }
 
@@ -33,9 +33,12 @@ pub fn shown(home: &Path) -> io::Result<()> {
     }
 }
 
-/// None means that the open window came forward instead.
+/// None leaves the existing window in charge, even if it is slow to respond.
 pub fn claim(home: &Path) -> io::Result<Option<Claim>> {
-    const PATIENCE: Duration = Duration::from_secs(30);
+    claim_with_timeout(home, Duration::from_secs(30))
+}
+
+fn claim_with_timeout(home: &Path, patience: Duration) -> io::Result<Option<Claim>> {
     super::create_home(home)?;
     // Older installers probe window.lock, and it only proves an opened window.
     let lock = File::create(home.join("window-owner.lock"))?;
@@ -51,14 +54,13 @@ pub fn claim(home: &Path) -> io::Result<Option<Claim>> {
     }
     File::create(request(home))?;
     let mut asked = false;
-    let mut deadline = Instant::now() + PATIENCE;
+    let mut deadline = Instant::now() + patience;
     loop {
         if !requested(home) {
             return Ok(None);
         }
-        // The owner was closing, or gave up on its own stuck window. Past the
-        // deadline its whole process is stuck, and the user still needs a window.
-        if upgrade::available(&lock)? || Instant::now() >= deadline {
+        // The previous owner may be closing. Only a lock grants ownership.
+        if upgrade::available(&lock)? {
             return Ok(Some(Claim { _lock: lock }));
         }
         if !asked {
@@ -68,7 +70,9 @@ pub fn claim(home: &Path) -> io::Result<Option<Claim>> {
                 .is_ok();
         }
         if upgrade::validating(home) {
-            deadline = Instant::now() + PATIENCE;
+            deadline = Instant::now() + patience;
+        } else if Instant::now() >= deadline {
+            return Ok(None);
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -84,6 +88,8 @@ mod tests {
         let other = tempfile::tempdir()?;
         let owner = claim(home.path())?.unwrap();
         assert!(claim(other.path())?.is_some(), "another data folder");
+        assert!(claim_with_timeout(home.path(), Duration::ZERO)?.is_none());
+        shown(home.path())?;
         thread::scope(|scope| {
             let starts = [(); 2].map(|()| scope.spawn(|| claim(home.path())));
             while starts.iter().any(|start| !start.is_finished()) {
