@@ -47,8 +47,20 @@ impl<B: Terminals> Sessions<B> {
         shell: Option<&Path>,
     ) -> io::Result<Option<Session>> {
         let mut session = self.records.get(id)?.clone();
-        if self.backend.live()?.contains_key(&session.terminal) {
+        let live = self.backend.live()?;
+        let is_live = |row: &Session| live.contains_key(&row.terminal);
+        if is_live(&session) {
             return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        // Another session can already run this conversation.
+        let conversation = session.agent.as_ref().and_then(|a| a.key());
+        let running = conversation.and_then(|conversation| {
+            let mut rows = self.records.holding(&conversation, is_live);
+            rows.find(|row| is_live(row)).cloned()
+        });
+        if let Some(row) = running {
+            self.organize(Organize::Reveal(row.id))?;
+            return Ok(Some(row));
         }
         if let Some(agent) = &mut session.agent
             && agent.restricted

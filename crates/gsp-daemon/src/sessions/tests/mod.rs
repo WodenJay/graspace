@@ -1191,3 +1191,118 @@ fn a_failed_save_delays_updates_without_losing_them() -> io::Result<()> {
     assert_eq!(agent.title.as_deref(), Some("Review"));
     Ok(())
 }
+
+#[test]
+fn a_past_conversation_opens_its_session_in_another_workspace() {
+    let mut desk = Desk::new();
+    let work = desk.workspace.directory.clone();
+    desk.save(&work, "abc", "Fix login");
+    let history = crate::history::History::start(
+        desk.home.path(),
+        Conversations::in_agent_directory(desk.home.path().join("adapter")),
+    )
+    .unwrap();
+    let first = desk
+        .sessions
+        .create(gsp_core::PLAYGROUND, None, None)
+        .unwrap();
+    desk.set("t1", |t| t.at_root = Some(false));
+    desk.report("t1", &desk.resume("abc"));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while desk
+        .sessions
+        .conversations(&history, desk.workspace.id)
+        .unwrap()
+        .is_none_or(|past| past.is_empty())
+    {
+        assert!(Instant::now() < deadline, "history was not read");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for live in [true, false] {
+        if !live {
+            desk.set("t1", |t| t.at_root = Some(true));
+            desk.tick();
+        }
+        for _ in 0..2 {
+            let kind = gsp_agents::DEFAULT.kind();
+            let opened = desk
+                .sessions
+                .open_conversation(&history, desk.workspace.id, kind, "abc".into())
+                .unwrap();
+            assert_eq!(opened.id, first.id);
+        }
+        let rows = desk.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].live, live);
+    }
+    assert_eq!(desk.sessions.backend.launched.get(), 1);
+}
+
+/// Earlier versions could leave several sessions for one conversation.
+#[test]
+fn leftover_sessions_never_run_their_conversation_twice() {
+    let mut desk = Desk::new();
+    let work = desk.workspace.directory.clone();
+    desk.save(&work, "abc", "Fix login");
+    let history = crate::history::History::start(
+        desk.home.path(),
+        Conversations::in_agent_directory(desk.home.path().join("adapter")),
+    )
+    .unwrap();
+    let pi = gsp_agents::DEFAULT.kind();
+    let workspace_id = desk.workspace.id;
+    let mut ended = |workspace_id, kind| {
+        desk.sessions
+            .records
+            .change(|r| {
+                let id = r.next_id();
+                r.launched(Session {
+                    id,
+                    workspace_id,
+                    workspace: work.clone(),
+                    terminal: String::new(),
+                    agent: Some(gsp_core::Agent {
+                        kind,
+                        conversation: Some("abc".into()),
+                        ..Default::default()
+                    }),
+                });
+                id
+            })
+            .unwrap()
+    };
+    let kinds = (0..4).map(gsp_core::AgentKind);
+    let others: Vec<_> = kinds
+        .filter(|kind| *kind != pi)
+        .map(|kind| (kind, ended(gsp_core::PLAYGROUND, kind)))
+        .collect();
+    let first = ended(gsp_core::PLAYGROUND, pi);
+    let second = ended(workspace_id, pi);
+    let open = |desk: &mut Desk, kind| {
+        desk.sessions
+            .open_conversation(&history, workspace_id, kind, "abc".into())
+            .unwrap()
+            .id
+    };
+    for (kind, id) in others {
+        assert_eq!(open(&mut desk, kind), id);
+    }
+    assert_eq!(open(&mut desk, pi), second, "prefer the workspace at hand");
+
+    for (resumed, other) in [(second, first), (first, second)] {
+        let row = desk.sessions.reopen(resumed, false, None).unwrap().unwrap();
+        desk.report(&row.terminal, &desk.resume("abc"));
+        assert!(
+            desk.row(resumed).live,
+            "the terminal stays where it started"
+        );
+        assert!(!desk.row(other).live);
+        assert_eq!(open(&mut desk, pi), resumed);
+        let launched = desk.sessions.backend.launched.get();
+        let opened = desk.sessions.reopen(other, false, None).unwrap().unwrap();
+        assert_eq!(opened.id, resumed);
+        assert_eq!(desk.sessions.backend.launched.get(), launched);
+        desk.sessions.backend.live.borrow_mut().clear();
+        desk.tick();
+    }
+}
