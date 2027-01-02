@@ -166,12 +166,16 @@ impl Transcripts for Projects {
                     continue;
                 }
                 if file.file_type().is_ok_and(|t| t.is_dir()) {
-                    let nested = path.join("subagents");
-                    if nested.symlink_metadata().is_ok_and(|m| m.is_dir())
-                        && let Ok(children) = fs::read_dir(nested)
-                    {
-                        for child in children.flatten() {
+                    for child in entries(path.join("subagents")) {
+                        if child.file_name() != "workflows" {
                             transcript(child, true, add);
+                            continue;
+                        }
+                        for file in entries(child.path()).flat_map(|run| entries(run.path())) {
+                            // A run also keeps a journal of its agents' results.
+                            if file.file_name().to_string_lossy().starts_with("agent-") {
+                                transcript(file, true, add);
+                            }
                         }
                     }
                 } else {
@@ -186,8 +190,10 @@ impl Transcripts for Projects {
             return Ok(None);
         };
         let id = if nested {
+            // Workflow agents are saved deeper than other subagents.
             let Some(parent) = path
-                .parent()
+                .ancestors()
+                .find(|dir| dir.ends_with("subagents"))
                 .and_then(Path::parent)
                 .and_then(Path::file_name)
                 .and_then(|s| s.to_str())
@@ -315,6 +321,17 @@ struct Entry<'a> {
     is_sidechain: Option<bool>,
     custom_title: Option<String>,
     ai_title: Option<String>,
+}
+
+/// Empty for a link, which could lead outside the conversation.
+fn entries(dir: PathBuf) -> impl Iterator<Item = fs::DirEntry> {
+    dir.symlink_metadata()
+        .is_ok_and(|m| m.is_dir())
+        .then(|| fs::read_dir(dir).ok())
+        .flatten()
+        .into_iter()
+        .flatten()
+        .flatten()
 }
 
 fn transcript(

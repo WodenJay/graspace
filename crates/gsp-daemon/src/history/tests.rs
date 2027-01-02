@@ -64,6 +64,30 @@ fn rewriting_or_deleting_a_conversation_keeps_its_spending() {
     assert_eq!(spent(), (30, 0.375, 1));
 }
 
+#[test]
+fn claude_workflow_agents_count_toward_spending_only() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let id = "8a50eeed-fadb-485a-9511-c62127e9f7ac";
+    let project = home.join("projects/opaque");
+    let run = project.join(id).join("subagents/workflows/wf_57e32c23-ec4");
+    fs::create_dir_all(&run).unwrap();
+    let claude = Conversations::in_agent_directory(home.to_owned());
+    let spent = || spent(home, &claude.roots(Vec::new()));
+    let answer = |message, cost| {
+        json!({"type":"assistant","sessionId":id,"cwd":home,"timestamp":"2026-01-02T11:02:00Z",
+            "costUSD":cost,"message":{"id":message,"usage":{"input_tokens":10}}})
+        .to_string()
+    };
+    fs::write(project.join(format!("{id}.jsonl")), answer("main", 0.25)).unwrap();
+    fs::write(run.join("../../agent-a.jsonl"), answer("a", 0.5)).unwrap();
+    assert_eq!(spent(), (20, 0.75, 1));
+    // An index saved without these files picks them up.
+    fs::write(run.join("agent-b.jsonl"), answer("b", 1.)).unwrap();
+    fs::write(run.join("agent-c.jsonl"), answer("c", 2.)).unwrap();
+    assert_eq!(spent(), (40, 3.75, 1));
+}
+
 fn event(id: &str, turn: bool, tokens: u64) -> Event {
     Event {
         id: id.into(),
